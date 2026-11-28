@@ -16,7 +16,6 @@ import {
   LayoutGrid,
   List,
   ListVideo,
-  Loader2,
   Lock,
   Maximize2,
   Minimize2,
@@ -705,13 +704,6 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
 
       {/* Category Video Thumbnail List */}
       <div className="p-4 sm:p-6 space-y-5">
-        {isLoading && (
-          <div className="flex items-center gap-3 p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-xs font-bold text-[#092B63]">
-            <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-            <span>Google Drive වෙතින් මෙම කැටගරියේ වීඩියෝ සහ තම්නේල් පූරණය වෙමින් පවතී...</span>
-          </div>
-        )}
-
         {!isLoading && packData?.errorCode && (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -1164,19 +1156,8 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                       )}
                     </div>
 
-                    {/* Center Loading / Skip / Paused Play Pill */}
-                    {isVideoBuffering ? (
-                      <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-                        <div className="px-4 py-2.5 rounded-2xl bg-slate-950/85 backdrop-blur-md border border-white/15 text-white text-xs font-bold flex items-center gap-2.5 shadow-xl">
-                          <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                          <span>
-                            {streamStage === 'transcode'
-                              ? 'වීඩියෝව අලුත්වැඩියා කර පූරණය වේ...'
-                              : 'වීඩියෝව පූරණය වෙමින් පවතී...'}
-                          </span>
-                        </div>
-                      </div>
-                    ) : skipFeedback ? (
+                    {/* Center Skip / Paused Play Pill */}
+                    {isVideoBuffering ? null : skipFeedback ? (
                       <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
                         <div className="px-4 py-2 rounded-full bg-slate-950/85 backdrop-blur-md border border-white/20 text-amber-300 text-sm font-black tabular-nums shadow-xl">
                           {skipFeedback}

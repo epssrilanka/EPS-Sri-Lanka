@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   PackageTier,
   STUDY_RESOURCE_CATEGORIES,
@@ -27,10 +27,25 @@ import {
   matchAudioTracks,
   scoreAudioTrackMatch,
 } from './EmbeddedAudioPlayer';
-import { PdfViewerModal } from './PdfViewerModal';
-import { prefetchPdfOnIntent, warmPdfCatalog } from '../utils/pdfEngine';
+const PdfViewerModal = lazy(() =>
+  import('./PdfViewerModal').then((m) => ({ default: m.PdfViewerModal }))
+);
 
-const naturalResourceCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const safeNaturalCompare = (() => {
+  try {
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    return (a: string, b: string) => collator.compare(a, b);
+  } catch {
+    return (a: string, b: string) => a.localeCompare(b);
+  }
+})();
+
+const triggerPdfPrefetch = (rawUrl?: string) => {
+  if (!rawUrl) return;
+  import('../utils/pdfEngine')
+    .then((m) => m.prefetchPdfOnIntent(rawUrl))
+    .catch(() => {});
+};
 
 const PAID_DOWNLOAD_REQUIRED_MSG = 'කරුණාකර ඩව්න්ලෝඩ් කිරීමට පැකේජයක් මිළදී ගන්න';
 
@@ -77,9 +92,15 @@ export const FreeResourcesSection: React.FC = () => {
     };
   }, [studyResources, isStudentView, studentTier]);
 
-  // Pre-warm PDF worker, server RAM cache & top books so clicking 'PDF බලන්න' opens within < 1s
+  // Defer PDF worker pre-warming cleanly on desktop / non-mobile devices so mobile page load stays lightweight
   useEffect(() => {
-    if (unlockedResources.length === 0) return;
+    if (unlockedResources.length === 0 || typeof window === 'undefined') return;
+    const isNarrowMobile = typeof window.innerWidth === 'number' && window.innerWidth < 768;
+    const saveData = Boolean(
+      (navigator as unknown as { connection?: { saveData?: boolean } }).connection?.saveData
+    );
+    if (isNarrowMobile || saveData) return;
+
     const allUrls = unlockedResources
       .filter((r) => !getPdfResourceLinks(r.pdfUrl).isPlaceholder)
       .map((r) => r.pdfUrl);
@@ -93,7 +114,15 @@ export const FreeResourcesSection: React.FC = () => {
       )
       .map((r) => r.pdfUrl);
 
-    warmPdfCatalog(allUrls, priorityUrls.length > 0 ? priorityUrls : allUrls.slice(0, 2));
+    const timer = window.setTimeout(() => {
+      import('../utils/pdfEngine')
+        .then((m) =>
+          m.warmPdfCatalog(allUrls, priorityUrls.length > 0 ? priorityUrls : allUrls.slice(0, 2))
+        )
+        .catch(() => {});
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
   }, [unlockedResources]);
 
   // Build ordered list of categories present across visible books
@@ -136,7 +165,7 @@ export const FreeResourcesSection: React.FC = () => {
     results.sort(
       (a, b) =>
         a.score - b.score ||
-        naturalResourceCollator.compare(a.bookTitle, b.bookTitle) ||
+        safeNaturalCompare(a.bookTitle, b.bookTitle) ||
         a.track.index - b.track.index
     );
     return results.slice(0, 12);
@@ -309,7 +338,7 @@ export const FreeResourcesSection: React.FC = () => {
     }
 
     const sortItems = (arr: StudyResource[]) =>
-      [...arr].sort((a, b) => naturalResourceCollator.compare(a.title, b.title));
+      [...arr].sort((a, b) => safeNaturalCompare(a.title, b.title));
 
     const groups: { category: string; items: StudyResource[] }[] = [];
     for (const preset of STUDY_RESOURCE_CATEGORIES) {
@@ -680,12 +709,12 @@ export const FreeResourcesSection: React.FC = () => {
                             )}
 
                             {!pdfInfo.isPlaceholder && pdfInfo.previewUrl && (
-                              <button
-                                type="button"
-                                onMouseEnter={() => canViewPdf && prefetchPdfOnIntent(res.pdfUrl)}
-                                onFocus={() => canViewPdf && prefetchPdfOnIntent(res.pdfUrl)}
-                                onTouchStart={() => canViewPdf && prefetchPdfOnIntent(res.pdfUrl)}
-                                onClick={() => handlePreviewPdf(res)}
+                                <button
+                                  type="button"
+                                  onMouseEnter={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
+                                  onFocus={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
+                                  onTouchStart={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
+                                  onClick={() => handlePreviewPdf(res)}
                                 className="py-2.5 px-4 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                               >
                                 {canViewPdf ? (
@@ -838,14 +867,16 @@ export const FreeResourcesSection: React.FC = () => {
         </div>
       )}
 
-      {/* Embedded In-Website Streaming PDF Viewer Modal (supports 150MB-300MB+ Google Drive PDFs) */}
+      {/* Embedded In-Website Streaming PDF Viewer Modal (lazy-loaded on demand) */}
       {activePdfPreviewModal && (
-        <PdfViewerModal
-          title={activePdfPreviewModal.title}
-          rawPdfUrl={activePdfPreviewModal.rawPdfUrl}
-          downloadUrl={activePdfPreviewModal.downloadUrl}
-          onClose={() => setActivePdfPreviewModal(null)}
-        />
+        <Suspense fallback={null}>
+          <PdfViewerModal
+            title={activePdfPreviewModal.title}
+            rawPdfUrl={activePdfPreviewModal.rawPdfUrl}
+            downloadUrl={activePdfPreviewModal.downloadUrl}
+            onClose={() => setActivePdfPreviewModal(null)}
+          />
+        </Suspense>
       )}
     </section>
   );

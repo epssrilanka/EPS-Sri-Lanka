@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   ArrowLeft,
@@ -18,8 +18,17 @@ import {
 import { PackageTier, Question, UBTExam } from '../types';
 import confetti from 'canvas-confetti';
 import { ProtectedQuestionImage } from './ProtectedQuestionImage';
-import { ProtectedPdfReader } from './ProtectedPdfReader';
-import { prefetchPdfOnIntent, warmPdfCatalog } from '../utils/pdfEngine';
+
+const ProtectedPdfReader = lazy(() =>
+  import('./ProtectedPdfReader').then((m) => ({ default: m.ProtectedPdfReader }))
+);
+
+const triggerExamPdfPrefetch = (rawUrl?: string) => {
+  if (!rawUrl) return;
+  import('../utils/pdfEngine')
+    .then((m) => m.prefetchPdfOnIntent(rawUrl))
+    .catch(() => {});
+};
 
 export const UBTExamSimulator: React.FC = () => {
   const {
@@ -79,7 +88,9 @@ export const UBTExamSimulator: React.FC = () => {
       .filter((ex) => ex.examMode === 'omr' && ex.omrPdfUrl)
       .map((ex) => ex.omrPdfUrl as string);
     if (omrUrls.length > 0) {
-      warmPdfCatalog(omrUrls, omrUrls.slice(0, 2));
+      import('../utils/pdfEngine')
+        .then((m) => m.warmPdfCatalog(omrUrls, omrUrls.slice(0, 2)))
+        .catch(() => {});
     }
   }, [exams]);
 
@@ -434,9 +445,9 @@ export const UBTExamSimulator: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onMouseEnter={() => isOmr && allowed && ex.omrPdfUrl && prefetchPdfOnIntent(ex.omrPdfUrl)}
-                      onFocus={() => isOmr && allowed && ex.omrPdfUrl && prefetchPdfOnIntent(ex.omrPdfUrl)}
-                      onTouchStart={() => isOmr && allowed && ex.omrPdfUrl && prefetchPdfOnIntent(ex.omrPdfUrl)}
+                      onMouseEnter={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
+                      onFocus={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
+                      onTouchStart={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
                       onClick={() => handleStartExamClick(ex)}
                       className={`px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer ${
                         !allowed
@@ -729,11 +740,13 @@ export const UBTExamSimulator: React.FC = () => {
                     omrMobileView === 'pdf' ? 'block' : 'hidden lg:block'
                   }`}
                 >
-                  <ProtectedPdfReader
-                    title={exam.title}
-                    rawPdfUrl={exam.omrPdfUrl || ''}
-                    className="h-[calc(100vh-11rem)] min-h-[560px]"
-                  />
+                  <Suspense fallback={null}>
+                    <ProtectedPdfReader
+                      title={exam.title}
+                      rawPdfUrl={exam.omrPdfUrl || ''}
+                      className="h-[calc(100vh-11rem)] min-h-[560px]"
+                    />
+                  </Suspense>
                 </div>
 
                 {/* RIGHT SIDE: Live Countdown + Interactive OMR Answer Sheet */}

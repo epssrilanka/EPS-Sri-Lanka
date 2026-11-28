@@ -6,7 +6,6 @@ import {
   Download,
   FileArchive,
   Headphones,
-  Loader2,
   Music2,
   Play,
   RefreshCw,
@@ -197,7 +196,8 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
               signal: attemptController.signal,
             }
           );
-          if (!res.ok) {
+          const ct = res.headers.get('content-type') || '';
+          if (!res.ok || !ct.includes('application/json')) {
             throw new Error(`HTTP_${res.status}`);
           }
           const data: ZipProbeResult = await res.json();
@@ -413,15 +413,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
         )}
       </div>
 
-      {/* State 1: Loading ZIP Tracklist */}
-      {isProbingZip && (
-        <div className="flex items-center gap-2.5 p-3 rounded-lg bg-white border border-indigo-100 text-xs text-indigo-800 font-semibold">
-          <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
-          <span>Google Drive / ZIP ගොනුවෙන් ශබ්ද ක්ලිප් (Audio Clips) පරීක්ෂා කරමින් පවතී...</span>
-        </div>
-      )}
-
-      {/* State 2: Extracted ZIP Audio Tracks List & Instant Search Bar */}
+      {/* Extracted ZIP Audio Tracks List & Instant Search Bar */}
       {!isProbingZip && zipResult?.isZip && (
         <div className="space-y-2.5">
           {tracks.length === 0 ? (
@@ -560,17 +552,6 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                     onError={handleAudioTrackError}
                     className="w-full h-9 rounded-lg"
                   />
-
-                  {hasPlaybackIntent && isTrackBuffering && !trackErrorMsg && (
-                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-700 px-1">
-                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                      <span>
-                        {trackRetryCount > 0
-                          ? `ශබ්ද ක්ලිප් එක නැවත පූරණය වේ (${trackRetryCount})...`
-                          : 'ශබ්ද ක්ලිප් එක පූරණය වෙමින් පවතී...'}
-                      </span>
-                    </div>
-                  )}
 
                   {trackErrorMsg && (
                     <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">

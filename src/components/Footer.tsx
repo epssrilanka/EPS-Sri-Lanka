@@ -13,8 +13,10 @@ export const Footer: React.FC = () => {
             <button onClick={() => setActiveView('home')} className="block text-left group cursor-pointer" title="EPS Sri Lanka">
               <div className="bg-white/95 hover:bg-white rounded-2xl p-2.5 inline-block shadow-md transition-colors">
                 <img
-                  src="/assets/aistudio/EPS_Sri_Lanka_Korean_Dream_Logo_7126dfbb.png"
+                  src="/assets/logo-optimized.webp"
                   alt="EPS Sri Lanka - Your Korean Dream, Our Support"
+                  loading="lazy"
+                  decoding="async"
                   className="h-14 sm:h-16 w-auto max-w-[240px] object-contain"
                 />
               </div>

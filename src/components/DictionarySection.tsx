@@ -138,7 +138,9 @@ export const DictionarySection: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     fetch('/api/dictionary/popular')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) =>
+        r.ok && (r.headers.get('content-type') || '').includes('application/json') ? r.json() : null
+      )
       .then((data) => {
         if (!cancelled && data?.ok && Array.isArray(data.popularWords)) {
           setPopularWords(data.popularWords);
@@ -861,12 +863,7 @@ export const DictionarySection: React.FC = () => {
                 <div className="py-1 text-xs font-semibold text-emerald-900">
                   මෙම වචනය සඳහා ශබ්දකෝෂ ගැලපීමක් සොයාගැනීමට නොහැකි විය. අක්ෂර වින්‍යාසය පරීක්ෂා කරන්න.
                 </div>
-              ) : (
-                <div className="py-1 flex items-center gap-2 text-xs font-bold text-emerald-900">
-                  <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
-                  <span>"{searchTerm.trim()}" වචනය සඳහා කොරියානු සහ සිංහල තේරුම් සොයමින්...</span>
-                </div>
-              )}
+              ) : null}
             </div>
           )}
 

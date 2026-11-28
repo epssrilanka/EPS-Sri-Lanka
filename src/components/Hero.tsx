@@ -92,8 +92,10 @@ export const Hero: React.FC = () => {
                 <div className="flex items-center gap-3">
                   <div className="w-10 h-10 rounded-lg bg-blue-50 border border-blue-100 flex items-center justify-center p-1">
                     <img
-                      src="/assets/aistudio/EPS_Sri_Lanka_Korean_Dream_Logo_7126dfbb.png"
+                      src="/assets/logo-optimized.webp"
                       alt="Logo"
+                      decoding="async"
+                      fetchPriority="high"
                       className="w-full h-full object-contain"
                     />
                   </div>

@@ -4,6 +4,38 @@ import { extractCleanMediaUrl } from './imageUtils';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
+function ensureWorkerCompatibleSrc() {
+  if (typeof window === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+    return;
+  }
+  const needsWorkerPolyfills =
+    typeof (Map.prototype as unknown as { getOrInsertComputed?: unknown }).getOrInsertComputed !== 'function' ||
+    typeof (Uint8Array as unknown as { fromBase64?: unknown }).fromBase64 !== 'function' ||
+    typeof (URL as unknown as { parse?: unknown }).parse !== 'function' ||
+    typeof (Promise as unknown as { withResolvers?: unknown }).withResolvers !== 'function' ||
+    typeof Object.hasOwn !== 'function';
+
+  if (!needsWorkerPolyfills) return;
+  if (pdfjsLib.GlobalWorkerOptions.workerSrc.startsWith('blob:')) return;
+
+  try {
+    const absWorkerUrl = new URL(pdfWorkerUrl, window.location.href).href;
+    const shim = [
+      `if(!Object.hasOwn)Object.defineProperty(Object,"hasOwn",{configurable:true,writable:true,value:function(o,p){return Object.prototype.hasOwnProperty.call(Object(o),p);}});`,
+      `if(!Promise.withResolvers)Object.defineProperty(Promise,"withResolvers",{configurable:true,writable:true,value:function(){var a,b,p=new Promise(function(r,j){a=r;b=j;});return{promise:p,resolve:a,reject:b};}});`,
+      `if(!URL.parse)Object.defineProperty(URL,"parse",{configurable:true,writable:true,value:function(u,b){try{return b!==undefined?new URL(u,b):new URL(u);}catch{return null;}}});`,
+      `if(!Map.prototype.getOrInsert)Object.defineProperty(Map.prototype,"getOrInsert",{configurable:true,writable:true,value:function(k,v){if(!this.has(k))this.set(k,v);return this.get(k);}});`,
+      `if(!Map.prototype.getOrInsertComputed)Object.defineProperty(Map.prototype,"getOrInsertComputed",{configurable:true,writable:true,value:function(k,f){if(!this.has(k))this.set(k,f(k));return this.get(k);}});`,
+      `if(!Uint8Array.fromBase64)Object.defineProperty(Uint8Array,"fromBase64",{configurable:true,writable:true,value:function(s,o){var c=String(s).replace(/\\s+/g,"");if((o&&o.alphabet==="base64url")||c.indexOf("-")!==-1||c.indexOf("_")!==-1)c=c.replace(/-/g,"+").replace(/_/g,"/");while(c.length%4!==0)c+="=";var b=atob(c),u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u;}});`,
+      `await import(${JSON.stringify(absWorkerUrl)});`,
+    ].join('');
+    const blob = new Blob([shim], { type: 'application/javascript' });
+    pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(blob);
+  } catch {
+    // Fallback cleanly to default workerSrc
+  }
+}
+
 export interface PdfInfoResult {
   ok: boolean;
   length: number;
@@ -136,12 +168,17 @@ const docCache = new Map<string, DocCacheEntry>();
 const warmedCatalogKeys = new Set<string>();
 let backgroundPreloadStarted = false;
 
-export function getSharedPdfWorker(): pdfjsLib.PDFWorker {
-  if (!sharedWorker || sharedWorker.destroyed) {
-    sharedWorker = new pdfjsLib.PDFWorker();
-    sharedWorker.promise.catch(() => {});
+export function getSharedPdfWorker(): pdfjsLib.PDFWorker | undefined {
+  try {
+    ensureWorkerCompatibleSrc();
+    if (!sharedWorker || sharedWorker.destroyed) {
+      sharedWorker = new pdfjsLib.PDFWorker();
+      sharedWorker.promise.catch(() => {});
+    }
+    return sharedWorker;
+  } catch {
+    return undefined;
   }
-  return sharedWorker;
 }
 
 async function fetchPdfInfoCached(cleanUrl: string, forceRefresh = false): Promise<PdfInfoResult> {
@@ -162,6 +199,15 @@ async function fetchPdfInfoCached(cleanUrl: string, forceRefresh = false): Promi
       const res = await fetch(`/api/pdf-info?url=${encodeURIComponent(cleanUrl)}`, {
         signal: controller.signal,
       });
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        return {
+          ok: false,
+          length: 0,
+          acceptRanges: false,
+          message: 'PDF ප්‍රවාහ සේවාව මෙම සේවාදායකයේ සක්‍රිය නොවේ.',
+        };
+      }
       const data = (await res.json()) as PdfInfoResult;
       if (data.ok) {
         pdfInfoCache.set(cleanUrl, data);
@@ -419,7 +465,9 @@ export function warmPdfCatalog(allUrls: string[], priorityUrls: string[] = []) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ urls: newToWarm.slice(0, 30) }),
     })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) =>
+        r.ok && (r.headers.get('content-type') || '').includes('application/json') ? r.json() : null
+      )
       .then((data: { ok?: boolean; meta?: Record<string, PdfInfoResult> } | null) => {
         if (data?.meta) {
           for (const [u, info] of Object.entries(data.meta)) {

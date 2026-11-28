@@ -1217,67 +1217,273 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  // ==================== FULL LIVE SYNC FROM SUPABASE ====================
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
+  const activeModalRef = useRef(activeModal);
+  activeModalRef.current = activeModal;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const refreshSeqRef = useRef(0);
+  const realtimeDebounceRef = useRef<number | null>(null);
+
+  // ==================== FULL LIVE SYNC FROM SUPABASE (2-TIER FAST SYNC) ====================
   const refreshData = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     setIsDbSyncing(true);
-    try {
-      // First fetch orders so we can clean up any expired slips older than 3 days
-      const preOrdersRes = await supabase
-        .from('payment_orders')
-        .select('*')
-        .order('submitted_at', { ascending: false });
 
-      if (!preOrdersRes.error && preOrdersRes.data) {
-        await runExpiredSlipCleanup(preOrdersRes.data);
-      }
+    const view = activeViewRef.current;
+    const modal = activeModalRef.current;
+    const user = currentUserRef.current;
+    const isAdminContext = view === 'admin' || user?.role === 'admin';
+    const isCheckoutContext = modal === 'checkout';
+    const isStudentContext = user?.role === 'student';
 
-      const [
-        pkgRes,
-        bankRes,
-        ordersRes,
-        studentsRes,
-        questionsRes,
-        examsRes,
-        attemptsRes,
-        dictRes,
-        catsRes,
-        reviewsRes,
-        bannersRes,
-        popupsRes,
-        notifsRes,
-        videoTableRes,
-        resourceTableRes,
-      ] = await Promise.all([
-        supabase.from('package_configs').select('*'),
-        supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
-        supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
-        supabase.from('students').select('*').order('created_at', { ascending: false }),
-        supabase.from('questions').select('*'),
-        supabase.from('ubt_exams').select('*'),
-        supabase.from('exam_attempts').select('*').order('date', { ascending: false }),
-        supabase.from('dictionary_words').select('*').order('date_added', { ascending: false }),
-        supabase.from('dictionary_categories').select('*'),
-        supabase.from('student_reviews').select('*').order('date', { ascending: false }),
-        supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
-        supabase.from('popup_ads').select('*'),
-        supabase.from('notification_ads').select('*'),
-        supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
-        supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
-      ]);
-
-      if (!pkgRes.error && pkgRes.data && pkgRes.data.length > 0) {
+    const applyPackages = (pkgRes: any) => {
+      if (!pkgRes?.error && Array.isArray(pkgRes.data) && pkgRes.data.length > 0) {
         const orderRank: Record<string, number> = { free: 0, silver: 1, gold: 2, premium: 3 };
         const mapped = pkgRes.data
           .map(mapPackageFromDb)
-          .sort((a, b) => (orderRank[a.tier] ?? 9) - (orderRank[b.tier] ?? 9));
+          .sort((a: PackageConfig, b: PackageConfig) => (orderRank[a.tier] ?? 9) - (orderRank[b.tier] ?? 9));
         setPackages(mapped);
       }
+    };
 
-      if (!bankRes.error && bankRes.data) {
-        const mappedBank = mapBankFromDb(bankRes.data);
+    const applyStudentsList = (studentsRes: any) => {
+      if (!studentsRes?.error && Array.isArray(studentsRes.data)) {
+        if (
+          studentsRes.data.length > 0 &&
+          Object.prototype.hasOwnProperty.call(studentsRes.data[0], 'video_package_active')
+        ) {
+          hasStudentsVideoColumnRef.current = true;
+        }
+        const mappedStudents = studentsRes.data.map((row: any) => {
+          const mapped = mapStudentFromDb(row);
+          const { user: checkedUser, expired } = checkPackageExpired(mapped);
+          if (expired) {
+            supabase
+              .from('students')
+              .update({ package_tier: 'free', package_valid_until: 'expired' })
+              .eq('id', checkedUser.id)
+              .then(() => {});
+          }
+          return checkedUser;
+        });
+
+        setUsers(mappedStudents);
+        setCurrentUser((prev) => {
+          if (!prev || prev.role === 'admin') return prev;
+          const updatedSelf = mappedStudents.find((s: User) => s.id === prev.id);
+          return updatedSelf || prev;
+        });
+      }
+    };
+
+    const applyOrders = (ordersRes: any) => {
+      if (!ordersRes?.error && Array.isArray(ordersRes.data)) {
+        setOrders(ordersRes.data.map(mapOrderFromDb));
+        // Non-blocking background cleanup for slips > 3 days after Admin view/review
+        void runExpiredSlipCleanup(ordersRes.data);
+      } else if (ordersRes?.error) {
+        setOrders((prev) => (prev.length === 0 ? INITIAL_PAYMENT_ORDERS : prev));
+      }
+    };
+
+    try {
+      // ---------- TIER 1: Critical Fast Path (<= 7 small queries, < 450ms) ----------
+      let pkgRes: any;
+      let resourceTableRes: any;
+      let examsRes: any;
+      let bannersRes: any;
+      let popupsRes: any;
+      let reviewsRes: any;
+      let ordersRes: any;
+      let studentsRes: any;
+      let bankRes: any;
+      let videoTableRes: any;
+      let studentSelfRes: any;
+      let studentAttemptsRes: any;
+      let checkoutStoreRes: any;
+
+      if (isAdminContext) {
+        [pkgRes, ordersRes, studentsRes, bankRes, videoTableRes, resourceTableRes] = await Promise.all([
+          supabase.from('package_configs').select('*'),
+          supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
+          supabase.from('students').select('*').order('created_at', { ascending: false }),
+          supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
+          supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
+          supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
+        ]);
+        applyPackages(pkgRes);
+        applyOrders(ordersRes);
+        applyStudentsList(studentsRes);
+        if (!bankRes.error && bankRes.data) setBankSettings(mapBankFromDb(bankRes.data));
+      } else if (isCheckoutContext) {
+        [pkgRes, bankRes, checkoutStoreRes, resourceTableRes, bannersRes, popupsRes] = await Promise.all([
+          supabase.from('package_configs').select('*'),
+          supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
+          supabase
+            .from('notification_ads')
+            .select('*')
+            .in('id', ['eps_bank_accounts_store', 'eps_payment_qr_store']),
+          supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
+          supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
+          supabase.from('popup_ads').select('*'),
+        ]);
+        applyPackages(pkgRes);
+        if (!bankRes.error && bankRes.data) setBankSettings(mapBankFromDb(bankRes.data));
+        if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
+          setBannerAds(bannersRes.data.map(mapBannerFromDb));
+        }
+        if (!popupsRes.error && popupsRes.data && popupsRes.data.length > 0) {
+          setPopupAds(popupsRes.data.map(mapPopupFromDb));
+        }
+        if (!checkoutStoreRes.error && Array.isArray(checkoutStoreRes.data)) {
+          const bankStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
+          if (bankStoreRow && typeof bankStoreRow.message === 'string') {
+            try {
+              const parsed = JSON.parse(bankStoreRow.message) as BankAccount[];
+              if (Array.isArray(parsed)) setBankAccounts(parsed);
+            } catch {}
+          }
+          const qrStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
+          if (qrStoreRow && typeof qrStoreRow.message === 'string') {
+            try {
+              const parsed = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
+              if (Array.isArray(parsed)) setPaymentQrMethods(parsed);
+            } catch {}
+          }
+        }
+      } else if (isStudentContext && user) {
+        [pkgRes, resourceTableRes, videoTableRes, examsRes, studentSelfRes, studentAttemptsRes, bannersRes] =
+          await Promise.all([
+            supabase.from('package_configs').select('*'),
+            supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
+            supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
+            supabase.from('ubt_exams').select('*'),
+            supabase.from('students').select('*').eq('id', user.id).maybeSingle(),
+            supabase.from('exam_attempts').select('*').eq('user_id', user.id).order('date', { ascending: false }),
+            supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
+          ]);
+        applyPackages(pkgRes);
+        if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
+          setExams(examsRes.data.map(mapExamFromDb));
+        }
+        if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
+          setBannerAds(bannersRes.data.map(mapBannerFromDb));
+        }
+        if (!studentSelfRes.error && studentSelfRes.data) {
+          if (Object.prototype.hasOwnProperty.call(studentSelfRes.data, 'video_package_active')) {
+            hasStudentsVideoColumnRef.current = true;
+          }
+          const mappedSelf = mapStudentFromDb(studentSelfRes.data);
+          const { user: checkedSelf, expired } = checkPackageExpired(mappedSelf);
+          if (expired) {
+            supabase
+              .from('students')
+              .update({ package_tier: 'free', package_valid_until: 'expired' })
+              .eq('id', checkedSelf.id)
+              .then(() => {});
+          }
+          setCurrentUser((prev) => (prev && prev.id === checkedSelf.id ? checkedSelf : prev));
+        }
+        if (!studentAttemptsRes.error && Array.isArray(studentAttemptsRes.data)) {
+          setExamAttempts(studentAttemptsRes.data.map(mapAttemptFromDb));
+        }
+      } else {
+        // Public Homepage Fast Path (6 lightweight queries)
+        [pkgRes, bannersRes, popupsRes, reviewsRes, resourceTableRes, examsRes] = await Promise.all([
+          supabase.from('package_configs').select('*'),
+          supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
+          supabase.from('popup_ads').select('*'),
+          supabase.from('student_reviews').select('*').order('date', { ascending: false }),
+          supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
+          supabase.from('ubt_exams').select('*'),
+        ]);
+        applyPackages(pkgRes);
+        if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
+          setBannerAds(bannersRes.data.map(mapBannerFromDb));
+        }
+        if (!popupsRes.error && popupsRes.data && popupsRes.data.length > 0) {
+          setPopupAds(popupsRes.data.map(mapPopupFromDb));
+        }
+        if (!reviewsRes.error && reviewsRes.data && reviewsRes.data.length > 0) {
+          setReviews(reviewsRes.data.map(mapReviewFromDb));
+        }
+        if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
+          setExams(examsRes.data.map(mapExamFromDb));
+        }
+      }
+
+      // Apply Tier 1 studyResources & videoPackages immediately if present
+      if (resourceTableRes) {
+        hasDedicatedResourceTableRef.current = !resourceTableRes.error;
+        if (hasDedicatedResourceTableRef.current && resourceTableRes.data && resourceTableRes.data.length > 0) {
+          if (Object.prototype.hasOwnProperty.call(resourceTableRes.data[0], 'category')) {
+            hasResourceCategoryColumnRef.current = true;
+          }
+          setStudyResources(resourceTableRes.data.map(mapStudyResourceFromTable));
+        }
+      }
+      if (videoTableRes) {
+        hasDedicatedVideoTableRef.current = !videoTableRes.error;
+        if (hasDedicatedVideoTableRef.current && videoTableRes.data && videoTableRes.data.length > 0) {
+          setVideoPackages(videoTableRes.data.map(mapVideoPackageFromTable));
+        }
+      }
+
+      // Critical UI data synced — clear syncing indicator immediately (< 500ms)
+      setIsDbSyncing(false);
+
+      if (seq !== refreshSeqRef.current) return;
+
+      // ---------- TIER 2: Silent Background Sync (Remaining tables & legacy stores) ----------
+      const [
+        questionsRes,
+        dictRes,
+        catsRes,
+        notifsRes,
+        bgBankRes,
+        bgOrdersRes,
+        bgStudentsRes,
+        bgExamsRes,
+        bgAttemptsRes,
+        bgReviewsRes,
+        bgBannersRes,
+        bgPopupsRes,
+        bgVideoTableRes,
+      ] = await Promise.all([
+        supabase.from('questions').select('*'),
+        supabase.from('dictionary_words').select('*').order('date_added', { ascending: false }),
+        supabase.from('dictionary_categories').select('*'),
+        supabase
+          .from('notification_ads')
+          .select('*')
+          .not('id', 'in', '("dict_trending_counts","eps_dict_device_usage")'),
+        bankRes ? Promise.resolve(bankRes) : supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
+        ordersRes
+          ? Promise.resolve(ordersRes)
+          : supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
+        studentsRes
+          ? Promise.resolve(studentsRes)
+          : supabase.from('students').select('*').order('created_at', { ascending: false }),
+        examsRes ? Promise.resolve(examsRes) : supabase.from('ubt_exams').select('*'),
+        studentAttemptsRes
+          ? Promise.resolve(studentAttemptsRes)
+          : supabase.from('exam_attempts').select('*').order('date', { ascending: false }),
+        reviewsRes ? Promise.resolve(reviewsRes) : supabase.from('student_reviews').select('*').order('date', { ascending: false }),
+        bannersRes ? Promise.resolve(bannersRes) : supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
+        popupsRes ? Promise.resolve(popupsRes) : supabase.from('popup_ads').select('*'),
+        videoTableRes
+          ? Promise.resolve(videoTableRes)
+          : supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
+      ]);
+
+      if (seq !== refreshSeqRef.current) return;
+
+      if (!bankRes && !bgBankRes.error && bgBankRes.data) {
+        const mappedBank = mapBankFromDb(bgBankRes.data);
         setBankSettings(mappedBank);
 
-        // If dedicated multi-bank store does not exist yet in notification_ads, seed from default bank_settings row
         const hasStoreRow =
           !notifsRes.error &&
           Array.isArray(notifsRes.data) &&
@@ -1299,51 +1505,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      // IMPORTANT: Never overwrite live Supabase orders with mock orders if query succeeded!
-      if (!ordersRes.error && ordersRes.data) {
-        setOrders(ordersRes.data.map(mapOrderFromDb));
-      } else if (ordersRes.error && orders.length === 0) {
-        setOrders(INITIAL_PAYMENT_ORDERS);
-      }
-
-      // IMPORTANT: Never overwrite live Supabase students with mock students if query succeeded!
-      if (!studentsRes.error && studentsRes.data) {
-        if (studentsRes.data.length > 0 && Object.prototype.hasOwnProperty.call(studentsRes.data[0], 'video_package_active')) {
-          hasStudentsVideoColumnRef.current = true;
-        }
-        const mappedStudents = studentsRes.data.map((row) => {
-          const mapped = mapStudentFromDb(row);
-          const { user: checkedUser, expired } = checkPackageExpired(mapped);
-          if (expired) {
-            supabase
-              .from('students')
-              .update({ package_tier: 'free', package_valid_until: 'expired' })
-              .eq('id', checkedUser.id)
-              .then(() => {});
-          }
-          return checkedUser;
-        });
-
-        setUsers(mappedStudents);
-
-        // Sync currently logged-in student with live Supabase upgrades/expirations
-        setCurrentUser((prev) => {
-          if (!prev || prev.role === 'admin') return prev;
-          const updatedSelf = mappedStudents.find((s) => s.id === prev.id);
-          return updatedSelf || prev;
-        });
-      }
+      if (!ordersRes) applyOrders(bgOrdersRes);
+      if (!studentsRes) applyStudentsList(bgStudentsRes);
 
       if (!questionsRes.error && questionsRes.data && questionsRes.data.length > 0) {
         setQuestions(questionsRes.data.map(mapQuestionFromDb));
       }
 
-      if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
-        setExams(examsRes.data.map(mapExamFromDb));
+      if (!examsRes && !bgExamsRes.error && bgExamsRes.data && bgExamsRes.data.length > 0) {
+        setExams(bgExamsRes.data.map(mapExamFromDb));
       }
 
-      if (!attemptsRes.error && attemptsRes.data) {
-        setExamAttempts(attemptsRes.data.map(mapAttemptFromDb));
+      if (!studentAttemptsRes && !bgAttemptsRes.error && bgAttemptsRes.data) {
+        setExamAttempts(bgAttemptsRes.data.map(mapAttemptFromDb));
       }
 
       if (!dictRes.error && dictRes.data && dictRes.data.length > 0) {
@@ -1354,20 +1528,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setDictionaryCategories(catsRes.data.map((c: any) => c.name));
       }
 
-      if (!reviewsRes.error && reviewsRes.data && reviewsRes.data.length > 0) {
-        setReviews(reviewsRes.data.map(mapReviewFromDb));
+      if (!reviewsRes && !bgReviewsRes.error && bgReviewsRes.data && bgReviewsRes.data.length > 0) {
+        setReviews(bgReviewsRes.data.map(mapReviewFromDb));
       }
 
-      if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
-        setBannerAds(bannersRes.data.map(mapBannerFromDb));
+      if (!bannersRes && !bgBannersRes.error && bgBannersRes.data && bgBannersRes.data.length > 0) {
+        setBannerAds(bgBannersRes.data.map(mapBannerFromDb));
       }
 
-      if (!popupsRes.error && popupsRes.data && popupsRes.data.length > 0) {
-        setPopupAds(popupsRes.data.map(mapPopupFromDb));
+      if (!popupsRes && !bgPopupsRes.error && bgPopupsRes.data && bgPopupsRes.data.length > 0) {
+        setPopupAds(bgPopupsRes.data.map(mapPopupFromDb));
       }
 
-      hasDedicatedVideoTableRef.current = !videoTableRes.error;
-      hasDedicatedResourceTableRef.current = !resourceTableRes.error;
+      hasDedicatedVideoTableRef.current = !bgVideoTableRes.error;
 
       let legacyResRows: any[] = [];
       let legacyVidRows: any[] = [];
@@ -1385,9 +1558,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               parsedBanksFromDb = parsedBanks;
               setBankAccounts(parsedBanks);
             }
-          } catch {
-            // ignore malformed bank store JSON
-          }
+          } catch {}
         }
 
         const qrStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
@@ -1397,11 +1568,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (Array.isArray(parsedQrs)) {
               setPaymentQrMethods(parsedQrs);
             }
-          } catch {
-            // ignore malformed qr store JSON
-          }
+          } catch {}
         } else {
-          // One-time migration fallback for any previously uploaded custom QR on bank accounts or bank_settings
           const legacyQrs: PaymentQrMethod[] = [];
           const seenQrUrls = new Set<string>();
           for (const b of parsedBanksFromDb) {
@@ -1417,12 +1585,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               });
             }
           }
-          const settingsQr = !bankRes.error && bankRes.data?.qr_code_url ? String(bankRes.data.qr_code_url) : '';
+          const settingsQr = !bgBankRes.error && bgBankRes.data?.qr_code_url ? String(bgBankRes.data.qr_code_url) : '';
           if (settingsQr && !seenQrUrls.has(settingsQr) && !settingsQr.includes('api.qrserver.com')) {
             legacyQrs.push({
               id: 'qr_migrated_default',
               title: 'LankaQR Payment',
-              merchantName: (!bankRes.error && bankRes.data?.account_name) || 'EPS Sri Lanka',
+              merchantName: (!bgBankRes.error && bgBankRes.data?.account_name) || 'EPS Sri Lanka',
               qrCodeUrl: settingsQr,
               isActive: true,
             });
@@ -1450,35 +1618,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      if (hasDedicatedResourceTableRef.current && resourceTableRes.data && resourceTableRes.data.length > 0) {
-        if (Object.prototype.hasOwnProperty.call(resourceTableRes.data[0], 'category')) {
-          hasResourceCategoryColumnRef.current = true;
-        }
+      if (hasDedicatedResourceTableRef.current && resourceTableRes?.data && resourceTableRes.data.length > 0) {
         const legacyParsed = legacyResRows
           .map(mapStudyResourceFromDb)
           .filter((r): r is StudyResource => r !== null);
-        const legacyMap = new Map<string, StudyResource>();
-        legacyParsed.forEach((r) => legacyMap.set(r.id, r));
+        if (legacyParsed.length > 0) {
+          const legacyMap = new Map<string, StudyResource>();
+          legacyParsed.forEach((r) => legacyMap.set(r.id, r));
 
-        const primaryList = resourceTableRes.data.map((row: any) => {
-          const parsed = mapStudyResourceFromTable(row);
-          if (!parsed.category) {
-            const fallback = legacyMap.get(parsed.id);
-            if (fallback?.category) parsed.category = fallback.category;
+          const primaryList = resourceTableRes.data.map((row: any) => {
+            const parsed = mapStudyResourceFromTable(row);
+            if (!parsed.category) {
+              const fallback = legacyMap.get(parsed.id);
+              if (fallback?.category) parsed.category = fallback.category;
+            }
+            return parsed;
+          });
+
+          const seenIds = new Set(primaryList.map((r: StudyResource) => r.id));
+          const missingFromTable = legacyParsed.filter((r) => !seenIds.has(r.id));
+          if (missingFromTable.length > 0) {
+            supabase
+              .from('study_resources')
+              .upsert(missingFromTable.map((r) => mapStudyResourceToTable(r, hasResourceCategoryColumnRef.current)))
+              .then(() => {});
           }
-          return parsed;
-        });
-
-        const seenIds = new Set(primaryList.map((r) => r.id));
-        const missingFromTable = legacyParsed.filter((r) => !seenIds.has(r.id));
-        if (missingFromTable.length > 0) {
-          // Backfill any un-migrated resources into dedicated study_resources table automatically
-          supabase
-            .from('study_resources')
-            .upsert(missingFromTable.map((r) => mapStudyResourceToTable(r, hasResourceCategoryColumnRef.current)))
-            .then(() => {});
+          setStudyResources([...primaryList, ...missingFromTable]);
         }
-        setStudyResources([...primaryList, ...missingFromTable]);
       } else if (legacyResRows.length > 0) {
         const parsedRes = legacyResRows
           .map(mapStudyResourceFromDb)
@@ -1488,8 +1654,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      if (hasDedicatedVideoTableRef.current && videoTableRes.data && videoTableRes.data.length > 0) {
-        setVideoPackages(videoTableRes.data.map(mapVideoPackageFromTable));
+      if (hasDedicatedVideoTableRef.current && bgVideoTableRes.data && bgVideoTableRes.data.length > 0) {
+        if (!videoTableRes) {
+          setVideoPackages(bgVideoTableRes.data.map(mapVideoPackageFromTable));
+        }
       } else if (legacyVidRows.length > 0) {
         const parsedVids = legacyVidRows
           .map(mapVideoPackageFromDb)
@@ -1505,21 +1673,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [runExpiredSlipCleanup]);
 
-  // Initial load + Supabase Realtime subscription for payment_orders & students
+  // Initial load + debounced Supabase Realtime subscription for payment_orders & students
   useEffect(() => {
     refreshData();
 
+    const triggerDebouncedRefresh = () => {
+      if (realtimeDebounceRef.current) {
+        window.clearTimeout(realtimeDebounceRef.current);
+      }
+      realtimeDebounceRef.current = window.setTimeout(() => {
+        refreshData();
+      }, 250);
+    };
+
     const channel = supabase
       .channel('eps-live-db-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_orders' }, () => {
-        refreshData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
-        refreshData();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_orders' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, triggerDebouncedRefresh)
       .subscribe();
 
     return () => {
+      if (realtimeDebounceRef.current) {
+        window.clearTimeout(realtimeDebounceRef.current);
+      }
       supabase.removeChannel(channel);
     };
   }, [refreshData]);
@@ -1532,12 +1708,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearInterval(timer);
   }, [runExpiredSlipCleanup]);
 
-  // Automatically re-fetch fresh data whenever Admin opens the Admin Panel
+  // Automatically re-fetch fresh data whenever Admin opens the Admin Panel or Checkout opens
   useEffect(() => {
-    if (activeView === 'admin') {
+    if (activeView === 'admin' || activeModal === 'checkout') {
       refreshData();
     }
-  }, [activeView, refreshData]);
+  }, [activeView, activeModal, refreshData]);
 
   // Prevent logged-in students or admins from landing on the public homepage
   useEffect(() => {
@@ -1669,7 +1845,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!devId) return;
     let cancelled = false;
     fetch(`/api/dictionary/quota?deviceId=${encodeURIComponent(devId)}`)
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) =>
+        r.ok && (r.headers.get('content-type') || '').includes('application/json') ? r.json() : null
+      )
       .then((data) => {
         if (cancelled || !data?.ok || !Array.isArray(data.words)) return;
         const today = getColomboDateKey();

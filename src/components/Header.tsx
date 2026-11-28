@@ -51,8 +51,10 @@ export const Header: React.FC = () => {
             title="EPS Sri Lanka - Your Korean Dream, Our Support"
           >
             <img
-              src="/assets/aistudio/EPS_Sri_Lanka_Korean_Dream_Logo_7126dfbb.png"
+              src="/assets/logo-optimized.webp"
               alt="EPS Sri Lanka - Your Korean Dream, Our Support"
+              decoding="async"
+              fetchPriority="high"
               className="h-[72px] sm:h-[88px] md:h-[96px] w-auto max-w-[260px] sm:max-w-[340px] object-contain"
             />
           </button>

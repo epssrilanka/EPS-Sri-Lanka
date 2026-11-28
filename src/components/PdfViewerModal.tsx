@@ -1183,22 +1183,6 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               isHandTool ? 'cursor-grab active:cursor-grabbing' : ''
             } ${darkTheme ? 'bg-[#32363c]' : 'bg-slate-300'}`}
           >
-            {isLoadingDoc && (
-              <div className="min-h-full flex items-center justify-center">
-                <div className="flex flex-col items-center gap-3 text-center max-w-sm bg-white p-6 rounded-2xl shadow-lg border border-slate-200">
-                  <Loader2 className="w-8 h-8 animate-spin text-[#092B63]" />
-                  <div className="space-y-1">
-                    <div className="text-sm font-extrabold text-slate-900">
-                      PDF පොත විවෘත වෙමින් පවතී...
-                    </div>
-                    <div className="text-xs text-slate-500">
-                      පිටු පැහැදිලිව සහ විශාලව කියවීමට PDF Reader සූදානම් වෙමින් පවතී.
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
             {!isLoadingDoc && errorMsg && (
               <div className="min-h-full flex items-center justify-center">
                 <div className="max-w-md bg-white p-6 rounded-2xl border border-amber-200 shadow-lg text-center space-y-4">
