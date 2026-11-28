@@ -898,7 +898,7 @@ export const DictionarySection: React.FC = () => {
                       }`}
                     >
                       <span className="font-black">{pw.korean}</span>
-                      <span className={isCurrentHighlight ? 'text-emerald-100' : 'text-slate-400'}>
+                      <span className={isCurrentHighlight ? 'text-emerald-100' : 'text-slate-500'}>
                         ·
                       </span>
                       <span>{pw.sinhala}</span>
@@ -1052,7 +1052,7 @@ export const DictionarySection: React.FC = () => {
                                 className={`p-1 rounded transition-colors shrink-0 cursor-pointer ${
                                   playingAudioKey === exAudioKey
                                     ? 'text-[#092B63]'
-                                    : 'text-slate-400 hover:text-blue-700'
+                                    : 'text-slate-500 hover:text-blue-700'
                                 }`}
                                 title="වාක්‍යය අසන්න"
                               >

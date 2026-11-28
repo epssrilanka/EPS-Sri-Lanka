@@ -1,9 +1,25 @@
 @import "tailwindcss";
 
 @layer base {
-  html {
+  :root,
+  html,
+  body {
+    color-scheme: light only;
+    background-color: #ffffff;
+    color: #0f172a;
+    -webkit-text-size-adjust: 100%;
     font-family: 'Plus Jakarta Sans', 'Noto Sans Sinhala', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
+  }
+
+  :where(input, select, textarea) {
+    color-scheme: light;
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+
+  :where(button) {
+    color: inherit;
   }
 }
 

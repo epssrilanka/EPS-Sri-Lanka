@@ -34,7 +34,7 @@ export const Header: React.FC = () => {
   return (
     <>
       {/* Main Navigation - Strict 3-Zone Contract */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-xs">
+      <header className="sticky top-0 z-40 bg-white lg:bg-white/95 lg:backdrop-blur-md border-b border-slate-200 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-24 sm:h-28 flex items-center justify-between gap-6">
           {/* Zone 1: Full High-Resolution Official PNG Logo */}
           <button
@@ -216,7 +216,7 @@ export const Header: React.FC = () => {
 
                 <button
                   onClick={logout}
-                  className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                  className="p-2 text-slate-600 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                   title="ඉවත් වන්න (Logout)"
                 >
                   <LogOut className="w-4 h-4" />

@@ -106,7 +106,7 @@ export const Hero: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-1.5 bg-slate-50 px-2.5 py-1 rounded-md border border-slate-200 text-xs font-bold">
                   <span className="text-base">🇱🇰</span>
-                  <span className="text-slate-400">⇄</span>
+                  <span className="text-slate-600">⇄</span>
                   <span className="text-base">🇰🇷</span>
                 </div>
               </div>

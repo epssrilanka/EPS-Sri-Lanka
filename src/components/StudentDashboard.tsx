@@ -310,7 +310,7 @@ export const StudentDashboard: React.FC = () => {
           const items = categories.filter((c) => c.group === grp.key);
           return (
             <div key={grp.key} className="space-y-1">
-              <div className="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              <div className="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-600">
                 {grp.title}
               </div>
               <div className="space-y-1">
@@ -334,7 +334,7 @@ export const StudentDashboard: React.FC = () => {
                       {countBadge && (
                         <span
                           className={`text-[10px] font-bold tabular-nums shrink-0 ${
-                            isActive ? 'text-blue-200' : 'text-slate-400'
+                            isActive ? 'text-blue-100' : 'text-slate-600'
                           }`}
                         >
                           {countBadge}
@@ -499,7 +499,7 @@ export const StudentDashboard: React.FC = () => {
                   >
                     ශිෂ්‍ය පුවරුව
                   </button>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
                   <span className="text-[#092B63] font-bold">{activeCategoryMeta.label}</span>
                 </div>
                 <p className="text-xs text-slate-500">{activeCategoryMeta.description}</p>
@@ -615,7 +615,7 @@ export const StudentDashboard: React.FC = () => {
                                   : 'bg-white/10 text-white border-white/15'
                               }`}
                             >
-                              <div className={`text-[10px] font-bold ${isYours ? 'text-slate-800' : 'text-blue-200'}`}>
+                              <div className={`text-[10px] font-bold ${isYours ? 'text-slate-900' : 'text-blue-100'}`}>
                                 {labelMap[tierKey]} {isYours ? '(ඔබ)' : ''}
                               </div>
                               <div className="text-sm font-black tabular-nums">
@@ -812,7 +812,7 @@ export const StudentDashboard: React.FC = () => {
                     </div>
                     <div className="text-3xl font-black text-[#092B63] tabular-nums">
                       {currentUser?.dailyQuestionsSolvedToday || 0}{' '}
-                      <span className="text-xs font-semibold text-slate-400">/ {dailyLimitDisplay}</span>
+                      <span className="text-xs font-semibold text-slate-500">/ {dailyLimitDisplay}</span>
                     </div>
                     <p className="text-[11px] text-slate-500">දෛනික පුහුණු සීමාව</p>
                   </div>
@@ -835,7 +835,7 @@ export const StudentDashboard: React.FC = () => {
                     </div>
                     <div className="text-3xl font-black text-purple-900 tabular-nums">
                       {avgScore}{' '}
-                      <span className="text-xs font-semibold text-slate-400">/ 200</span>
+                      <span className="text-xs font-semibold text-slate-500">/ 200</span>
                     </div>
                     <p className="text-[11px] text-slate-500 tabular-nums">
                       ඉහළම ලකුණු: <strong className="text-slate-800">{highestScore}/200</strong>
@@ -879,10 +879,10 @@ export const StudentDashboard: React.FC = () => {
                     </div>
 
                     <div className="h-48 w-full relative flex items-end justify-between gap-4 px-2 pt-6">
-                      <div className="absolute inset-x-0 top-6 border-b border-dashed border-slate-200 text-[10px] text-slate-400">
+                      <div className="absolute inset-x-0 top-6 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
                         <span className="bg-white pr-1">200 (උපරිම)</span>
                       </div>
-                      <div className="absolute inset-x-0 top-24 border-b border-dashed border-slate-200 text-[10px] text-slate-400">
+                      <div className="absolute inset-x-0 top-24 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
                         <span className="bg-white pr-1">110 (සමත් සීමාව)</span>
                       </div>
 
@@ -1117,7 +1117,7 @@ export const StudentDashboard: React.FC = () => {
                 <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                     <div>
-                      <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                      <div className="text-xs font-bold text-slate-600 uppercase tracking-wider">
                         දැනට සක්‍රිය පැකේජය
                       </div>
                       <h2 className="text-xl font-black text-slate-900 mt-0.5">
@@ -1324,7 +1324,7 @@ export const StudentDashboard: React.FC = () => {
                                   ? 'පාඩම් 60 වීඩියෝ පැකේජය (Life Time)'
                                   : `${ord.packageTier} පැකේජය`}
                               </span>
-                              <span className="text-slate-400">·</span>
+                              <span className="text-slate-500">·</span>
                               <span className="tabular-nums text-[#092B63]">
                                 රු. {ord.amount.toLocaleString()}
                               </span>

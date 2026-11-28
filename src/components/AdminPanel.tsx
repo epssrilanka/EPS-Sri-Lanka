@@ -1609,7 +1609,7 @@ export const AdminPanel: React.FC = () => {
               <FolderTree className="w-3.5 h-3.5 text-[#092B63]" />
               ප්‍රධාන මෙනු කාණ්ඩ (Main Categories)
             </span>
-            <span className="text-[11px] text-slate-400 font-semibold hidden sm:inline">
+            <span className="text-[11px] text-slate-600 font-semibold hidden sm:inline">
               කාණ්ඩය තෝරා පහත උප කාණ්ඩ වෙත පිවිසෙන්න
             </span>
           </div>
@@ -1645,7 +1645,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
                 <p
                   className={`text-[11px] truncate mt-0.5 ${
-                    mainCategory === 'finance' ? 'text-blue-100' : 'text-slate-400'
+                    mainCategory === 'finance' ? 'text-blue-100' : 'text-slate-600'
                   }`}
                 >
                   Finance & Plans
@@ -1690,7 +1690,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
                 <p
                   className={`text-[11px] truncate mt-0.5 ${
-                    mainCategory === 'curriculum' ? 'text-blue-100' : 'text-slate-400'
+                    mainCategory === 'curriculum' ? 'text-blue-100' : 'text-slate-600'
                   }`}
                 >
                   Exams & Question Bank
@@ -1741,7 +1741,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
                 <p
                   className={`text-[11px] truncate mt-0.5 ${
-                    mainCategory === 'students' ? 'text-blue-100' : 'text-slate-400'
+                    mainCategory === 'students' ? 'text-blue-100' : 'text-slate-600'
                   }`}
                 >
                   Students, Live Support & Reviews
@@ -1786,7 +1786,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
                 <p
                   className={`text-[11px] truncate mt-0.5 ${
-                    mainCategory === 'marketing' ? 'text-blue-100' : 'text-slate-400'
+                    mainCategory === 'marketing' ? 'text-blue-100' : 'text-slate-600'
                   }`}
                 >
                   Banners & Popups
@@ -1800,7 +1800,7 @@ export const AdminPanel: React.FC = () => {
 
           {/* Tier 2 - Contextual Sub-Categories for Selected Main Category */}
           <div className="bg-white rounded-2xl border border-slate-200 p-2 sm:p-2.5 shadow-xs flex items-center gap-2 overflow-x-auto scrollbar-none text-xs font-bold">
-            <span className="text-[11px] uppercase tracking-wider font-extrabold text-slate-400 px-2 shrink-0">
+            <span className="text-[11px] uppercase tracking-wider font-extrabold text-slate-600 px-2 shrink-0">
               උප කාණ්ඩ:
             </span>
 

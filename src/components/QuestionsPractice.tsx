@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   AlertCircle,
@@ -33,6 +33,7 @@ export const QuestionsPractice: React.FC = () => {
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [isAnswerSubmitted, setIsAnswerSubmitted] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
+  const questionCardTopRef = useRef<HTMLDivElement | null>(null);
 
   // Filter questions
   const filteredQuestions = questions.filter((q) => {
@@ -72,6 +73,17 @@ export const QuestionsPractice: React.FC = () => {
     } else {
       setCurrentIndex(0);
     }
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = questionCardTopRef.current;
+        if (!el) return;
+        const siteHeader = document.querySelector('header');
+        const headerBottom = siteHeader ? Math.max(0, siteHeader.getBoundingClientRect().bottom) : 0;
+        const stickyOffset = Math.max(headerBottom, 88) + 12;
+        const targetTop = el.getBoundingClientRect().top + window.scrollY - stickyOffset;
+        window.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      });
+    });
   };
 
   const toggleBookmark = (id: string) => {
@@ -191,7 +203,10 @@ export const QuestionsPractice: React.FC = () => {
 
         {/* Current Question Card */}
         {currentQuestion ? (
-          <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-6 sm:p-8 space-y-6">
+          <div
+            ref={questionCardTopRef}
+            className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-8 space-y-6 scroll-mt-28"
+          >
             
             {/* Question Header Meta */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-4">
@@ -218,7 +233,7 @@ export const QuestionsPractice: React.FC = () => {
                 className={`p-2 rounded-lg transition-colors ${
                   bookmarkedIds.includes(currentQuestion.id)
                     ? 'text-amber-600 bg-amber-50'
-                    : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                    : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'
                 }`}
                 title="Bookmark ප්‍රශ්නය"
               >
@@ -362,7 +377,7 @@ export const QuestionsPractice: React.FC = () => {
                     setSelectedOption(null);
                     setIsAnswerSubmitted(false);
                   }}
-                  className="p-2 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 text-xs flex items-center gap-1"
+                  className="p-2 text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100 text-xs flex items-center gap-1"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset</span>

@@ -59,6 +59,9 @@ export const UBTExamSimulator: React.FC = () => {
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [userAnswers, setUserAnswers] = useState<Record<string, number>>({});
   const userAnswersRef = useRef<Record<string, number>>({});
+  const questionTopRef = useRef<HTMLDivElement | null>(null);
+  const ubtHeaderRef = useRef<HTMLDivElement | null>(null);
+  const resultsTopRef = useRef<HTMLDivElement | null>(null);
   const [flaggedQuestions, setFlaggedQuestions] = useState<string[]>([]);
   const [timeLeftSeconds, setTimeLeftSeconds] = useState(50 * 60);
   const [isExamFinished, setIsExamFinished] = useState(false);
@@ -297,6 +300,34 @@ export const UBTExamSimulator: React.FC = () => {
       setFlaggedQuestions([...flaggedQuestions, qKey]);
     }
   };
+
+  const scrollElementBelowStickyHeader = (targetEl: HTMLElement | null) => {
+    if (!targetEl) return;
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const siteHeader = document.querySelector('header');
+        const siteHeaderBottom = siteHeader ? Math.max(0, siteHeader.getBoundingClientRect().bottom) : 0;
+        const ubtHeaderRect = ubtHeaderRef.current ? ubtHeaderRef.current.getBoundingClientRect() : null;
+        const ubtBottom = ubtHeaderRect && ubtHeaderRect.top <= 16 ? Math.max(0, ubtHeaderRect.bottom) : 0;
+        const stickyOffset = Math.max(siteHeaderBottom, ubtBottom, 88) + 12;
+        const targetTop = targetEl.getBoundingClientRect().top + window.scrollY - stickyOffset;
+        window.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      });
+    });
+  };
+
+  const goToQuestion = (nextIndex: number) => {
+    if (!exam || exam.questions.length === 0) return;
+    const clamped = Math.max(0, Math.min(exam.questions.length - 1, nextIndex));
+    setCurrentQuestionIndex(clamped);
+    scrollElementBelowStickyHeader(questionTopRef.current);
+  };
+
+  useEffect(() => {
+    if (isExamFinished && resultsTopRef.current) {
+      scrollElementBelowStickyHeader(resultsTopRef.current);
+    }
+  }, [isExamFinished]);
 
   const handlePlayAudio = (qId: string, text: string) => {
     const currentPlays = audioPlayCount[qId] || 0;
@@ -950,7 +981,7 @@ export const UBTExamSimulator: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-100 pb-12">
       {/* Authentic UBT Top Header */}
-      <div className="bg-[#092B63] text-white px-4 py-3 shadow-md sticky top-0 z-30">
+      <div ref={ubtHeaderRef} className="bg-[#092B63] text-white px-4 py-3 shadow-md sticky top-0 z-30">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <button
@@ -1026,7 +1057,7 @@ export const UBTExamSimulator: React.FC = () => {
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-6">
         {isExamFinished && lastScore ? (
-          <div className="bg-white rounded-3xl border border-slate-200 p-8 shadow-lg max-w-3xl mx-auto space-y-6">
+          <div ref={resultsTopRef} className="bg-white rounded-3xl border border-slate-200 p-8 shadow-lg max-w-3xl mx-auto space-y-6">
             <div className="text-center space-y-2">
               <div
                 className={`w-16 h-16 rounded-full mx-auto flex items-center justify-center ${
@@ -1038,20 +1069,20 @@ export const UBTExamSimulator: React.FC = () => {
               <h3 className="text-2xl font-black text-slate-900">
                 {lastScore.passed ? 'සුබ පැතුම්! ඔබ විභාගය සමත් විය (PASS)' : 'නැවත උත්සාහ කරන්න (FAIL)'}
               </h3>
-              <p className="text-xs text-slate-500">{exam.title} - අවසන් ප්‍රතිඵල පත්‍රය</p>
+              <p className="text-xs text-slate-600">{exam.title} - අවසන් ප්‍රතිඵල පත්‍රය</p>
             </div>
 
             <div className="grid grid-cols-3 gap-3 text-center">
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                <span className="text-xs font-bold text-slate-500">කියවීම (Reading)</span>
+                <span className="text-xs font-bold text-slate-600">කියවීම (Reading)</span>
                 <div className="text-2xl font-black text-[#092B63] tabular-nums mt-1">
-                  {lastScore.reading} <span className="text-xs font-semibold text-slate-400">/ 100</span>
+                  {lastScore.reading} <span className="text-xs font-semibold text-slate-500">/ 100</span>
                 </div>
               </div>
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                <span className="text-xs font-bold text-slate-500">ඇසීම (Listening)</span>
+                <span className="text-xs font-bold text-slate-600">ඇසීම (Listening)</span>
                 <div className="text-2xl font-black text-[#164B9B] tabular-nums mt-1">
-                  {lastScore.listening} <span className="text-xs font-semibold text-slate-400">/ 100</span>
+                  {lastScore.listening} <span className="text-xs font-semibold text-slate-500">/ 100</span>
                 </div>
               </div>
               <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4">
@@ -1154,7 +1185,10 @@ export const UBTExamSimulator: React.FC = () => {
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6">
+            <div
+              ref={questionTopRef}
+              className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-8 space-y-6 scroll-mt-28"
+            >
               <div className="flex items-center justify-between border-b border-slate-100 pb-4">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-black bg-[#092B63] text-white px-3 py-1 rounded-md">
@@ -1265,26 +1299,26 @@ export const UBTExamSimulator: React.FC = () => {
                 })}
               </div>
 
-              <div className="pt-6 border-t border-slate-100 flex items-center justify-between">
+              <div className="pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
                 <button
-                  onClick={() => setCurrentQuestionIndex(Math.max(0, currentQuestionIndex - 1))}
+                  type="button"
+                  onClick={() => goToQuestion(currentQuestionIndex - 1)}
                   disabled={currentQuestionIndex === 0}
-                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 transition-colors flex items-center gap-1.5"
+                  className="px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" />
                   <span>කලින් ප්‍රශ්නය (Previous)</span>
                 </button>
 
-                <span className="text-xs font-bold text-slate-500 tabular-nums">
+                <span className="text-xs font-bold text-slate-600 tabular-nums">
                   {currentQuestionIndex + 1} of {exam.questions.length}
                 </span>
 
                 <button
-                  onClick={() =>
-                    setCurrentQuestionIndex(Math.min(exam.questions.length - 1, currentQuestionIndex + 1))
-                  }
+                  type="button"
+                  onClick={() => goToQuestion(currentQuestionIndex + 1)}
                   disabled={currentQuestionIndex === exam.questions.length - 1}
-                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-40 transition-colors flex items-center gap-1.5"
+                  className="px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   <span>ඊළඟ ප්‍රශ්නය (Next)</span>
                   <ArrowRight className="w-4 h-4" />
@@ -1335,8 +1369,9 @@ export const UBTExamSimulator: React.FC = () => {
                   return (
                     <button
                       key={q.id}
-                      onClick={() => setCurrentQuestionIndex(idx)}
-                      className={`h-9 rounded-lg text-xs transition-all flex items-center justify-center font-bold ${btnStyle}`}
+                      type="button"
+                      onClick={() => goToQuestion(idx)}
+                      className={`h-9 rounded-lg text-xs transition-all flex items-center justify-center font-bold cursor-pointer ${btnStyle}`}
                     >
                       {idx + 1}
                     </button>

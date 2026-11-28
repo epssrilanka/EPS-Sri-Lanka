@@ -91,6 +91,102 @@ function formatVideoTime(seconds: number): string {
   return `${mins}:${pad(secs)}`;
 }
 
+function buildClientSideFallbackVideoPack(rawUrl: string, title?: string): VideoPackProbeResponse | null {
+  const url = rawUrl.trim();
+  if (!url) return null;
+
+  const driveFolderMatch =
+    url.match(/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([a-zA-Z0-9_-]+)/i) ||
+    url.match(/drive\.google\.com\/embeddedfolderview\?id=([a-zA-Z0-9_-]+)/i);
+  if (driveFolderMatch?.[1]) {
+    const folderId = driveFolderMatch[1];
+    return {
+      sourceType: 'drive_folder',
+      archiveName: title || 'Google Drive Video Lessons',
+      totalVideos: 1,
+      videos: [
+        {
+          index: 1,
+          name: title || 'පාඩම් වීඩියෝ ලැයිස්තුව (Google Drive)',
+          folder: 'Google Drive',
+          ext: 'DRIVE',
+          size: 0,
+          streamUrl: '',
+          previewUrl: `https://drive.google.com/embeddedfolderview?id=${folderId}#grid`,
+          downloadUrl: url,
+        },
+      ],
+    };
+  }
+
+  const driveFileMatch =
+    url.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i) ||
+    url.match(/drive\.google\.com\/(?:open|uc)\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i);
+  if (driveFileMatch?.[1]) {
+    const fileId = driveFileMatch[1];
+    return {
+      sourceType: 'single_video',
+      totalVideos: 1,
+      videos: [
+        {
+          index: 1,
+          name: title || 'EPS-TOPIK Video Lesson',
+          folder: 'Google Drive',
+          ext: 'MP4',
+          size: 0,
+          streamUrl: '',
+          previewUrl: `https://drive.google.com/file/d/${fileId}/preview`,
+          downloadUrl: `https://drive.google.com/uc?export=download&id=${fileId}`,
+          thumbnailUrl: `https://drive.google.com/thumbnail?id=${fileId}&sz=w640`,
+        },
+      ],
+    };
+  }
+
+  const ytMatch =
+    url.match(/(?:youtube\.com\/watch\?(?:[^#]*&)?v=|youtu\.be\/|youtube\.com\/embed\/)([a-zA-Z0-9_-]{6,})/i);
+  if (ytMatch?.[1]) {
+    const ytId = ytMatch[1];
+    return {
+      sourceType: 'youtube',
+      totalVideos: 1,
+      videos: [
+        {
+          index: 1,
+          name: title || 'YouTube Video Lesson',
+          folder: 'YouTube',
+          ext: 'YT',
+          size: 0,
+          streamUrl: '',
+          previewUrl: `https://www.youtube-nocookie.com/embed/${ytId}?rel=0&playsinline=1`,
+          downloadUrl: url,
+          thumbnailUrl: `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`,
+        },
+      ],
+    };
+  }
+
+  if (/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)) {
+    return {
+      sourceType: 'single_video',
+      totalVideos: 1,
+      videos: [
+        {
+          index: 1,
+          name: title || 'Video Lesson',
+          folder: '',
+          ext: (url.match(/\.(mp4|webm|mov|m4v)/i)?.[1] || 'MP4').toUpperCase(),
+          size: 0,
+          streamUrl: url,
+          downloadUrl: url,
+        },
+      ],
+    };
+  }
+
+  return null;
+}
+
 function matchVideos(videos: VideoPackItem[], query: string): VideoPackItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return videos;
@@ -286,13 +382,33 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
     fetch(`/api/video-pack?url=${encodeURIComponent(cleanUrl)}`, {
       signal: controller.signal,
     })
-      .then((res) => res.json())
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) {
+          throw new Error('UNAVAILABLE_VIDEO_API');
+        }
+        return (await res.json()) as VideoPackProbeResponse;
+      })
       .then((data: VideoPackProbeResponse) => {
+        if ((!data.videos || data.videos.length === 0) && data.errorCode) {
+          const fallback = buildClientSideFallbackVideoPack(cleanUrl, pkg.title);
+          if (fallback) {
+            setPackData(fallback);
+            setIsLoading(false);
+            return;
+          }
+        }
         setPackData(data);
         setIsLoading(false);
       })
       .catch((err) => {
         if (err instanceof Error && err.name === 'AbortError') return;
+        const fallback = buildClientSideFallbackVideoPack(cleanUrl, pkg.title);
+        if (fallback) {
+          setPackData(fallback);
+          setIsLoading(false);
+          return;
+        }
         setPackData({
           sourceType: 'single_video',
           totalVideos: 0,
@@ -304,7 +420,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
       });
 
     return () => controller.abort();
-  }, [cleanUrl, retryCounter, pkg.id]);
+  }, [cleanUrl, retryCounter, pkg.id, pkg.title]);
 
   // Safety watchdog so buffering spinner can never remain stuck forever
   useEffect(() => {
@@ -440,14 +556,33 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
     return activeVideo.streamUrl;
   }, [activeVideo, canUseRepair, streamStage]);
 
-  // Apply volume, muted, playbackRate when element mounts or stage changes
+  // Apply mobile inline attributes, volume, muted, playbackRate when element mounts or stage changes
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
+    el.setAttribute('playsinline', 'true');
+    el.setAttribute('webkit-playsinline', 'true');
+    el.setAttribute('x5-playsinline', 'true');
     el.volume = isMuted ? 0 : volume;
     el.muted = isMuted;
     el.playbackRate = playbackRate;
   }, [volume, isMuted, playbackRate, activeModalIndex, streamStage]);
+
+  // Mobile network / static host proxy stall watchdog: fall back to Cloud Embed if proxy fails to initialize metadata within 6s
+  useEffect(() => {
+    if (activeModalIndex === null || streamStage !== 'proxy') return;
+    const v = videos[activeModalIndex];
+    if (!v?.previewUrl) return;
+    const timer = window.setTimeout(() => {
+      const el = videoRef.current;
+      if (!el || el.readyState === 0) {
+        setIsVideoBuffering(false);
+        setIsPlaying(false);
+        setStreamStage('embed');
+      }
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [activeModalIndex, streamStage, videos]);
 
   const triggerPlayPause = useCallback(() => {
     const el = videoRef.current;
@@ -455,6 +590,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
     if (el.paused || el.ended) {
       el.play().catch(() => {
         setIsPlaying(false);
+        setIsVideoBuffering(false);
       });
     } else {
       el.pause();
@@ -488,11 +624,21 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
 
   const toggleFullscreen = useCallback(() => {
     const target = playerStageRef.current;
-    if (!target) return;
+    const videoEl = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
-    } else if (target.requestFullscreen) {
-      target.requestFullscreen().catch(() => {});
+    } else if (target?.requestFullscreen) {
+      target.requestFullscreen().catch(() => {
+        if (videoEl?.webkitEnterFullscreen) {
+          try {
+            videoEl.webkitEnterFullscreen();
+          } catch {}
+        }
+      });
+    } else if (videoEl?.webkitEnterFullscreen) {
+      try {
+        videoEl.webkitEnterFullscreen();
+      } catch {}
     }
     revealHudTemporarily();
   }, [revealHudTemporarily]);
@@ -946,11 +1092,11 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
           onClick={handleCloseModal}
         >
           <div
-            className="w-full max-w-6xl bg-[#07142b] border border-white/15 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[95vh]"
+            className="w-full max-w-6xl bg-[#07142b] border border-white/15 rounded-2xl shadow-2xl overflow-y-auto lg:overflow-hidden flex flex-col max-h-[95dvh]"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Smart Header Bar */}
-            <div className="bg-linear-to-r from-[#092B63] via-[#0e3678] to-[#08224e] text-white px-4 py-3 flex items-center justify-between gap-3 border-b border-white/10">
+            <div className="bg-linear-to-r from-[#092B63] via-[#0e3678] to-[#08224e] text-white px-4 py-3 flex items-center justify-between gap-3 border-b border-white/10 shrink-0">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="px-2.5 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[11px] font-black tabular-nums shrink-0 shadow-xs">
@@ -994,13 +1140,14 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
             </div>
 
             {/* Main Cinema Stage + Collapsible Playlist Drawer */}
-            <div className="flex-1 min-h-0 flex flex-col lg:flex-row bg-black overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row bg-black overflow-visible lg:overflow-hidden">
               {/* Smart Interactive Video Container */}
               <div
                 ref={playerStageRef}
                 onMouseMove={revealHudTemporarily}
                 onMouseEnter={() => setShowHud(true)}
-                className="relative flex-1 min-w-0 aspect-video max-h-[72vh] lg:max-h-[76vh] bg-black select-none group overflow-hidden flex items-center justify-center"
+                onTouchStart={revealHudTemporarily}
+                className="relative w-full shrink-0 lg:shrink lg:flex-1 min-w-0 aspect-video min-h-[215px] sm:min-h-[320px] max-h-[68vh] lg:max-h-[76vh] bg-black select-none group overflow-hidden flex items-center justify-center"
               >
                 {streamStage === 'failed' ? (
                   <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white bg-linear-to-br from-slate-900 via-[#0b1f44] to-slate-950 space-y-4">
@@ -1060,24 +1207,31 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                     title={formatVideoDisplayTitle(activeVideo.name)}
                     allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                     allowFullScreen
-                    className="w-full h-full border-0"
+                    className="w-full h-full min-h-[215px] sm:min-h-[320px] border-0"
                   />
                 ) : (
                   <>
                     <video
                       ref={videoRef}
                       key={`${activeVideo.index}_${streamStage}_${currentStreamSrc}`}
-                      autoPlay
                       playsInline
-                      preload="auto"
+                      preload="metadata"
                       poster={activeVideo.thumbnailUrl}
                       src={currentStreamSrc}
                       disablePictureInPicture={!canDownloadPaidContent}
                       onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
                       onClick={triggerPlayPause}
                       onDoubleClick={toggleFullscreen}
-                      onLoadStart={() => setIsVideoBuffering(true)}
-                      onWaiting={() => setIsVideoBuffering(true)}
+                      onLoadStart={(e) => {
+                        if (!e.currentTarget.paused) {
+                          setIsVideoBuffering(true);
+                        }
+                      }}
+                      onWaiting={(e) => {
+                        if (!e.currentTarget.paused) {
+                          setIsVideoBuffering(true);
+                        }
+                      }}
                       onLoadedMetadata={(e) => {
                         const el = e.currentTarget;
                         if (Number.isFinite(el.duration) && el.duration > 0) {
@@ -1134,7 +1288,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                         }
                       }}
                       onError={handleVideoElementError}
-                      className="w-full h-full object-contain bg-black cursor-pointer"
+                      className="w-full h-full min-h-[215px] sm:min-h-[320px] object-contain bg-black cursor-pointer"
                     />
 
                     {/* Top-left subtle active stream badge */}
@@ -1156,8 +1310,8 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                       )}
                     </div>
 
-                    {/* Center Skip / Paused Play Pill */}
-                    {isVideoBuffering ? null : skipFeedback ? (
+                    {/* Center Skip / Paused Play Pill (Play button is ALWAYS visible on mobile when paused) */}
+                    {skipFeedback ? (
                       <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
                         <div className="px-4 py-2 rounded-full bg-slate-950/85 backdrop-blur-md border border-white/20 text-amber-300 text-sm font-black tabular-nums shadow-xl">
                           {skipFeedback}
@@ -1174,6 +1328,13 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                           <Play className="w-7 h-7 fill-current ml-1" />
                         </span>
                       </button>
+                    ) : isVideoBuffering ? (
+                      <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+                        <div className="px-4 py-2 rounded-full bg-slate-950/80 border border-white/20 text-white text-xs font-bold flex items-center gap-2">
+                          <RefreshCw className="w-4 h-4 animate-spin text-amber-400" />
+                          <span>වීඩියෝව පූරණය වෙමින්...</span>
+                        </div>
+                      </div>
                     ) : null}
 
                     {/* Custom Bottom Glass Player Controls HUD */}
