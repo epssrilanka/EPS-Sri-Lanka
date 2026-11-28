@@ -1,0 +1,347 @@
+export type UserRole = 'guest' | 'student' | 'admin';
+
+export type PackageTier = 'free' | 'silver' | 'gold' | 'premium';
+
+export type CheckoutPackageSelection = 'silver' | 'gold' | 'premium' | 'video_course';
+
+export const VIDEO_COURSE_PRICES: Record<PackageTier, number> = {
+  free: 5500,
+  silver: 5000,
+  gold: 4000,
+  premium: 3000,
+};
+
+export interface PackageConfig {
+  tier: PackageTier;
+  name: string;
+  badge: string;
+  subtitle: string;
+  regularPrice: number;
+  discountedPrice: number;
+  discountPercentage?: number;
+  durationText: string;
+  durationDays: number; // 0 for free, 30 for silver, 180 for gold, -1 for unlimited
+  dailyQuestionsLimit: number; // e.g. 5, 20, 50, 9999 for unlimited
+  dailyUbtExamsLimit: number; // e.g. 1, 2, 4, 9999 for unlimited
+  dailyDictionarySearchesLimit: number; // e.g. 50, 100, 9999 for unlimited
+  features: string[];
+  isPopular?: boolean;
+}
+
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  whatsapp: string;
+  role: UserRole;
+  packageTier: PackageTier;
+  packageValidUntil?: string; // ISO date or 'unlimited'
+  videoPackageActive?: boolean;
+  avatar?: string;
+  username?: string;
+  dailyQuestionsSolvedToday: number;
+  totalQuestionsSolved: number;
+  lastActiveDate: string;
+}
+
+export interface DictionaryWord {
+  id: string;
+  korean: string;
+  pronunciation: string;
+  sinhala: string;
+  english?: string;
+  category: string;
+  exampleSentenceKorean?: string;
+  exampleSentenceSinhala?: string;
+  dateAdded: string;
+}
+
+export interface QuestionOption {
+  id: number;
+  text: string;
+  imageUrl?: string;
+}
+
+export interface Question {
+  id: string;
+  type: 'reading' | 'listening';
+  chapter: number;
+  questionKorean: string;
+  questionSinhala?: string;
+  audioUrl?: string; // for listening
+  imageUrl?: string;
+  options: QuestionOption[];
+  correctAnswer: number; // 1-4
+  explanationSinhala?: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+}
+
+export interface UBTExam {
+  id: string;
+  title: string;
+  sinhalaTitle?: string;
+  description?: string;
+  durationMinutes: number;
+  totalMarks: number;
+  packageTier: 'free' | 'silver' | 'gold' | 'premium' | 'all';
+  isFreeOnHomepage: boolean;
+  questions: Question[];
+  category: 'Full Mock' | 'Reading Special' | 'Listening Special' | 'Past Paper Model' | 'OMR Paper';
+  examMode?: 'ubt' | 'omr';
+  omrPdfUrl?: string;
+  omrTotalQuestions?: number;
+  omrAnswerKey?: Record<number, number>; // Question number (1-N) -> Correct option (1-4)
+  omrAllowedTiers?: PackageTier[];
+}
+
+export interface ExamAttempt {
+  id: string;
+  examId: string;
+  examTitle: string;
+  userId: string;
+  date: string;
+  readingScore: number;
+  listeningScore: number;
+  totalScore: number;
+  totalQuestions: number;
+  correctAnswersCount: number;
+  passed: boolean;
+  userAnswers: Record<string, number>;
+}
+
+export interface PaymentOrder {
+  id: string;
+  fullName: string;
+  whatsapp: string;
+  email: string;
+  nic?: string;
+  city?: string;
+  packageTier: CheckoutPackageSelection;
+  amount: number;
+  paymentMethod: 'bank' | 'qr';
+  transactionId: string;
+  slipUrl?: string;
+  slipStoragePath?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  submittedAt: string;
+  approvedAt?: string;
+  reviewedAt?: string;
+  slipDeleteAt?: string;
+  assignedUsername?: string;
+  adminNotes?: string;
+}
+
+export interface BankAccount {
+  id: string;
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  branch: string;
+  logoUrl: string;
+  qrCodeUrl: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
+export interface PaymentQrMethod {
+  id: string;
+  title: string;
+  merchantName?: string;
+  qrCodeUrl: string;
+  isActive: boolean;
+  createdAt?: string;
+}
+
+export interface BankSettings {
+  bankName: string;
+  accountName: string;
+  accountNumber: string;
+  branch: string;
+  qrCodeUrl: string;
+  whatsappAdminNumber: string;
+  supportPhone: string;
+}
+
+export interface BookResource {
+  id: string;
+  title: string;
+  koreanTitle: string;
+  descriptionSinhala: string;
+  coverImage: string;
+  chaptersCount: number;
+  fileSize: string;
+  downloadUrl: string;
+  chapters: { number: number; titleSinhala: string; titleKorean: string }[];
+}
+
+export interface AudioTrack {
+  id: string;
+  trackNumber: number;
+  chapter: number;
+  title: string;
+  duration: string;
+  audioUrl: string;
+  koreanTopic: string;
+}
+
+export const STUDY_RESOURCE_CATEGORIES = [
+  'පෙළපොත් (Standard Textbooks)',
+  'ශ්‍රව්‍ය පුහුණු (Listening & Audio)',
+  'ව්‍යාකරණ සහ වචන (Grammar & Vocabulary)',
+  'විභාග ප්‍රශ්න පත්‍ර (Past & Model Papers)',
+  'වැඩබිම් සහ වෙනත් (Workplace & Other)',
+] as const;
+
+export interface StudyResource {
+  id: string;
+  title: string;
+  koreanTitle?: string;
+  descriptionSinhala?: string;
+  category?: string;
+  pdfUrl: string;
+  fileSize?: string;
+  audioTitle?: string;
+  audioUrl?: string;
+  audioDuration?: string;
+  showOnHomepage: boolean;
+  allowedTiers: PackageTier[];
+  isActive: boolean;
+  chapters?: { number: number; titleSinhala: string; titleKorean: string }[];
+  dateAdded: string;
+}
+
+export function inferStudyResourceCategory(res: Pick<StudyResource, 'category' | 'title' | 'koreanTitle' | 'descriptionSinhala'>): string {
+  if (res.category && res.category.trim()) {
+    return res.category.trim();
+  }
+  const text = `${res.title || ''} ${res.koreanTitle || ''} ${res.descriptionSinhala || ''}`.toLowerCase();
+  if (/표준교재|textbook|පෙළපොත|eps[-\s]*topik\s*book/.test(text)) {
+    return 'පෙළපොත් (Standard Textbooks)';
+  }
+  if (/ප්‍රශ්න|paper|mock|ubt|omr|exam|විභාග|기출|모의고사/.test(text)) {
+    return 'විභාග ප්‍රශ්න පත්‍ර (Past & Model Papers)';
+  }
+  if (/ව්‍යාකරණ|grammar|වචන|vocab|dictionary|ශබ්දකෝෂ|문법|어휘|단어/.test(text)) {
+    return 'ව්‍යාකරණ සහ වචන (Grammar & Vocabulary)';
+  }
+  if (/listening|ශ්‍රවණ|듣기|audio\s*pack/.test(text) && !/book|පෙළපොත|표준교재/.test(text)) {
+    return 'ශ්‍රව්‍ය පුහුණු (Listening & Audio)';
+  }
+  if (/book|පොත/.test(text)) {
+    return 'පෙළපොත් (Standard Textbooks)';
+  }
+  return 'වැඩබිම් සහ වෙනත් (Workplace & Other)';
+}
+
+export interface VideoPackage {
+  id: string;
+  title: string;
+  koreanTitle?: string;
+  descriptionSinhala?: string;
+  videoSourceUrl: string; // Google Drive Folder URL, ZIP URL, Single Video URL, or YouTube URL
+  totalLessons?: number;
+  allowedTiers: PackageTier[]; // Only students on selected tiers see this package
+  isActive: boolean;
+  dateAdded: string;
+}
+
+export interface StudentReview {
+  id: string;
+  studentName: string;
+  district?: string;
+  koreanStatus?: string; // e.g. 'EPS-TOPIK 2025 සමත් (185/200)', 'දකුණු කොරියාවේ සේවය කරයි', 'UBT 90+ Marks'
+  rating: number; // 1 - 5
+  description: string;
+  date: string;
+  isVerified: boolean;
+  isVisible: boolean;
+  avatarUrl?: string;
+}
+
+export interface BannerAd {
+  id: string;
+  title: string;
+  subtitle?: string;
+  imageUrl: string; // Google Drive link or direct URL
+  targetUrl?: string;
+  badgeText?: string;
+  isActive: boolean;
+  order: number;
+}
+
+export interface PopupAd {
+  id: string;
+  title: string;
+  description: string;
+  imageUrl?: string; // Google Drive link or direct URL
+  ctaText?: string;
+  ctaUrl?: string;
+  delaySeconds: number; // seconds after landing
+  targetPlacement: 'home' | 'dashboard' | 'all';
+  isActive: boolean;
+}
+
+export interface NotificationAd {
+  id: string;
+  title: string;
+  message: string;
+  imageUrl?: string;
+  actionText?: string;
+  actionUrl?: string;
+  targetPlacement: 'home' | 'dashboard' | 'all';
+  type: 'info' | 'success' | 'warning' | 'urgent';
+  isActive: boolean;
+}
+
+export type SupportChatMessageStatus = 'sent' | 'delivered' | 'read';
+export type SupportChatSessionStatus = 'active' | 'ended';
+
+export interface SupportChatMessage {
+  id: string;
+  sessionId: string;
+  senderRole: 'student' | 'admin';
+  senderId: string;
+  senderName: string;
+  message: string;
+  status: SupportChatMessageStatus;
+  createdAt: string;
+  deliveredAt?: string;
+  readAt?: string;
+}
+
+export interface SupportChatSession {
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentUsername: string;
+  studentEmail?: string;
+  studentWhatsapp?: string;
+  studentPackageTier: PackageTier;
+  hasVideoPackageAccess?: boolean;
+  status: SupportChatSessionStatus;
+  startedAt: string;
+  endedAt?: string;
+  endedBy?: 'admin' | 'student';
+  studentOnline: boolean;
+  studentLastSeenAt: string;
+  adminOnline: boolean;
+  adminLastSeenAt: string;
+  unreadForAdmin: number;
+  unreadForStudent: number;
+  lastMessageText?: string;
+  lastMessageAt?: string;
+}
+
+export interface SupportChatFeedback {
+  id: string;
+  sessionId: string;
+  studentId: string;
+  studentName: string;
+  studentUsername: string;
+  studentPackageTier: PackageTier;
+  rating: number | null;
+  feedbackText?: string;
+  skipped: boolean;
+  createdAt: string;
+}

@@ -1,0 +1,1167 @@
+import React, { useEffect, useState } from 'react';
+import { useApp } from '../context/AppContext';
+import { CheckoutPackageSelection, VIDEO_COURSE_PRICES } from '../types';
+import {
+  ArrowRight,
+  Building,
+  CheckCircle2,
+  Copy,
+  FileText,
+  Film,
+  Flame,
+  LogIn,
+  MessageSquare,
+  QrCode,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import confetti from 'canvas-confetti';
+
+export const PackagePurchaseModal: React.FC = () => {
+  const {
+    activeModal,
+    setActiveModal,
+    selectedCheckoutPackage,
+    setSelectedCheckoutPackage,
+    bankSettings,
+    bankAccounts,
+    paymentQrMethods,
+    packages,
+    currentUser,
+    login,
+    submitPaymentOrder,
+    setNotification,
+  } = useApp();
+
+  const isLoggedInStudent = currentUser?.role === 'student';
+
+  // Multi-step state for NEW student checkout: 1: Details, 2: Package, 3: Payment & Slip, 4: Success
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  // Step state for LOGGED-IN student fast upgrade: 1: Package + Payment + Slip, 2: Success
+  const [upgradeDone, setUpgradeDone] = useState(false);
+
+  // Guest mode switcher inside Step 1: 'new' (register new account) vs 'existing' (quick login to upgrade)
+  const [accountMode, setAccountMode] = useState<'new' | 'existing'>('new');
+  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
+
+  // New Student Registration Form Fields
+  const [fullName, setFullName] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [email, setEmail] = useState('');
+  const [nic, setNic] = useState('');
+  const [city, setCity] = useState('');
+
+  // Payment Fields (Shared)
+  const [paymentMethod, setPaymentMethod] = useState<'bank' | 'qr'>('bank');
+  const [transactionId, setTransactionId] = useState('');
+  const [slipFile, setSlipFile] = useState<string | null>(null);
+  const [slipRawFile, setSlipRawFile] = useState<File | null>(null);
+  const [slipFileName, setSlipFileName] = useState<string | null>(null);
+  const [isPdfSlip, setIsPdfSlip] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [copiedBankId, setCopiedBankId] = useState<string | null>(null);
+
+  // Reset transient confirmation states when modal opens
+  useEffect(() => {
+    if (activeModal === 'checkout') {
+      setUpgradeDone(false);
+      setStep(1);
+      setAccountMode('new');
+      setLoginError('');
+    }
+  }, [activeModal]);
+
+  if (activeModal !== 'checkout') return null;
+
+  const studentCurrentTier = currentUser?.packageTier || 'free';
+
+  const getPkgInfo = (tier: 'free' | CheckoutPackageSelection) => {
+    if (tier === 'video_course') {
+      const price = isLoggedInStudent
+        ? VIDEO_COURSE_PRICES[studentCurrentTier]
+        : VIDEO_COURSE_PRICES.free;
+      return {
+        name: 'පාඩම් 60 වීඩියෝ පැකේජය',
+        price,
+        duration: 'ජීවිත කාලයටම (Life Time)',
+      };
+    }
+    const found = packages.find((p) => p.tier === tier);
+    if (found) {
+      return {
+        name: found.name,
+        price: found.discountedPrice,
+        duration: found.durationText,
+      };
+    }
+    if (tier === 'free') {
+      return { name: 'Free Package', price: 0, duration: 'නොමිලේ' };
+    }
+    return tier === 'silver'
+      ? { name: 'Silver Package', price: 1500, duration: 'මාස 1ක් (දින 30)' }
+      : tier === 'gold'
+      ? { name: 'Gold Package', price: 4500, duration: 'මාස 6ක් (දින 180)' }
+      : { name: 'Premium Package', price: 6000, duration: 'Unlimited (සදහටම)' };
+  };
+
+  const packagePrices: Record<CheckoutPackageSelection, { name: string; price: number; duration: string }> = {
+    silver: getPkgInfo('silver'),
+    gold: getPkgInfo('gold'),
+    premium: getPkgInfo('premium'),
+    video_course: getPkgInfo('video_course'),
+  };
+
+  const currentPkgInfo = packagePrices[selectedCheckoutPackage];
+  const studentCurrentPkgInfo = getPkgInfo(studentCurrentTier);
+
+  const getValidityText = () => {
+    const v = currentUser?.packageValidUntil;
+    if (!v || v === 'unlimited') {
+      return studentCurrentTier === 'free' ? 'නොමිලේ සැලැස්ම' : 'සදාකාලිකව වලංගුයි';
+    }
+    if (v === 'pending') return 'අනුමැතිය බලාපොරොත්තුවෙන්';
+    if (v === 'expired') return 'කාලසීමාව අවසන්';
+    return `${v} දක්වා වලංගුයි`;
+  };
+
+  const activeBanks = (bankAccounts || []).filter((b) => b.isActive);
+  const displayBanks =
+    activeBanks.length > 0
+      ? activeBanks
+      : bankSettings.accountNumber
+      ? [
+          {
+            id: 'default',
+            bankName: bankSettings.bankName,
+            accountName: bankSettings.accountName,
+            accountNumber: bankSettings.accountNumber,
+            branch: bankSettings.branch,
+            logoUrl: '',
+            qrCodeUrl: bankSettings.qrCodeUrl,
+            isActive: true,
+          },
+        ]
+      : [];
+  const activeStandaloneQrs = (paymentQrMethods || []).filter((q) => q.isActive && Boolean(q.qrCodeUrl));
+  const legacyQrItems = displayBanks
+    .filter((b) => Boolean(b.qrCodeUrl))
+    .map((b) => ({
+      id: `legacy_${b.id}`,
+      title: b.bankName,
+      merchantName: b.accountName,
+      qrCodeUrl: b.qrCodeUrl,
+      isActive: true,
+    }));
+  const displayQrMethods = activeStandaloneQrs.length > 0 ? activeStandaloneQrs : legacyQrItems;
+
+  const handleCopyAccount = (bankId: string, accountNumber: string) => {
+    navigator.clipboard.writeText(accountNumber);
+    setCopiedBankId(bankId);
+    setTimeout(() => setCopiedBankId((prev) => (prev === bankId ? null : prev)), 2000);
+  };
+
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 10 * 1024 * 1024) {
+      setNotification('ගොනුවේ ප්‍රමාණය 10MB ට වඩා අඩු විය යුතුය.');
+      return;
+    }
+
+    setSlipRawFile(file);
+    setSlipFileName(file.name);
+
+    if (file.type.startsWith('image/')) {
+      setIsPdfSlip(false);
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        const rawDataUrl = event.target?.result as string;
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          let width = img.width;
+          let height = img.height;
+          const maxDimension = 900;
+          if (width > maxDimension || height > maxDimension) {
+            if (width > height) {
+              height = Math.round((height * maxDimension) / width);
+              width = maxDimension;
+            } else {
+              width = Math.round((width * maxDimension) / height);
+              height = maxDimension;
+            }
+          }
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressed = canvas.toDataURL('image/jpeg', 0.72);
+            setSlipFile(compressed);
+          } else {
+            setSlipFile(rawDataUrl);
+          }
+        };
+        img.onerror = () => {
+          setSlipFile(rawDataUrl);
+        };
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    } else if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      setIsPdfSlip(true);
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        setSlipFile((event.target?.result as string) || null);
+      };
+      reader.readAsDataURL(file);
+    } else {
+      setSlipRawFile(null);
+      setSlipFileName(null);
+      setSlipFile(null);
+      setNotification('කරුණාකර JPG, PNG හෝ PDF ගොනුවක් පමණක් තෝරන්න.');
+    }
+  };
+
+  const handleQuickExistingLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    if (!loginIdentifier.trim() || !loginPassword) {
+      setLoginError('කරුණාකර Username (හෝ NIC/WhatsApp) සහ Password ඇතුළත් කරන්න.');
+      return;
+    }
+
+    setIsLoggingIn(true);
+    const res = await login(loginIdentifier, loginPassword);
+    setIsLoggingIn(false);
+
+    if (!res.success) {
+      setLoginError(res.error || 'ලොගින් තොරතුරු වැරදියි.');
+      return;
+    }
+
+    // Logged in! Modal stays open and automatically switches to fast logged-in upgrade mode.
+    setLoginPassword('');
+  };
+
+  const handleProceedToStep2 = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fullName.trim() || !whatsapp.trim()) {
+      setNotification('කරුණාකර ඔබගේ නම සහ WhatsApp අංකය ඇතුළත් කරන්න.');
+      return;
+    }
+    setStep(2);
+  };
+
+  const handleSubmitOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!transactionId.trim()) {
+      setNotification('කරුණාකර ගෙවීම් Transaction ID හෝ Reference අංකය ඇතුළත් කරන්න.');
+      return;
+    }
+    if (!slipRawFile && !slipFile) {
+      setNotification('කරුණාකර ඔබගේ බැංකු ගෙවීම් Slip පත Upload කරන්න.');
+      return;
+    }
+
+    const effectiveName = isLoggedInStudent ? currentUser.name : fullName;
+    const effectiveWhatsapp = isLoggedInStudent ? currentUser.whatsapp : whatsapp;
+    const effectiveEmail = isLoggedInStudent
+      ? currentUser.email || `${currentUser.whatsapp.replace(/\D/g, '')}@epssrilanka.lk`
+      : email || `${whatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
+    const effectiveNic = isLoggedInStudent ? currentUser.username || '' : nic;
+
+    setIsSubmitting(true);
+    const result = await submitPaymentOrder({
+      fullName: effectiveName,
+      whatsapp: effectiveWhatsapp,
+      email: effectiveEmail,
+      nic: effectiveNic,
+      city: isLoggedInStudent ? undefined : city,
+      packageTier: selectedCheckoutPackage,
+      amount: currentPkgInfo.price,
+      paymentMethod,
+      transactionId,
+      slipUrl: slipFile || undefined,
+      slipRawFile,
+    });
+    setIsSubmitting(false);
+
+    if (!result.success) {
+      setNotification(
+        result.error || 'ගෙවීම් විස්තර සුරැකීමේදී දෝෂයක් ඇති විය. කරුණාකර නැවත උත්සාහ කරන්න.'
+      );
+      return;
+    }
+
+    try {
+      confetti({
+        particleCount: 80,
+        spread: 60,
+        origin: { y: 0.6 },
+      });
+    } catch {
+      // ignore in headless environments
+    }
+
+    if (isLoggedInStudent) {
+      setUpgradeDone(true);
+    } else {
+      setStep(4);
+    }
+  };
+
+  const resetAndClose = () => {
+    if (isSubmitting || isLoggingIn) return;
+    setActiveModal(null);
+    setStep(1);
+    setUpgradeDone(false);
+    setAccountMode('new');
+    setLoginIdentifier('');
+    setLoginPassword('');
+    setLoginError('');
+    setFullName('');
+    setWhatsapp('');
+    setEmail('');
+    setNic('');
+    setCity('');
+    setTransactionId('');
+    setSlipFile(null);
+    setSlipRawFile(null);
+    setSlipFileName(null);
+    setIsPdfSlip(false);
+  };
+
+  const renderPaymentDetailsAndSlipForm = (showBackToStep2: boolean) => (
+    <>
+      {/* Payment Method Switcher */}
+      <div className="grid grid-cols-2 gap-3 text-xs font-bold">
+        <button
+          type="button"
+          onClick={() => setPaymentMethod('bank')}
+          className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            paymentMethod === 'bank'
+              ? 'border-[#092B63] bg-blue-50/70 text-[#092B63] ring-2 ring-[#092B63]/20'
+              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Building className="w-4 h-4 shrink-0" />
+          <span>Bank Transfer (බැංකු තැන්පතු)</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setPaymentMethod('qr')}
+          className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            paymentMethod === 'qr'
+              ? 'border-[#092B63] bg-blue-50/70 text-[#092B63] ring-2 ring-[#092B63]/20'
+              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <QrCode className="w-4 h-4 shrink-0" />
+          <span>QR Payment (LankaQR)</span>
+        </button>
+      </div>
+
+      {/* Bank Details Display (Single or Multiple Bank Accounts) */}
+      {paymentMethod === 'bank' && (
+        <div className="space-y-3 text-xs">
+          {displayBanks.length === 0 ? (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-slate-500">
+              දැනට සක්‍රිය බැංකු ගිණුම් තොරතුරු එක් කර නොමැත.
+            </div>
+          ) : (
+            displayBanks.map((acc) => (
+              <div
+                key={acc.id}
+                className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5"
+              >
+                <div className="flex items-center gap-3 border-b border-slate-200 pb-2.5">
+                  <div className="w-11 h-11 rounded-lg bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
+                    {acc.logoUrl ? (
+                      <img
+                        src={acc.logoUrl}
+                        alt={acc.bankName}
+                        className="w-full h-full object-contain p-1"
+                      />
+                    ) : (
+                      <Building className="w-5 h-5 text-[#092B63]" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-extrabold text-slate-900 text-sm truncate">
+                      {acc.bankName}
+                    </div>
+                    {acc.branch && (
+                      <div className="text-[11px] text-slate-500 truncate">
+                        ශාඛාව: {acc.branch}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex justify-between items-center border-b border-slate-200/70 pb-2">
+                  <span className="text-slate-500">ගිණුමේ නම:</span>
+                  <span className="font-bold text-slate-900 text-right">{acc.accountName}</span>
+                </div>
+
+                <div className="flex justify-between items-center">
+                  <span className="text-slate-500">ගිණුම් අංකය:</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-black text-slate-900 text-sm tabular-nums">
+                      {acc.accountNumber}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyAccount(acc.id, acc.accountNumber)}
+                      className="text-blue-700 hover:text-blue-900 p-1 rounded hover:bg-blue-100 cursor-pointer"
+                      title="Copy Account Number"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                    {copiedBankId === acc.id && (
+                      <span className="text-[10px] text-emerald-600 font-bold">Copied!</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* QR Code Display (Separate PNG QR Payment Method) */}
+      {paymentMethod === 'qr' && (
+        <div className="space-y-3 text-xs">
+          {displayQrMethods.length === 0 ? (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-slate-500">
+              දැනට QR කේතයක් Upload කර නොමැත. කරුණාකර Bank Transfer තෝරන්න.
+            </div>
+          ) : (
+            <div className={`grid gap-3 ${displayQrMethods.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
+              {displayQrMethods.map((qr) => (
+                <div
+                  key={qr.id}
+                  className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center space-y-3"
+                >
+                  <div className="flex items-center justify-center gap-2">
+                    <QrCode className="w-4 h-4 text-emerald-700 shrink-0" />
+                    <span className="font-extrabold text-slate-900 truncate">{qr.title}</span>
+                  </div>
+                  <div className="flex justify-center">
+                    <div className="p-2.5 bg-white rounded-xl border border-slate-200 shadow-xs">
+                      <img
+                        src={qr.qrCodeUrl}
+                        alt={`${qr.title} QR Code`}
+                        className="w-40 h-40 object-contain mx-auto"
+                      />
+                    </div>
+                  </div>
+                  <div className="text-slate-700">
+                    <p className="font-bold">LankaQR සහය දක්වන ඕනෑම බැංකු ඇප් එකකින් ස්කෑන් කර ගෙවන්න.</p>
+                    {qr.merchantName && (
+                      <p className="text-[11px] text-slate-600 font-semibold mt-0.5">
+                        Pay to: {qr.merchantName}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Transaction ID & Slip Upload */}
+      <div className="space-y-3 pt-1 text-xs">
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">
+            Transaction ID / Reference Number (ගනුදෙනු අංකය) *
+          </label>
+          <input
+            type="text"
+            required
+            value={transactionId}
+            onChange={(e) => setTransactionId(e.target.value)}
+            placeholder="උදා: TXN-99823412 හෝ බැංකු රිසිට්පත් අංකය"
+            className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+          />
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">
+            Payment Slip / Receipt පත Upload කරන්න (පින්තූරය හෝ PDF) *
+          </label>
+          <div className="border-2 border-dashed border-slate-300 rounded-xl p-4 text-center bg-slate-50/50 hover:bg-slate-50 transition-colors">
+            <input
+              type="file"
+              accept="image/*,.pdf"
+              onChange={handleFileUpload}
+              className="hidden"
+              id="slip-upload-input"
+            />
+            <label htmlFor="slip-upload-input" className="cursor-pointer block">
+              <Upload className="w-6 h-6 text-slate-400 mx-auto mb-1.5" />
+              <span className="font-bold text-[#092B63] hover:underline">
+                {slipFile ? 'ස්ලිප් පත වෙනස් කරන්න' : 'ස්ලිප් පත තෝරන්න (Select Slip Image / PDF)'}
+              </span>
+              <p className="text-[10px] text-slate-400 mt-1">JPG, PNG, PDF උපරිම 10MB</p>
+            </label>
+          </div>
+
+          {(slipFile || slipRawFile) && (
+            <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {isPdfSlip ? (
+                  <div className="w-10 h-10 rounded border border-emerald-300 bg-white flex items-center justify-center shrink-0">
+                    <FileText className="w-5 h-5 text-red-600" />
+                  </div>
+                ) : (
+                  <img
+                    src={slipFile || ''}
+                    alt="Slip Preview"
+                    className="w-10 h-10 object-cover rounded border shrink-0"
+                  />
+                )}
+                <div className="min-w-0">
+                  <span className="text-xs text-emerald-800 font-bold block">
+                    ස්ලිප් පත සාර්ථකව තෝරාගන්නා ලදී
+                  </span>
+                  {slipFileName && (
+                    <span className="text-[10px] text-emerald-700 truncate block">{slipFileName}</span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setSlipFile(null);
+                  setSlipRawFile(null);
+                  setSlipFileName(null);
+                  setIsPdfSlip(false);
+                }}
+                className="text-xs text-red-600 hover:underline font-semibold shrink-0 cursor-pointer"
+              >
+                ඉවත් කරන්න
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className={`pt-3 flex items-center ${showBackToStep2 ? 'justify-between' : 'justify-end'} gap-3`}>
+        {showBackToStep2 && (
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => setStep(2)}
+            className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
+          >
+            ← ආපසු
+          </button>
+        )}
+        <button
+          type="submit"
+          disabled={isSubmitting}
+          className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-70 shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+        >
+          <span>{isSubmitting ? 'සුරකිමින් පවතී...' : 'ගෙවීම් ස්ලිප්පත Submit කරන්න'}</span>
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
+      <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8">
+        {/* Modal Header */}
+        <div className="bg-[#092B63] text-white p-5 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-white/10 flex items-center justify-center font-black text-amber-300">
+              EPS
+            </div>
+            <div>
+              <h3 className="font-extrabold text-base">
+                {isLoggedInStudent ? 'පැකේජය Upgrade / වෙනස් කිරීම' : 'පැකේජ ලියාපදිංචිය හා ගෙවීම්'}
+              </h3>
+              <p className="text-xs text-blue-200">
+                {isLoggedInStudent
+                  ? `ගිණුම: ${currentUser.name} (${currentUser.username || currentUser.whatsapp})`
+                  : accountMode === 'existing' && step === 1
+                  ? 'දැනටමත් ගිණුමක් ඇති සිසුන් සඳහා Login'
+                  : `පියවර ${step} / 4`}
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={resetAndClose}
+            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* ==================== LOGGED-IN STUDENT: FAST UPGRADE FLOW (NO NEW ACCOUNT CREATION) ==================== */}
+        {isLoggedInStudent ? (
+          <>
+            <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-center">
+              <div
+                className={`py-2.5 border-r border-slate-200 ${
+                  !upgradeDone ? 'text-[#092B63] bg-blue-50/70' : 'text-emerald-700 bg-emerald-50/60'
+                }`}
+              >
+                1. පැකේජය තෝරා ස්ලිප් පත Upload කරන්න
+              </div>
+              <div
+                className={`py-2.5 ${
+                  upgradeDone ? 'text-emerald-700 bg-emerald-50' : 'text-slate-400'
+                }`}
+              >
+                2. තහවුරු කිරීම (Submitted)
+              </div>
+            </div>
+
+            {!upgradeDone ? (
+              <form onSubmit={handleSubmitOrder} className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+                {/* Current Package vs Target Package Banner */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                      දැනට ඔබ සිටින පැකේජය
+                    </div>
+                    <div className="text-base font-black text-slate-900 mt-0.5 flex items-center gap-2">
+                      <span>{studentCurrentPkgInfo.name}</span>
+                      <span className="text-xs font-bold text-emerald-700">· {getValidityText()}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      WhatsApp: {currentUser.whatsapp}
+                    </div>
+                  </div>
+
+                  <div className="text-left sm:text-right border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-200">
+                    <div className="text-[11px] font-bold text-[#092B63]">තෝරාගත් Upgrade පැකේජය</div>
+                    <div className="text-lg font-black text-[#092B63] tabular-nums">
+                      {currentPkgInfo.name} · රු. {currentPkgInfo.price.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Quick Target Package Selector */}
+                <div className="space-y-2 text-xs">
+                  <label className="font-bold text-slate-700 flex items-center justify-between">
+                    <span>මිලදී ගැනීමට හෝ Upgrade වීමට පැකේජය තෝරන්න:</span>
+                    <span className="text-[11px] text-slate-500 font-normal">
+                      {currentPkgInfo.duration}
+                    </span>
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(['silver', 'gold', 'premium', 'video_course'] as const).map((tier) => {
+                      const isCurrentTier = tier !== 'video_course' && studentCurrentTier === tier;
+                      const isSelected = selectedCheckoutPackage === tier;
+                      const isVideoTier = tier === 'video_course';
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() => setSelectedCheckoutPackage(tier)}
+                          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                            isSelected
+                              ? 'border-[#092B63] bg-blue-50/70 text-[#092B63] ring-1 ring-[#092B63]'
+                              : isVideoTier
+                              ? 'border-amber-300 bg-amber-50/50 hover:border-amber-400 text-slate-800'
+                              : 'border-slate-200 hover:border-slate-300 text-slate-700 bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-extrabold capitalize flex items-center gap-1">
+                              {isVideoTier && <Film className="w-3 h-3 text-amber-600 shrink-0" />}
+                              <span>{isVideoTier ? '60 Videos' : tier}</span>
+                            </span>
+                            {isCurrentTier && (
+                              <span className="text-[9px] font-bold text-emerald-700">දැනට</span>
+                            )}
+                          </div>
+                          <div className="text-sm font-black mt-0.5 tabular-nums">
+                            රු. {packagePrices[tier].price.toLocaleString()}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                            {isVideoTier ? 'Life Time' : packagePrices[tier].duration}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {selectedCheckoutPackage === 'video_course' && (
+                  <div className="bg-amber-50/80 border border-amber-300 rounded-xl p-3.5 text-xs space-y-1.5">
+                    <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                      <Film className="w-4 h-4 text-amber-700 shrink-0" />
+                      <span>පාඩම් 60 වීඩියෝ පැකේජය (Life Time Add-on)</span>
+                    </div>
+                    <p className="text-amber-900 leading-relaxed text-[11px]">
+                      ඔබගේ <strong className="uppercase">{studentCurrentTier}</strong> ගිණුම සඳහා මිල <strong>රු. {currentPkgInfo.price.toLocaleString()}</strong> කි. මෙය අනුමත වූ පසු ඔබගේ දැනට පවතින <strong>{studentCurrentTier.toUpperCase()}</strong> පැකේජය එලෙසම පවතින අතර පාඩම් 60 වීඩියෝ සදාකාලිකව (Life Time) විවෘත වේ.
+                    </p>
+                  </div>
+                )}
+
+                {/* Bank / QR Details + Slip Upload + Submit */}
+                {renderPaymentDetailsAndSlipForm(false)}
+              </form>
+            ) : (
+              <div className="p-8 text-center space-y-5">
+                <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
+                  <CheckCircle2 className="w-10 h-10" />
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="text-xl font-black text-[#092B63]">
+                    {selectedCheckoutPackage === 'video_course'
+                      ? 'පාඩම් 60 වීඩියෝ පැකේජ ඉල්ලීම සාර්ථකව ලැබුණි!'
+                      : `${currentPkgInfo.name} Upgrade ඉල්ලීම සාර්ථකව ලැබුණි!`}
+                  </h4>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    ඇණවුම් අංකය (Transaction ID): <strong className="text-slate-800">{transactionId}</strong>
+                  </p>
+                </div>
+
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 text-left space-y-2.5">
+                  <div className="flex items-center gap-2 text-emerald-900 font-extrabold text-sm">
+                    <Sparkles className="w-5 h-5 text-emerald-600 shrink-0" />
+                    <span>ඔබගේ දැනට පවතින ගිණුමට ස්වයංක්‍රීයව එක් වේ:</span>
+                  </div>
+                  <p className="text-xs text-emerald-950 leading-relaxed">
+                    Admin විසින් ඔබගේ බැංකු ස්ලිප්පත පරීක්ෂා කළ වහාම, දැනට පවතින{' '}
+                    <strong>{currentUser.username || currentUser.whatsapp}</strong> ගිණුමට{' '}
+                    <strong>{currentPkgInfo.name}</strong> සක්‍රිය වනු ඇත. ඔබට පැවති Username සහ
+                    Password ඒ ආකාරයෙන්ම භාවිතා කළ හැකිය.
+                  </p>
+                </div>
+
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    onClick={resetAndClose}
+                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors cursor-pointer"
+                  >
+                    ඩෑෂ්බෝඩ් එකට යන්න
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          /* ==================== GUEST / NOT LOGGED IN FLOW ==================== */
+          <>
+            {/* Step Progress Indicators (shown for new student registration checkout) */}
+            {accountMode === 'new' && (
+              <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-center">
+                <div
+                  className={`py-2 border-r border-slate-200 ${
+                    step >= 1 ? 'text-[#092B63] bg-blue-50/70' : 'text-slate-400'
+                  }`}
+                >
+                  1. විස්තර
+                </div>
+                <div
+                  className={`py-2 border-r border-slate-200 ${
+                    step >= 2 ? 'text-[#092B63] bg-blue-50/70' : 'text-slate-400'
+                  }`}
+                >
+                  2. පැකේජය
+                </div>
+                <div
+                  className={`py-2 border-r border-slate-200 ${
+                    step >= 3 ? 'text-[#092B63] bg-blue-50/70' : 'text-slate-400'
+                  }`}
+                >
+                  3. ගෙවීම
+                </div>
+                <div
+                  className={`py-2 ${
+                    step === 4 ? 'text-emerald-700 bg-emerald-50' : 'text-slate-400'
+                  }`}
+                >
+                  4. තහවුරු කිරීම
+                </div>
+              </div>
+            )}
+
+            {/* Step 1: Account Mode Toggle (Existing Student Login vs New Student Registration) */}
+            {step === 1 && (
+              <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+                {/* Mode Toggle Banner */}
+                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMode('new');
+                      setLoginError('');
+                    }}
+                    className={`py-2 px-3 rounded-lg transition-colors cursor-pointer ${
+                      accountMode === 'new'
+                        ? 'bg-white text-[#092B63] shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    නව ගිණුමක් සඳහා
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMode('existing');
+                      setLoginError('');
+                    }}
+                    className={`py-2 px-3 rounded-lg transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                      accountMode === 'existing'
+                        ? 'bg-[#092B63] text-white shadow-2xs'
+                        : 'text-[#092B63] hover:bg-blue-50'
+                    }`}
+                  >
+                    <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>දැනටමත් ගිණුමක් ඇත (Upgrade)</span>
+                  </button>
+                </div>
+
+                {accountMode === 'existing' ? (
+                  /* Existing Student Inline Login -> Automatically jumps to Fast Upgrade Mode */
+                  <form onSubmit={handleQuickExistingLogin} className="space-y-4">
+                    <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-1">
+                      <h4 className="text-sm font-extrabold text-[#092B63]">
+                        ඔබට දැනටමත් ගිණුමක් තිබේ නම් නව ගිණුමක් සෑදීම අවශ්‍ය නොවේ
+                      </h4>
+                      <p className="text-xs text-slate-600">
+                        ඔබගේ ගිණුමට Login වූ සැණින් දැනට සිටින පැකේජය පෙන්වා කෙලින්ම{' '}
+                        <strong>{currentPkgInfo.name}</strong> වෙත Upgrade වීමට Slip පත Upload කළ හැක.
+                      </p>
+                    </div>
+
+                    {loginError && (
+                      <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-semibold">
+                        {loginError}
+                      </div>
+                    )}
+
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          Username / NIC අංකය හෝ WhatsApp අංකය *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={loginIdentifier}
+                          onChange={(e) => setLoginIdentifier(e.target.value)}
+                          placeholder="උදා: 199812345678 (NIC / Username)"
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Password *</label>
+                        <input
+                          type="password"
+                          required
+                          value={loginPassword}
+                          onChange={(e) => setLoginPassword(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-2 flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={isLoggingIn}
+                        className="w-full sm:w-auto px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>
+                          {isLoggingIn ? 'පරීක්ෂා වෙමින්...' : 'Login වී පැකේජය Upgrade කරන්න →'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  /* Brand New Student Details Form */
+                  <form onSubmit={handleProceedToStep2} className="space-y-4">
+                    <div className="space-y-1">
+                      <h4 className="font-bold text-slate-900 text-sm">
+                        පියවර 1: ඔබගේ පෞද්ගලික විස්තර ඇතුළත් කරන්න
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        නව ගිණුම සක්‍රිය කළ පසු Username සහ Password යවනු ලබන්නේ මෙම WhatsApp අංකයටයි.
+                      </p>
+                    </div>
+
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
+                        <input
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="උදා: කසුන් මධුශංක"
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          WhatsApp දුරකථන අංකය *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={whatsapp}
+                          onChange={(e) => setWhatsapp(e.target.value)}
+                          placeholder="දුරකථන අංකය ඇතුළත් කරන්න"
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                        />
+                        <span className="text-[10px] text-emerald-600 font-semibold mt-0.5 block">
+                          ✓ නිවැරදි WhatsApp අංකයක් ලබාදෙන්න. ලොගින් තොරතුරු ලැබෙන්නේ මෙයටයි.
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            Email ලිපිනය (විකල්ප)
+                          </label>
+                          <input
+                            type="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="name@gmail.com"
+                            className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            ජාතික හැඳුනුම්පත් අංකය (NIC)
+                          </label>
+                          <input
+                            type="text"
+                            value={nic}
+                            onChange={(e) => setNic(e.target.value)}
+                            placeholder="උදා: 199812345678"
+                            className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">නගරය / දිස්ත්‍රික්කය</label>
+                        <input
+                          type="text"
+                          value={city}
+                          onChange={(e) => setCity(e.target.value)}
+                          placeholder="උදා: කුරුණෑගල / කොළඹ / මහනුවර"
+                          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-2 flex justify-end">
+                      <button
+                        type="submit"
+                        className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <span>මීළඟ පියවර (පැකේජය තහවුරු කරන්න)</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {/* Step 2: Package Confirmation & Upsell (New Student Checkout) */}
+            {step === 2 && (
+              <div className="p-6 space-y-5">
+                <div className="space-y-1">
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    පියවර 2: තෝරාගත් පැකේජය සමාලෝචනය කරන්න
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    ඔබට අවශ්‍ය නම් මෙහිදී ඉහළ පැකේජයකට මාරු වී වැඩි වාසි ලබාගත හැක.
+                  </p>
+                </div>
+
+                <div className="bg-slate-50 border-2 border-[#092B63] rounded-xl p-4 flex items-center justify-between">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-blue-900 bg-blue-100 px-2 py-0.5 rounded">
+                      තෝරාගත් පැකේජය
+                    </span>
+                    <h5 className="font-extrabold text-slate-900 text-lg mt-1">{currentPkgInfo.name}</h5>
+                    <p className="text-xs text-slate-600">වලංගු කාලය: {currentPkgInfo.duration}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-2xl font-black text-[#092B63] tabular-nums">
+                      රු. {currentPkgInfo.price.toLocaleString()}
+                    </span>
+                  </div>
+                </div>
+
+                {selectedCheckoutPackage !== 'premium' && selectedCheckoutPackage !== 'video_course' && (
+                  <div className="bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-300 rounded-xl p-4 space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
+                      <Flame className="w-4 h-4 text-amber-600" />
+                      <span>විශේෂ නිර්දේශය: Premium Lifetime Plan එකට මාරු වන්න!</span>
+                    </div>
+                    <p className="text-xs text-amber-800 leading-relaxed">
+                      තවත් <strong>රු. {packagePrices.premium.price - currentPkgInfo.price}ක්</strong>{' '}
+                      පමණක් එකතු කිරීමෙන් සදාකාලිකවම (Lifetime) Unlimited Exams, Unlimited Dictionary
+                      සහ 2,000+ ප්‍රශ්න සම්පූර්ණයෙන්ම ලබාගත හැක!
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCheckoutPackage('premium')}
+                      className="mt-1 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>Premium වෙත Upgrade කරන්න (රු. {packagePrices.premium.price})</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {selectedCheckoutPackage === 'video_course' && (
+                  <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-4 space-y-1.5 text-xs">
+                    <div className="font-extrabold text-[#092B63] flex items-center gap-1.5">
+                      <Film className="w-4 h-4 text-amber-600" />
+                      <span>පාඩම් 60 වීඩියෝ පැකේජ මිල ගණන් (Life Time):</span>
+                    </div>
+                    <p className="text-slate-700 leading-relaxed">
+                      Free සිසුන්: <strong>රු. 5,500</strong> · Silver: <strong>රු. 5,000</strong> · Gold: <strong>රු. 4,000</strong> · Premium: <strong>රු. 3,000</strong>.
+                      ඔබට දැනටමත් Silver/Gold/Premium ගිණුමක් ඇත්නම් පියවර 1 හි &ldquo;දැනටමත් ගිණුමක් ඇත (Upgrade)&rdquo; වෙතින් Login වී වට්ටම් මිලට ලබාගන්න!
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-2 text-xs">
+                  <label className="font-bold text-slate-700 block">වෙනත් පැකේජයක් තෝරාගන්න:</label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {(['silver', 'gold', 'premium', 'video_course'] as const).map((tier) => (
+                      <button
+                        key={tier}
+                        type="button"
+                        onClick={() => setSelectedCheckoutPackage(tier)}
+                        className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                          selectedCheckoutPackage === tier
+                            ? 'border-[#092B63] bg-blue-50/60 font-bold text-[#092B63] ring-1 ring-[#092B63]'
+                            : 'border-slate-200 hover:border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        <div className="text-[11px] font-bold capitalize">
+                          {tier === 'video_course' ? '60 Videos' : tier}
+                        </div>
+                        <div className="text-xs font-extrabold mt-0.5 tabular-nums">
+                          රු. {packagePrices[tier].price.toLocaleString()}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="pt-4 flex justify-between items-center">
+                  <button
+                    type="button"
+                    onClick={() => setStep(1)}
+                    className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    ← ආපසු
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStep(3)}
+                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <span>මීළඟ පියවර (ගෙවීම් ක්‍රමය තෝරන්න)</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Step 3: Payment Method & Slip Upload (New Student Checkout) */}
+            {step === 3 && (
+              <form onSubmit={handleSubmitOrder} className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+                <div className="space-y-1">
+                  <h4 className="font-bold text-slate-900 text-sm">
+                    පියවර 3: ගෙවීම් ක්‍රමය සහ Slip පත Upload කරන්න
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    ගෙවිය යුතු මුළු මුදල:{' '}
+                    <strong className="text-slate-900 font-extrabold tabular-nums">
+                      රු. {currentPkgInfo.price.toLocaleString()} ({currentPkgInfo.name})
+                    </strong>
+                  </p>
+                </div>
+
+                {renderPaymentDetailsAndSlipForm(true)}
+              </form>
+            )}
+
+            {/* Step 4: Submission Confirmation (New Student Checkout) */}
+            {step === 4 && (
+              <div className="p-8 text-center space-y-6">
+                <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
+                  <CheckCircle2 className="w-10 h-10" />
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="text-xl font-black text-[#092B63]">
+                    ඔබගේ ලියාපදිංචි විස්තර සහ Slip පත සාර්ථකව ලැබුණි!
+                  </h4>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    ඇණවුම් අංකය (Transaction ID): <strong className="text-slate-800">{transactionId}</strong>
+                  </p>
+                </div>
+
+                <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-5 text-left space-y-3">
+                  <div className="flex items-center gap-2 text-emerald-900 font-extrabold text-sm">
+                    <MessageSquare className="w-5 h-5 text-emerald-600" />
+                    <span>WhatsApp මගින් ලොගින් තොරතුරු ලබාදීම:</span>
+                  </div>
+                  <p className="text-xs text-emerald-950 font-medium leading-relaxed">
+                    ඔබ ලබා දී ඇති WhatsApp අංකයට (<strong className="underline">{whatsapp}</strong>)
+                    ලියාපදිංචි <strong>Username</strong> සහ <strong>Password</strong> පැය{' '}
+                    <strong>2ත් පැය 6ත්</strong> අතර කාලයක් තුළදී EPS Sri Lanka පරිපාලකවරයෙකු (Admin)
+                    විසින් WhatsApp මගින් එවනු ලැබේ.
+                  </p>
+                  <div className="text-[11px] text-emerald-800 pt-1 border-t border-emerald-200/80 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      ගෙවීම් පරීක්ෂා කර ඔබගේ ගිණුම සක්‍රිය කළ වහාම ඔබට සම්පූර්ණ ප්‍රශ්න 2,000+ සහ UBT
+                      විභාග සඳහා ප්‍රවේශය ලැබෙනු ඇත.
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={resetAndClose}
+                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors cursor-pointer"
+                  >
+                    වසන්න (Close)
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

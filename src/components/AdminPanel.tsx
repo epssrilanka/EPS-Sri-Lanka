@@ -1,0 +1,6665 @@
+import React, { useState, useEffect } from 'react';
+import { useApp } from '../context/AppContext';
+import {
+  BankAccount,
+  BankSettings,
+  DictionaryWord,
+  PackageConfig,
+  PackageTier,
+  PaymentOrder,
+  PaymentQrMethod,
+  Question,
+  UBTExam,
+  User,
+  StudentReview,
+  BannerAd,
+  PopupAd,
+  NotificationAd,
+  StudyResource,
+  STUDY_RESOURCE_CATEGORIES,
+  inferStudyResourceCategory,
+  VideoPackage,
+  VIDEO_COURSE_PRICES,
+} from '../types';
+import {
+  AlertCircle,
+  Bell,
+  BookOpen,
+  Building,
+  Check,
+  CheckCheck,
+  CheckCircle,
+  Clock,
+  CreditCard,
+  DollarSign,
+  Download,
+  Edit,
+  ExternalLink,
+  Eye,
+  FileQuestion,
+  FileText,
+  Film,
+  FolderTree,
+  GraduationCap,
+  Headphones,
+  Image as ImageIcon,
+  Infinity as InfinityIcon,
+  Layers,
+  LogIn,
+  Megaphone,
+  MessageSquare,
+  Package,
+  Percent,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Search,
+  Send,
+  Settings,
+  Shield,
+  Smartphone,
+  Sparkles,
+  Star,
+  Tag,
+  Trash2,
+  Upload,
+  UserCheck,
+  UserPlus,
+  Users,
+  Video,
+  X,
+  XCircle,
+  Zap,
+} from 'lucide-react';
+import { formatGoogleDriveUrl, extractCleanMediaUrl, getPdfResourceLinks } from '../utils/imageUtils';
+import { ProtectedQuestionImage } from './ProtectedQuestionImage';
+import { EmbeddedAudioPlayer } from './EmbeddedAudioPlayer';
+import { SingleVideoPackageViewer } from './VideoPackageSection';
+import { AdminSupportChatPanel, useAdminSupportChat } from './AdminSupportChatPanel';
+
+export type AdminMainCategory = 'finance' | 'curriculum' | 'students' | 'marketing';
+export type AdminTab =
+  | 'orders'
+  | 'packages'
+  | 'bank'
+  | 'questions'
+  | 'exams'
+  | 'dictionary'
+  | 'resources'
+  | 'videos'
+  | 'students'
+  | 'support'
+  | 'reviews'
+  | 'ads';
+
+export const AdminPanel: React.FC = () => {
+  const {
+    orders,
+    markPaymentSlipViewed,
+    approvePaymentOrder,
+    rejectPaymentOrder,
+    questions,
+    addQuestion,
+    updateQuestion,
+    deleteQuestion,
+    exams,
+    createExam,
+    updateExam,
+    deleteExam,
+    dictionaryWords,
+    addDictionaryWord,
+    updateDictionaryWord,
+    deleteDictionaryWord,
+    dictionaryCategories,
+    addDictionaryCategory,
+    deleteDictionaryCategory,
+    bankSettings,
+    updateBankSettings,
+    bankAccounts,
+    addBankAccount,
+    updateBankAccount,
+    deleteBankAccount,
+    paymentQrMethods,
+    addPaymentQrMethod,
+    updatePaymentQrMethod,
+    deletePaymentQrMethod,
+    users,
+    updateStudentUser,
+    deleteStudentUser,
+    upgradeStudentPackage,
+    studentHasVideoAccess,
+    grantStudentVideoAccess,
+    setViewingSlipUrl,
+    setNotification,
+    reviews,
+    addReview,
+    updateReview,
+    deleteReview,
+    toggleReviewVisibility,
+    bannerAds,
+    addBannerAd,
+    updateBannerAd,
+    deleteBannerAd,
+    toggleBannerAdActive,
+    popupAds,
+    addPopupAd,
+    updatePopupAd,
+    deletePopupAd,
+    togglePopupAdActive,
+    notificationAds,
+    addNotificationAd,
+    updateNotificationAd,
+    deleteNotificationAd,
+    toggleNotificationAdActive,
+    studyResources,
+    addStudyResource,
+    updateStudyResource,
+    deleteStudyResource,
+    toggleStudyResourceActive,
+    videoPackages,
+    addVideoPackage,
+    updateVideoPackage,
+    deleteVideoPackage,
+    toggleVideoPackageActive,
+    packages,
+    updatePackageConfig,
+    refreshData,
+    isDbSyncing,
+    setActiveView,
+    switchUserRole,
+    currentUser,
+  } = useApp();
+
+  // Hierarchical Navigation States
+  const [mainCategory, setMainCategory] = useState<AdminMainCategory>('finance');
+  const [activeTab, setActiveTab] = useState<AdminTab>('orders');
+
+  // Always-on Live Support Chat listener across all Admin tabs (delivers instant Premium notifications)
+  const adminChat = useAdminSupportChat({
+    enabled: currentUser?.role === 'admin',
+    isViewingChatTab: activeTab === 'support',
+    adminId: currentUser?.id,
+    adminName: currentUser?.name,
+    onFocusSessionFromNotification: () => {
+      setMainCategory('students');
+      setActiveTab('support');
+    },
+  });
+
+  const handleSelectMainCategory = (cat: AdminMainCategory) => {
+    setMainCategory(cat);
+    if (cat === 'finance') {
+      if (!['orders', 'packages', 'bank'].includes(activeTab)) {
+        setActiveTab('orders');
+      }
+    } else if (cat === 'curriculum') {
+      if (!['questions', 'exams', 'dictionary', 'resources', 'videos'].includes(activeTab)) {
+        setActiveTab('questions');
+      }
+    } else if (cat === 'students') {
+      if (!['students', 'support', 'reviews'].includes(activeTab)) {
+        setActiveTab('students');
+      }
+    } else if (cat === 'marketing') {
+      if (activeTab !== 'ads') {
+        setActiveTab('ads');
+      }
+    }
+  };
+
+  const handleSelectSubTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    if (['orders', 'packages', 'bank'].includes(tab)) {
+      setMainCategory('finance');
+    } else if (['questions', 'exams', 'dictionary', 'resources', 'videos'].includes(tab)) {
+      setMainCategory('curriculum');
+    } else if (['students', 'support', 'reviews'].includes(tab)) {
+      setMainCategory('students');
+    } else if (tab === 'ads') {
+      setMainCategory('marketing');
+    }
+  };
+
+  // ==================== PACKAGE MANAGEMENT STATE ====================
+  const [packageModalOpen, setPackageModalOpen] = useState(false);
+  const [editingPkg, setEditingPkg] = useState<PackageConfig | null>(null);
+  const [pkgName, setPkgName] = useState('');
+  const [pkgBadge, setPkgBadge] = useState('');
+  const [pkgSubtitle, setPkgSubtitle] = useState('');
+  const [pkgRegularPrice, setPkgRegularPrice] = useState(0);
+  const [pkgDiscountedPrice, setPkgDiscountedPrice] = useState(0);
+  const [pkgDiscountPercentage, setPkgDiscountPercentage] = useState(0);
+  const [pkgDurationText, setPkgDurationText] = useState('මාස 3');
+  const [pkgDurationDays, setPkgDurationDays] = useState(90);
+  const [pkgDailyQuestions, setPkgDailyQuestions] = useState(-1);
+  const [pkgDailyUbtExams, setPkgDailyUbtExams] = useState(-1);
+  const [pkgDailyDictSearches, setPkgDailyDictSearches] = useState(-1);
+  const [pkgFeatures, setPkgFeatures] = useState('');
+  const [pkgIsPopular, setPkgIsPopular] = useState(false);
+
+  const handleOpenEditPackage = (pkg: PackageConfig) => {
+    setEditingPkg(pkg);
+    setPkgName(pkg.name);
+    setPkgBadge(pkg.badge || '');
+    setPkgSubtitle(pkg.subtitle);
+    setPkgRegularPrice(pkg.regularPrice);
+    setPkgDiscountedPrice(pkg.discountedPrice);
+    setPkgDiscountPercentage(pkg.discountPercentage || 0);
+    setPkgDurationText(pkg.durationText);
+    setPkgDurationDays(pkg.durationDays);
+    setPkgDailyQuestions(pkg.dailyQuestionsLimit);
+    setPkgDailyUbtExams(pkg.dailyUbtExamsLimit);
+    setPkgDailyDictSearches(pkg.dailyDictionarySearchesLimit);
+    setPkgFeatures(pkg.features.join('\n'));
+    setPkgIsPopular(!!pkg.isPopular);
+    setPackageModalOpen(true);
+  };
+
+  const handleSavePackage = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPkg) return;
+
+    const featureList = pkgFeatures
+      .split('\n')
+      .map((f) => f.trim())
+      .filter((f) => f.length > 0);
+
+    updatePackageConfig(editingPkg.tier, {
+      name: pkgName.trim(),
+      badge: pkgBadge.trim() || undefined,
+      subtitle: pkgSubtitle.trim(),
+      regularPrice: Number(pkgRegularPrice) || 0,
+      discountedPrice: Number(pkgDiscountedPrice) || 0,
+      discountPercentage: Number(pkgDiscountPercentage) || 0,
+      durationText: pkgDurationText.trim(),
+      durationDays: Number.isNaN(Number(pkgDurationDays)) ? 30 : Number(pkgDurationDays),
+      dailyQuestionsLimit: Number(pkgDailyQuestions),
+      dailyUbtExamsLimit: Number(pkgDailyUbtExams),
+      dailyDictionarySearchesLimit: Number(pkgDailyDictSearches),
+      features: featureList.length > 0 ? featureList : editingPkg.features,
+      isPopular: pkgIsPopular,
+    });
+
+    setPackageModalOpen(false);
+    setEditingPkg(null);
+  };
+
+
+  // ==================== 1. QUESTION FORM MODAL ====================
+  // Prompt requirement: "සිංහල විවරණය (Explanation) *" යන කොටස ඉවත් කරන්න.
+  const [questionModalOpen, setQuestionModalOpen] = useState(false);
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [qType, setQType] = useState<'reading' | 'listening'>('reading');
+  const [qChapter, setQChapter] = useState(1);
+  const [qKorean, setQKorean] = useState('');
+  const [qSinhala, setQSinhala] = useState('');
+  const [qImageUrl, setQImageUrl] = useState('');
+  const [qOption1, setQOption1] = useState('');
+  const [qOption2, setQOption2] = useState('');
+  const [qOption3, setQOption3] = useState('');
+  const [qOption4, setQOption4] = useState('');
+  const [qOption1Img, setQOption1Img] = useState('');
+  const [qOption2Img, setQOption2Img] = useState('');
+  const [qOption3Img, setQOption3Img] = useState('');
+  const [qOption4Img, setQOption4Img] = useState('');
+  const [qCorrect, setQCorrect] = useState<number>(1);
+  const [qDifficulty, setQDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium');
+
+  const handleOpenAddQuestion = () => {
+    setEditingQuestionId(null);
+    setQKorean('');
+    setQSinhala('');
+    setQImageUrl('');
+    setQOption1('');
+    setQOption2('');
+    setQOption3('');
+    setQOption4('');
+    setQOption1Img('');
+    setQOption2Img('');
+    setQOption3Img('');
+    setQOption4Img('');
+    setQCorrect(1);
+    setQChapter(1);
+    setQDifficulty('medium');
+    setQuestionModalOpen(true);
+  };
+
+  const handleOpenEditQuestion = (q: Question) => {
+    setEditingQuestionId(q.id);
+    setQType(q.type);
+    setQChapter(q.chapter);
+    setQKorean(q.questionKorean);
+    setQSinhala(q.questionSinhala || '');
+    setQImageUrl(q.imageUrl || '');
+    setQOption1(q.options[0]?.text || '');
+    setQOption2(q.options[1]?.text || '');
+    setQOption3(q.options[2]?.text || '');
+    setQOption4(q.options[3]?.text || '');
+    setQOption1Img(q.options[0]?.imageUrl || '');
+    setQOption2Img(q.options[1]?.imageUrl || '');
+    setQOption3Img(q.options[2]?.imageUrl || '');
+    setQOption4Img(q.options[3]?.imageUrl || '');
+    setQCorrect(q.correctAnswer);
+    setQDifficulty(q.difficulty);
+    setQuestionModalOpen(true);
+  };
+
+  const handleSaveQuestion = (e: React.FormEvent) => {
+    e.preventDefault();
+    const options = [
+      { id: 1, text: qOption1.trim(), imageUrl: qOption1Img.trim() ? formatGoogleDriveUrl(qOption1Img) : undefined },
+      { id: 2, text: qOption2.trim(), imageUrl: qOption2Img.trim() ? formatGoogleDriveUrl(qOption2Img) : undefined },
+      { id: 3, text: qOption3.trim(), imageUrl: qOption3Img.trim() ? formatGoogleDriveUrl(qOption3Img) : undefined },
+      { id: 4, text: qOption4.trim(), imageUrl: qOption4Img.trim() ? formatGoogleDriveUrl(qOption4Img) : undefined },
+    ];
+
+    if (editingQuestionId) {
+      updateQuestion(editingQuestionId, {
+        type: qType,
+        chapter: qChapter,
+        questionKorean: qKorean,
+        questionSinhala: qSinhala || undefined,
+        imageUrl: qImageUrl ? formatGoogleDriveUrl(qImageUrl) : undefined,
+        options,
+        correctAnswer: qCorrect,
+        difficulty: qDifficulty,
+      });
+    } else {
+      addQuestion({
+        type: qType,
+        chapter: qChapter,
+        questionKorean: qKorean,
+        questionSinhala: qSinhala || undefined,
+        imageUrl: qImageUrl ? formatGoogleDriveUrl(qImageUrl) : undefined,
+        options,
+        correctAnswer: qCorrect,
+        difficulty: qDifficulty,
+      });
+    }
+    setQuestionModalOpen(false);
+  };
+
+  // ==================== 2. UBT EXAM CREATOR & EDITOR MODAL ====================
+  // Prompt requirement: Title *, Sinhala Title (Optional), Description (Optional),
+  // Duration (mins), Target Tier (free or all packages), Questions Count,
+  // Question-by-question builder with Google Drive / Google Image link & Edit support + 4 Option Image Links!
+  const [examModalOpen, setExamModalOpen] = useState(false);
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
+  const [editingExamQuestionIndex, setEditingExamQuestionIndex] = useState<number | null>(null);
+  const [eTitle, setETitle] = useState('');
+  const [eSinhalaTitle, setESinhalaTitle] = useState('');
+  const [eDescription, setEDescription] = useState('');
+  const [eDuration, setEDuration] = useState(50);
+  const [eTier, setETier] = useState<'free' | 'silver' | 'gold' | 'premium' | 'all'>('all');
+  const [eIsFree, setEIsFree] = useState(false);
+  const [examQuestionsList, setExamQuestionsList] = useState<Question[]>([]);
+
+  // ==================== 2B. OMR PDF EXAM CREATOR & EDITOR MODAL ====================
+  const [examSectionTab, setExamSectionTab] = useState<'all' | 'ubt' | 'omr'>('all');
+  const [omrModalOpen, setOmrModalOpen] = useState(false);
+  const [editingOmrId, setEditingOmrId] = useState<string | null>(null);
+  const [oTitle, setOTitle] = useState('');
+  const [oSinhalaTitle, setOSinhalaTitle] = useState('');
+  const [oDescription, setODescription] = useState('');
+  const [oPdfUrl, setOPdfUrl] = useState('');
+  const [oDuration, setODuration] = useState(50);
+  const [oTotalMarks, setOTotalMarks] = useState(200);
+  const [oTotalQuestions, setOTotalQuestions] = useState(40);
+  const [oAnswerKey, setOAnswerKey] = useState<Record<number, number>>({});
+  const [oAllowedTiers, setOAllowedTiers] = useState<PackageTier[]>(['silver', 'gold', 'premium']);
+  const [oIsFreeOnHomepage, setOIsFreeOnHomepage] = useState(false);
+
+  // In-exam question form states
+  const [eqKorean, setEqKorean] = useState('');
+  const [eqSinhala, setEqSinhala] = useState('');
+  const [eqType, setEqType] = useState<'reading' | 'listening'>('reading');
+  const [eqImageUrl, setEqImageUrl] = useState('');
+  const [eqOption1, setEqOption1] = useState('');
+  const [eqOption2, setEqOption2] = useState('');
+  const [eqOption3, setEqOption3] = useState('');
+  const [eqOption4, setEqOption4] = useState('');
+  const [eqOption1Img, setEqOption1Img] = useState('');
+  const [eqOption2Img, setEqOption2Img] = useState('');
+  const [eqOption3Img, setEqOption3Img] = useState('');
+  const [eqOption4Img, setEqOption4Img] = useState('');
+  const [eqCorrect, setEqCorrect] = useState(1);
+
+  const resetInExamQuestionForm = () => {
+    setEditingExamQuestionIndex(null);
+    setEqKorean('');
+    setEqSinhala('');
+    setEqType('reading');
+    setEqImageUrl('');
+    setEqOption1('');
+    setEqOption2('');
+    setEqOption3('');
+    setEqOption4('');
+    setEqOption1Img('');
+    setEqOption2Img('');
+    setEqOption3Img('');
+    setEqOption4Img('');
+    setEqCorrect(1);
+  };
+
+  const handleOpenCreateExam = () => {
+    setEditingExamId(null);
+    setETitle('');
+    setESinhalaTitle('');
+    setEDescription('');
+    setEDuration(50);
+    setETier('all');
+    setEIsFree(false);
+    // Pre-populate with first 5 questions from bank as convenient start
+    setExamQuestionsList(questions.slice(0, 5));
+    resetInExamQuestionForm();
+    setExamModalOpen(true);
+  };
+
+  const handleOpenEditExam = (ex: UBTExam) => {
+    setEditingExamId(ex.id);
+    setETitle(ex.title);
+    setESinhalaTitle(ex.sinhalaTitle || '');
+    setEDescription(ex.description || '');
+    setEDuration(ex.durationMinutes || 50);
+    setETier(ex.packageTier || 'all');
+    setEIsFree(Boolean(ex.isFreeOnHomepage));
+    setExamQuestionsList(Array.isArray(ex.questions) ? [...ex.questions] : []);
+    resetInExamQuestionForm();
+    setExamModalOpen(true);
+  };
+
+  const handleStartEditExamQuestion = (index: number) => {
+    const q = examQuestionsList[index];
+    if (!q) return;
+    setEditingExamQuestionIndex(index);
+    setEqKorean(q.questionKorean || '');
+    setEqSinhala(q.questionSinhala || '');
+    setEqType(q.type || 'reading');
+    setEqImageUrl(q.imageUrl || '');
+    setEqOption1(q.options?.[0]?.text || '');
+    setEqOption2(q.options?.[1]?.text || '');
+    setEqOption3(q.options?.[2]?.text || '');
+    setEqOption4(q.options?.[3]?.text || '');
+    setEqOption1Img(q.options?.[0]?.imageUrl || '');
+    setEqOption2Img(q.options?.[1]?.imageUrl || '');
+    setEqOption3Img(q.options?.[2]?.imageUrl || '');
+    setEqOption4Img(q.options?.[3]?.imageUrl || '');
+    setEqCorrect(q.correctAnswer || 1);
+  };
+
+  const handleAddQuestionToExam = (e: React.FormEvent) => {
+    e.preventDefault();
+    const hasOpt1 = Boolean(eqOption1.trim() || eqOption1Img.trim());
+    const hasOpt2 = Boolean(eqOption2.trim() || eqOption2Img.trim());
+    if (!eqKorean.trim() || !hasOpt1 || !hasOpt2) {
+      setNotification('කරුණාකර ප්‍රශ්නය සහ අවම වශයෙන් විකල්ප 1 සහ 2 (පෙළ හෝ පින්තූර ලින්ක්) ඇතුළත් කරන්න.');
+      return;
+    }
+
+    const existingId =
+      editingExamQuestionIndex !== null
+        ? examQuestionsList[editingExamQuestionIndex]?.id
+        : undefined;
+
+    const builtQuestion: Question = {
+      id: existingId || `eq_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      type: eqType,
+      chapter: 1,
+      questionKorean: eqKorean,
+      questionSinhala: eqSinhala || undefined,
+      imageUrl: eqImageUrl.trim() ? formatGoogleDriveUrl(eqImageUrl) : undefined,
+      options: [
+        {
+          id: 1,
+          text: eqOption1.trim() || (eqOption1Img.trim() ? '' : 'විකල්ප 1'),
+          imageUrl: eqOption1Img.trim() ? formatGoogleDriveUrl(eqOption1Img) : undefined,
+        },
+        {
+          id: 2,
+          text: eqOption2.trim() || (eqOption2Img.trim() ? '' : 'විකල්ප 2'),
+          imageUrl: eqOption2Img.trim() ? formatGoogleDriveUrl(eqOption2Img) : undefined,
+        },
+        {
+          id: 3,
+          text: eqOption3.trim() || (eqOption3Img.trim() ? '' : 'විකල්ප 3'),
+          imageUrl: eqOption3Img.trim() ? formatGoogleDriveUrl(eqOption3Img) : undefined,
+        },
+        {
+          id: 4,
+          text: eqOption4.trim() || (eqOption4Img.trim() ? '' : 'විකල්ප 4'),
+          imageUrl: eqOption4Img.trim() ? formatGoogleDriveUrl(eqOption4Img) : undefined,
+        },
+      ],
+      correctAnswer: eqCorrect,
+      difficulty: 'medium',
+    };
+
+    if (editingExamQuestionIndex !== null) {
+      setExamQuestionsList((prev) =>
+        prev.map((item, idx) => (idx === editingExamQuestionIndex ? builtQuestion : item))
+      );
+      setNotification('ප්‍රශ්නය සාර්ථකව සංශෝධනය කරන ලදී.');
+    } else {
+      setExamQuestionsList((prev) => [...prev, builtQuestion]);
+      setNotification('ප්‍රශ්නය විභාග පත්‍රයට සාර්ථකව එක් කළා.');
+    }
+
+    resetInExamQuestionForm();
+  };
+
+  // ==================== STUDY RESOURCES (PDF + AUDIO + ACCESS TIERS) MODAL ====================
+  const [resourceModalOpen, setResourceModalOpen] = useState(false);
+  const [editingResourceId, setEditingResourceId] = useState<string | null>(null);
+  const [resTitle, setResTitle] = useState('');
+  const [resKoreanTitle, setResKoreanTitle] = useState('');
+  const [resDesc, setResDesc] = useState('');
+  const [resCategory, setResCategory] = useState<string>(STUDY_RESOURCE_CATEGORIES[0]);
+  const [resCustomCategory, setResCustomCategory] = useState('');
+  const [resPdfUrl, setResPdfUrl] = useState('');
+  const [resFileSize, setResFileSize] = useState('');
+  const [resAudioTitle, setResAudioTitle] = useState('');
+  const [resAudioUrl, setResAudioUrl] = useState('');
+  const [resAudioDuration, setResAudioDuration] = useState('');
+  const [resShowOnHomepage, setResShowOnHomepage] = useState(true);
+  const [resAllowedTiers, setResAllowedTiers] = useState<PackageTier[]>([
+    'free',
+    'silver',
+    'gold',
+    'premium',
+  ]);
+  const [resIsActive, setResIsActive] = useState(true);
+
+  const handleOpenAddResource = () => {
+    setEditingResourceId(null);
+    setResTitle('');
+    setResKoreanTitle('');
+    setResDesc('');
+    setResCategory(STUDY_RESOURCE_CATEGORIES[0]);
+    setResCustomCategory('');
+    setResPdfUrl('');
+    setResFileSize('');
+    setResAudioTitle('');
+    setResAudioUrl('');
+    setResAudioDuration('');
+    setResShowOnHomepage(true);
+    setResAllowedTiers(['free', 'silver', 'gold', 'premium']);
+    setResIsActive(true);
+    setResourceModalOpen(true);
+  };
+
+  const handleOpenEditResource = (r: StudyResource) => {
+    setEditingResourceId(r.id);
+    setResTitle(r.title);
+    setResKoreanTitle(r.koreanTitle || '');
+    setResDesc(r.descriptionSinhala || '');
+    const inferredCat = inferStudyResourceCategory(r);
+    if ((STUDY_RESOURCE_CATEGORIES as readonly string[]).includes(inferredCat)) {
+      setResCategory(inferredCat);
+      setResCustomCategory('');
+    } else {
+      setResCategory('__custom__');
+      setResCustomCategory(inferredCat);
+    }
+    setResPdfUrl(r.pdfUrl || '');
+    setResFileSize(r.fileSize || '');
+    setResAudioTitle(r.audioTitle || '');
+    setResAudioUrl(r.audioUrl || '');
+    setResAudioDuration(r.audioDuration || '');
+    setResShowOnHomepage(Boolean(r.showOnHomepage));
+    setResAllowedTiers(Array.isArray(r.allowedTiers) ? [...r.allowedTiers] : ['free']);
+    setResIsActive(Boolean(r.isActive));
+    setResourceModalOpen(true);
+  };
+
+  const toggleResourceTierCheckbox = (tier: PackageTier) => {
+    setResAllowedTiers((prev) =>
+      prev.includes(tier) ? prev.filter((t) => t !== tier) : [...prev, tier]
+    );
+  };
+
+  const isAllSectionsSelected =
+    resShowOnHomepage &&
+    (['free', 'silver', 'gold', 'premium'] as PackageTier[]).every((t) =>
+      resAllowedTiers.includes(t)
+    );
+
+  const handleToggleAllResourceSections = (checked: boolean) => {
+    if (checked) {
+      setResShowOnHomepage(true);
+      setResAllowedTiers(['free', 'silver', 'gold', 'premium']);
+    } else {
+      setResShowOnHomepage(false);
+      setResAllowedTiers([]);
+    }
+  };
+
+  const handleSaveStudyResource = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resTitle.trim() || !resPdfUrl.trim()) {
+      setNotification('කරුණාකර PDF මාතෘකාව සහ PDF ගොනු සබැඳිය (Link) ඇතුළත් කරන්න.');
+      return;
+    }
+
+    const finalCategory =
+      resCategory === '__custom__'
+        ? resCustomCategory.trim() || STUDY_RESOURCE_CATEGORIES[4]
+        : resCategory;
+
+    const payload: Omit<StudyResource, 'id' | 'dateAdded'> = {
+      title: resTitle.trim(),
+      koreanTitle: resKoreanTitle.trim() || undefined,
+      descriptionSinhala: resDesc.trim() || undefined,
+      category: finalCategory,
+      pdfUrl: resPdfUrl.trim(),
+      fileSize: resFileSize.trim() || undefined,
+      audioTitle: resAudioTitle.trim() || undefined,
+      audioUrl: resAudioUrl.trim() || undefined,
+      audioDuration: resAudioDuration.trim() || undefined,
+      showOnHomepage: resShowOnHomepage,
+      allowedTiers: resAllowedTiers,
+      isActive: resIsActive,
+    };
+
+    if (editingResourceId) {
+      updateStudyResource(editingResourceId, payload);
+    } else {
+      addStudyResource(payload);
+    }
+    setResourceModalOpen(false);
+  };
+
+  // ==================== 60-LESSON VIDEO PACKAGE MODAL ====================
+  const [videoModalOpen, setVideoModalOpen] = useState(false);
+  const [editingVideoPkgId, setEditingVideoPkgId] = useState<string | null>(null);
+  const [vidTitle, setVidTitle] = useState('');
+  const [vidKoreanTitle, setVidKoreanTitle] = useState('');
+  const [vidDesc, setVidDesc] = useState('');
+  const [vidSourceUrl, setVidSourceUrl] = useState('');
+  const [vidTotalLessons, setVidTotalLessons] = useState('60');
+  const [vidAllowedTiers, setVidAllowedTiers] = useState<PackageTier[]>([
+    'silver',
+    'gold',
+    'premium',
+  ]);
+  const [vidIsActive, setVidIsActive] = useState(true);
+
+  const handleOpenAddVideoPackage = () => {
+    setEditingVideoPkgId(null);
+    setVidTitle('');
+    setVidKoreanTitle('');
+    setVidDesc('');
+    setVidSourceUrl('');
+    setVidTotalLessons('60');
+    setVidAllowedTiers(['silver', 'gold', 'premium']);
+    setVidIsActive(true);
+    setVideoModalOpen(true);
+  };
+
+  const handleOpenEditVideoPackage = (vp: VideoPackage) => {
+    setEditingVideoPkgId(vp.id);
+    setVidTitle(vp.title);
+    setVidKoreanTitle(vp.koreanTitle || '');
+    setVidDesc(vp.descriptionSinhala || '');
+    setVidSourceUrl(vp.videoSourceUrl || '');
+    setVidTotalLessons(String(vp.totalLessons || 60));
+    setVidAllowedTiers(Array.isArray(vp.allowedTiers) ? [...vp.allowedTiers] : ['silver', 'gold', 'premium']);
+    setVidIsActive(Boolean(vp.isActive));
+    setVideoModalOpen(true);
+  };
+
+  const toggleVideoTierCheckbox = (tier: PackageTier) => {
+    setVidAllowedTiers((prev) =>
+      prev.includes(tier) ? prev.filter((t) => t !== tier) : [...prev, tier]
+    );
+  };
+
+  const handleSaveVideoPackage = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!vidTitle.trim() || !vidSourceUrl.trim()) {
+      setNotification('කරුණාකර වීඩියෝ පැකේජයේ මාතෘකාව සහ Google Drive ලින්ක් එක ඇතුළත් කරන්න.');
+      return;
+    }
+    if (vidAllowedTiers.length === 0) {
+      setNotification('කරුණාකර මෙම වීඩියෝ පැකේජය ලබා දිය යුතු පැකේජ අවම වශයෙන් එකක්වත් තෝරන්න.');
+      return;
+    }
+
+    const payload: Omit<VideoPackage, 'id' | 'dateAdded'> = {
+      title: vidTitle.trim(),
+      koreanTitle: vidKoreanTitle.trim() || undefined,
+      descriptionSinhala: vidDesc.trim() || undefined,
+      videoSourceUrl: vidSourceUrl.trim(),
+      totalLessons: parseInt(vidTotalLessons, 10) || 60,
+      allowedTiers: vidAllowedTiers,
+      isActive: vidIsActive,
+    };
+
+    if (editingVideoPkgId) {
+      updateVideoPackage(editingVideoPkgId, payload);
+    } else {
+      addVideoPackage(payload);
+    }
+    setVideoModalOpen(false);
+  };
+
+  const handleRemoveQuestionFromExam = (index: number) => {
+    setExamQuestionsList((prev) => prev.filter((_, i) => i !== index));
+    if (editingExamQuestionIndex === index) {
+      resetInExamQuestionForm();
+    } else if (editingExamQuestionIndex !== null && index < editingExamQuestionIndex) {
+      setEditingExamQuestionIndex(editingExamQuestionIndex - 1);
+    }
+  };
+
+  const handlePublishExam = () => {
+    if (!eTitle.trim()) {
+      setNotification('කරුණාකර විභාගයේ නම (Title) ඇතුළත් කරන්න.');
+      return;
+    }
+    if (examQuestionsList.length === 0) {
+      setNotification('කරුණාකර අවම වශයෙන් එක් ප්‍රශ්නයක් හෝ විභාගයට ඇතුළත් කරන්න.');
+      return;
+    }
+
+    if (editingExamId) {
+      updateExam(editingExamId, {
+        title: eTitle,
+        sinhalaTitle: eSinhalaTitle || undefined,
+        description: eDescription || undefined,
+        durationMinutes: eDuration,
+        packageTier: eTier,
+        isFreeOnHomepage: eTier === 'free' || eIsFree,
+        questions: examQuestionsList,
+      });
+      setExamModalOpen(false);
+      setEditingExamId(null);
+      setNotification(`'${eTitle}' විභාගය සාර්ථකව සංශෝධනය කරන ලදී!`);
+    } else {
+      createExam({
+        title: eTitle,
+        sinhalaTitle: eSinhalaTitle || undefined,
+        description: eDescription || undefined,
+        durationMinutes: eDuration,
+        totalMarks: 200,
+        packageTier: eTier,
+        isFreeOnHomepage: eTier === 'free' || eIsFree,
+        category: 'Full Mock',
+        questions: examQuestionsList,
+      });
+      setExamModalOpen(false);
+      setNotification(`'${eTitle}' විභාගය ${eTier.toUpperCase()} පැකේජය සඳහා සාර්ථකව Publish කරන ලදී!`);
+    }
+  };
+
+  // OMR Exam Builders & Handlers
+  const handleOpenCreateOmrExam = () => {
+    setEditingOmrId(null);
+    setOTitle('');
+    setOSinhalaTitle('');
+    setODescription('');
+    setOPdfUrl('');
+    setODuration(50);
+    setOTotalMarks(200);
+    setOTotalQuestions(40);
+    setOAnswerKey({});
+    setOAllowedTiers(['silver', 'gold', 'premium']);
+    setOIsFreeOnHomepage(false);
+    setOmrModalOpen(true);
+  };
+
+  const handleOpenEditOmrExam = (ex: UBTExam) => {
+    setEditingOmrId(ex.id);
+    setOTitle(ex.title);
+    setOSinhalaTitle(ex.sinhalaTitle || '');
+    setODescription(ex.description || '');
+    setOPdfUrl(ex.omrPdfUrl || '');
+    setODuration(ex.durationMinutes || 50);
+    setOTotalMarks(ex.totalMarks || 200);
+    setOTotalQuestions(ex.omrTotalQuestions || 40);
+    setOAnswerKey(ex.omrAnswerKey ? { ...ex.omrAnswerKey } : {});
+    setOAllowedTiers(
+      ex.omrAllowedTiers && ex.omrAllowedTiers.length > 0
+        ? [...ex.omrAllowedTiers]
+        : ['silver', 'gold', 'premium']
+    );
+    setOIsFreeOnHomepage(Boolean(ex.isFreeOnHomepage));
+    setOmrModalOpen(true);
+  };
+
+  const handleToggleOmrTier = (tier: PackageTier) => {
+    setOAllowedTiers((prev) =>
+      prev.includes(tier) ? prev.filter((t) => t !== tier) : [...prev, tier]
+    );
+  };
+
+  const handleOmrQuestionCountChange = (val: number) => {
+    const clamped = Math.max(1, Math.min(200, val || 1));
+    setOTotalQuestions(clamped);
+    setOAnswerKey((prev) => {
+      const next: Record<number, number> = {};
+      for (let i = 1; i <= clamped; i++) {
+        if (prev[i]) next[i] = prev[i];
+      }
+      return next;
+    });
+  };
+
+  const handlePublishOmrExam = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedPdf = extractCleanMediaUrl(oPdfUrl);
+    if (!oTitle.trim()) {
+      setNotification('කරුණාකර OMR විභාගයේ නම (Title) ඇතුළත් කරන්න.');
+      return;
+    }
+    if (!cleanedPdf) {
+      setNotification('කරුණාකර ප්‍රශ්න පත්‍රයේ වලංගු PDF ලින්ක් එක ඇතුළත් කරන්න.');
+      return;
+    }
+
+    const effectiveTiers: PackageTier[] = oIsFreeOnHomepage
+      ? Array.from(new Set<PackageTier>(['free', ...oAllowedTiers]))
+      : oAllowedTiers;
+
+    if (effectiveTiers.length === 0) {
+      setNotification('කරුණාකර මෙම OMR විභාගය ලබාදෙන අවම වශයෙන් එක් පැකේජයක් හෝ තෝරන්න.');
+      return;
+    }
+
+    const missingQs: number[] = [];
+    for (let i = 1; i <= oTotalQuestions; i++) {
+      if (!oAnswerKey[i] || oAnswerKey[i] < 1 || oAnswerKey[i] > 4) {
+        missingQs.push(i);
+      }
+    }
+    if (missingQs.length > 0) {
+      setNotification(
+        `කරුණාකර සියලුම ප්‍රශ්න ${oTotalQuestions} සඳහාම නිවැරදි පිළිතුර (1-4) සලකුණු කරන්න. (ඉතිරි ප්‍රශ්න ${missingQs.length}ක්: අංක ${missingQs.slice(0, 5).join(', ')}${missingQs.length > 5 ? '...' : ''})`
+      );
+      return;
+    }
+
+    const summaryTier: UBTExam['packageTier'] =
+      effectiveTiers.length === 4
+        ? 'all'
+        : effectiveTiers.includes('free')
+        ? 'free'
+        : effectiveTiers[0] || 'silver';
+
+    const sanitizedKey: Record<number, number> = {};
+    for (let i = 1; i <= oTotalQuestions; i++) {
+      sanitizedKey[i] = oAnswerKey[i];
+    }
+
+    if (editingOmrId) {
+      updateExam(editingOmrId, {
+        title: oTitle.trim(),
+        sinhalaTitle: oSinhalaTitle.trim() || undefined,
+        description: oDescription.trim() || undefined,
+        durationMinutes: oDuration,
+        totalMarks: oTotalMarks || 200,
+        packageTier: summaryTier,
+        isFreeOnHomepage: oIsFreeOnHomepage || effectiveTiers.includes('free'),
+        category: 'OMR Paper',
+        examMode: 'omr',
+        omrPdfUrl: cleanedPdf,
+        omrTotalQuestions: oTotalQuestions,
+        omrAnswerKey: sanitizedKey,
+        omrAllowedTiers: effectiveTiers,
+        questions: [],
+      });
+      setNotification(`'${oTitle}' OMR විභාගය සාර්ථකව සංශෝධනය කරන ලදී!`);
+    } else {
+      createExam({
+        title: oTitle.trim(),
+        sinhalaTitle: oSinhalaTitle.trim() || undefined,
+        description: oDescription.trim() || undefined,
+        durationMinutes: oDuration,
+        totalMarks: oTotalMarks || 200,
+        packageTier: summaryTier,
+        isFreeOnHomepage: oIsFreeOnHomepage || effectiveTiers.includes('free'),
+        category: 'OMR Paper',
+        examMode: 'omr',
+        omrPdfUrl: cleanedPdf,
+        omrTotalQuestions: oTotalQuestions,
+        omrAnswerKey: sanitizedKey,
+        omrAllowedTiers: effectiveTiers,
+        questions: [],
+      });
+      setNotification(`'${oTitle}' නව OMR PDF විභාගය සාර්ථකව නිර්මාණය කරන ලදී!`);
+    }
+    setOmrModalOpen(false);
+    setEditingOmrId(null);
+  };
+
+  // ==================== 3. DICTIONARY & CATEGORIES ====================
+  // Prompt requirement: English text display, Hangul *, Pronunciation *, Sinhala *,
+  // Category (dynamic category from separate section), Example Korean (Optional), Example Sinhala (Optional)
+  const [dictModalOpen, setDictModalOpen] = useState(false);
+  const [editingDictId, setEditingDictId] = useState<string | null>(null);
+  const [dKorean, setDKorean] = useState('');
+  const [dPronunciation, setDPronunciation] = useState('');
+  const [dSinhala, setDSinhala] = useState('');
+  const [dEnglish, setDEnglish] = useState('');
+  const [dCategory, setDCategory] = useState(dictionaryCategories[0] || 'වැඩබිම (Workplace)');
+  const [dExampleKorean, setDExampleKorean] = useState('');
+  const [dExampleSinhala, setDExampleSinhala] = useState('');
+
+  // Category addition input
+  const [newCategoryName, setNewCategoryName] = useState('');
+
+  const handleOpenAddDict = () => {
+    setEditingDictId(null);
+    setDKorean('');
+    setDPronunciation('');
+    setDSinhala('');
+    setDEnglish('');
+    setDCategory(dictionaryCategories[0] || 'වැඩබිම (Workplace)');
+    setDExampleKorean('');
+    setDExampleSinhala('');
+    setDictModalOpen(true);
+  };
+
+  const handleOpenEditDict = (w: DictionaryWord) => {
+    setEditingDictId(w.id);
+    setDKorean(w.korean);
+    setDPronunciation(w.pronunciation);
+    setDSinhala(w.sinhala);
+    setDEnglish(w.english || '');
+    setDCategory(w.category);
+    setDExampleKorean(w.exampleSentenceKorean || '');
+    setDExampleSinhala(w.exampleSentenceSinhala || '');
+    setDictModalOpen(true);
+  };
+
+  const handleSaveDict = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (editingDictId) {
+      updateDictionaryWord(editingDictId, {
+        korean: dKorean,
+        pronunciation: dPronunciation,
+        sinhala: dSinhala,
+        english: dEnglish || undefined,
+        category: dCategory,
+        exampleSentenceKorean: dExampleKorean || undefined,
+        exampleSentenceSinhala: dExampleSinhala || undefined,
+      });
+    } else {
+      addDictionaryWord({
+        korean: dKorean,
+        pronunciation: dPronunciation,
+        sinhala: dSinhala,
+        english: dEnglish || undefined,
+        category: dCategory,
+        exampleSentenceKorean: dExampleKorean || undefined,
+        exampleSentenceSinhala: dExampleSinhala || undefined,
+      });
+    }
+    setDictModalOpen(false);
+  };
+
+  const handleAddCategorySubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCategoryName.trim()) return;
+    addDictionaryCategory(newCategoryName);
+    setNewCategoryName('');
+  };
+
+  // ==================== 4. STUDENT MANAGEMENT ====================
+  // Prompt requirement: Edit student data, Delete student, Manual package upgrade
+  const [studentEditModalOpen, setStudentEditModalOpen] = useState(false);
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [sName, setSName] = useState('');
+  const [sWhatsapp, setSWhatsapp] = useState('');
+  const [sEmail, setSEmail] = useState('');
+  const [sUsername, setSUsername] = useState('');
+  const [sTier, setSTier] = useState<PackageTier>('free');
+
+  // Upgrade Modal
+  const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
+  const [upgradingStudent, setUpgradingStudent] = useState<User | null>(null);
+  const [targetUpgradeTier, setTargetUpgradeTier] = useState<PackageTier>('premium');
+  const [upgradeDuration, setUpgradeDuration] = useState<'1_month' | '6_months' | 'unlimited'>('unlimited');
+
+  const handleOpenEditStudent = (user: User) => {
+    setEditingStudentId(user.id);
+    setSName(user.name);
+    setSWhatsapp(user.whatsapp);
+    setSEmail(user.email);
+    setSUsername(user.username || '');
+    setSTier(user.packageTier);
+    setStudentEditModalOpen(true);
+  };
+
+  const handleSaveStudent = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudentId) return;
+    updateStudentUser(editingStudentId, {
+      name: sName,
+      whatsapp: sWhatsapp,
+      email: sEmail,
+      username: sUsername,
+      packageTier: sTier,
+    });
+    setStudentEditModalOpen(false);
+  };
+
+  const handleOpenUpgradeStudent = (user: User) => {
+    setUpgradingStudent(user);
+    setTargetUpgradeTier('premium');
+    setUpgradeDuration('unlimited');
+    setUpgradeModalOpen(true);
+  };
+
+  const handleConfirmUpgrade = () => {
+    if (!upgradingStudent) return;
+    let validity = 'unlimited';
+    if (upgradeDuration === '1_month') {
+      validity = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
+    } else if (upgradeDuration === '6_months') {
+      validity = new Date(Date.now() + 180 * 86400000).toISOString().split('T')[0];
+    }
+    upgradeStudentPackage(upgradingStudent.id, targetUpgradeTier, validity);
+    setUpgradeModalOpen(false);
+    setUpgradingStudent(null);
+  };
+
+  // ==================== 5. MULTI-BANK ACCOUNTS (OPTION 1) & SEPARATE PNG QR METHOD (OPTION 2) ====================
+  const [bankAdminOption, setBankAdminOption] = useState<'bank_accounts' | 'qr_payment'>('bank_accounts');
+  const [bankFormOpen, setBankFormOpen] = useState(false);
+  const [editingBankId, setEditingBankId] = useState<string | null>(null);
+  const [bBankName, setBBankName] = useState('');
+  const [bAccName, setBAccName] = useState('');
+  const [bAccNumber, setBAccNumber] = useState('');
+  const [bBranch, setBBranch] = useState('');
+  const [bLogoUrl, setBLogoUrl] = useState('');
+  const [bankIsActive, setBankIsActive] = useState(true);
+
+  const [qrFormOpen, setQrFormOpen] = useState(false);
+  const [editingQrId, setEditingQrId] = useState<string | null>(null);
+  const [qTitle, setQTitle] = useState('');
+  const [qMerchantName, setQMerchantName] = useState('');
+  const [qrCodeImageUrl, setQrCodeImageUrl] = useState('');
+  const [qIsActive, setQIsActive] = useState(true);
+
+  const encodeImageFileForDb = (
+    file: File,
+    maxDimension: number,
+    preserveAlphaPng: boolean,
+    onDone: (dataUrl: string) => void
+  ) => {
+    if (file.size > 8 * 1024 * 1024) {
+      setNotification('රූප ගොනුව 8MB ට වඩා අඩු විය යුතුය.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const raw = ev.target?.result as string;
+      if (!raw) return;
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let w = img.width;
+        let h = img.height;
+        if (w > maxDimension || h > maxDimension) {
+          if (w > h) {
+            h = Math.round((h * maxDimension) / w);
+            w = maxDimension;
+          } else {
+            w = Math.round((w * maxDimension) / h);
+            h = maxDimension;
+          }
+        }
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const out = preserveAlphaPng
+            ? canvas.toDataURL('image/png')
+            : canvas.toDataURL('image/webp', 0.88);
+          onDone(out);
+        } else {
+          onDone(raw);
+        }
+      };
+      img.onerror = () => onDone(raw);
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleOpenAddBank = () => {
+    setEditingBankId(null);
+    setBBankName('');
+    setBAccName('');
+    setBAccNumber('');
+    setBBranch('');
+    setBLogoUrl('');
+    setBankIsActive(true);
+    setBankFormOpen(true);
+  };
+
+  const handleOpenEditBank = (acc: BankAccount) => {
+    setEditingBankId(acc.id);
+    setBBankName(acc.bankName);
+    setBAccName(acc.accountName);
+    setBAccNumber(acc.accountNumber);
+    setBBranch(acc.branch);
+    setBLogoUrl(acc.logoUrl || '');
+    setBankIsActive(acc.isActive);
+    setBankFormOpen(true);
+  };
+
+  const handleSaveBankAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bBankName.trim() || !bAccName.trim() || !bAccNumber.trim()) {
+      setNotification('කරුණාකර බැංකුවේ නම, ගිණුමේ නම සහ ගිණුම් අංකය ඇතුළත් කරන්න.');
+      return;
+    }
+
+    const payload = {
+      bankName: bBankName.trim(),
+      accountName: bAccName.trim(),
+      accountNumber: bAccNumber.trim(),
+      branch: bBranch.trim(),
+      logoUrl: bLogoUrl.trim(),
+      qrCodeUrl: '',
+      isActive: bankIsActive,
+    };
+
+    if (editingBankId) {
+      updateBankAccount(editingBankId, payload);
+    } else {
+      addBankAccount(payload);
+    }
+    setBankFormOpen(false);
+    setEditingBankId(null);
+  };
+
+  const handleOpenAddQr = () => {
+    setEditingQrId(null);
+    setQTitle('LankaQR Payment');
+    setQMerchantName('');
+    setQrCodeImageUrl('');
+    setQIsActive(true);
+    setQrFormOpen(true);
+  };
+
+  const handleOpenEditQr = (qr: PaymentQrMethod) => {
+    setEditingQrId(qr.id);
+    setQTitle(qr.title);
+    setQMerchantName(qr.merchantName || '');
+    setQrCodeImageUrl(qr.qrCodeUrl || '');
+    setQIsActive(qr.isActive);
+    setQrFormOpen(true);
+  };
+
+  const handleSaveQrMethod = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qTitle.trim() || !qrCodeImageUrl.trim()) {
+      setNotification('කරුණාකර QR ක්‍රමයේ නම සහ .PNG QR කෝඩ් පින්තූරය Upload කරන්න.');
+      return;
+    }
+    const payload = {
+      title: qTitle.trim(),
+      merchantName: qMerchantName.trim() || undefined,
+      qrCodeUrl: qrCodeImageUrl.trim(),
+      isActive: qIsActive,
+    };
+    if (editingQrId) {
+      updatePaymentQrMethod(editingQrId, payload);
+    } else {
+      addPaymentQrMethod(payload);
+    }
+    setQrFormOpen(false);
+    setEditingQrId(null);
+  };
+
+  // ==================== 6. REVIEWS & RATINGS MANAGEMENT ====================
+  const [reviewAdminModalOpen, setReviewAdminModalOpen] = useState(false);
+  const [editingReviewAdminId, setEditingReviewAdminId] = useState<string | null>(null);
+  const [rAdminName, setRAdminName] = useState('');
+  const [rAdminDistrict, setRAdminDistrict] = useState('කොළඹ');
+  const [rAdminStatus, setRAdminStatus] = useState('EPS-TOPIK සූදානම් වෙමින්');
+  const [rAdminRating, setRAdminRating] = useState<number>(5);
+  const [rAdminDesc, setRAdminDesc] = useState('');
+  const [rAdminVerified, setRAdminVerified] = useState(true);
+  const [rAdminVisible, setRAdminVisible] = useState(true);
+
+  const handleOpenAddReviewAdmin = () => {
+    setEditingReviewAdminId(null);
+    setRAdminName('');
+    setRAdminDistrict('කොළඹ');
+    setRAdminStatus('EPS-TOPIK 2026 Batch');
+    setRAdminRating(5);
+    setRAdminDesc('');
+    setRAdminVerified(true);
+    setRAdminVisible(true);
+    setReviewAdminModalOpen(true);
+  };
+
+  const handleOpenEditReviewAdmin = (rev: StudentReview) => {
+    setEditingReviewAdminId(rev.id);
+    setRAdminName(rev.studentName);
+    setRAdminDistrict(rev.district || 'කොළඹ');
+    setRAdminStatus(rev.koreanStatus || '');
+    setRAdminRating(rev.rating);
+    setRAdminDesc(rev.description);
+    setRAdminVerified(rev.isVerified);
+    setRAdminVisible(rev.isVisible);
+    setReviewAdminModalOpen(true);
+  };
+
+  const handleSaveReviewAdmin = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rAdminName.trim() || !rAdminDesc.trim()) return;
+
+    if (editingReviewAdminId) {
+      updateReview(editingReviewAdminId, {
+        studentName: rAdminName.trim(),
+        district: rAdminDistrict,
+        koreanStatus: rAdminStatus,
+        rating: rAdminRating,
+        description: rAdminDesc.trim(),
+        isVerified: rAdminVerified,
+        isVisible: rAdminVisible,
+      });
+    } else {
+      addReview({
+        studentName: rAdminName.trim(),
+        district: rAdminDistrict,
+        koreanStatus: rAdminStatus,
+        rating: rAdminRating,
+        description: rAdminDesc.trim(),
+        isVerified: rAdminVerified,
+        isVisible: rAdminVisible,
+      });
+    }
+    setReviewAdminModalOpen(false);
+  };
+
+  // ==================== 7. ADS & PROMOTIONS MANAGEMENT ====================
+  const [adsSubTab, setAdsSubTab] = useState<'banners' | 'popups' | 'notifications'>('banners');
+
+  // Banner Ads State
+  const [bannerModalOpen, setBannerModalOpen] = useState(false);
+  const [editingBannerId, setEditingBannerId] = useState<string | null>(null);
+  const [bTitle, setBTitle] = useState('');
+  const [bSubtitle, setBSubtitle] = useState('');
+  const [bImageUrl, setBImageUrl] = useState('');
+  const [bTargetUrl, setBTargetUrl] = useState('#packages');
+  const [bBadgeText, setBBadgeText] = useState('HOT OFFER');
+  const [bIsActive, setBIsActive] = useState(true);
+  const [bOrder, setBOrder] = useState(1);
+
+  const handleOpenAddBanner = () => {
+    setEditingBannerId(null);
+    setBTitle('');
+    setBSubtitle('');
+    setBImageUrl('');
+    setBTargetUrl('#packages');
+    setBBadgeText('HOT OFFER');
+    setBIsActive(true);
+    setBOrder(bannerAds.length + 1);
+    setBannerModalOpen(true);
+  };
+
+  const handleOpenEditBanner = (b: BannerAd) => {
+    setEditingBannerId(b.id);
+    setBTitle(b.title);
+    setBSubtitle(b.subtitle || '');
+    setBImageUrl(b.imageUrl);
+    setBTargetUrl(b.targetUrl || '#packages');
+    setBBadgeText(b.badgeText || '');
+    setBIsActive(b.isActive);
+    setBOrder(b.order);
+    setBannerModalOpen(true);
+  };
+
+  const handleSaveBanner = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bTitle.trim() || !bImageUrl.trim()) return;
+
+    if (editingBannerId) {
+      updateBannerAd(editingBannerId, {
+        title: bTitle.trim(),
+        subtitle: bSubtitle.trim() || undefined,
+        imageUrl: bImageUrl.trim(),
+        targetUrl: bTargetUrl.trim() || undefined,
+        badgeText: bBadgeText.trim() || undefined,
+        isActive: bIsActive,
+        order: bOrder,
+      });
+    } else {
+      addBannerAd({
+        title: bTitle.trim(),
+        subtitle: bSubtitle.trim() || undefined,
+        imageUrl: bImageUrl.trim(),
+        targetUrl: bTargetUrl.trim() || undefined,
+        badgeText: bBadgeText.trim() || undefined,
+        isActive: bIsActive,
+        order: bOrder,
+      });
+    }
+    setBannerModalOpen(false);
+  };
+
+  // Popup Ads State
+  const [popupModalOpen, setPopupModalOpen] = useState(false);
+  const [editingPopupId, setEditingPopupId] = useState<string | null>(null);
+  const [pTitle, setPTitle] = useState('');
+  const [pDescription, setPDescription] = useState('');
+  const [pImageUrl, setPImageUrl] = useState('');
+  const [pCtaText, setPCtaText] = useState('පැකේජ විස්තර බලන්න');
+  const [pCtaUrl, setPCtaUrl] = useState('#packages');
+  const [pDelaySeconds, setPDelaySeconds] = useState<number>(5);
+  const [pTargetPlacement, setPTargetPlacement] = useState<'home' | 'dashboard' | 'all'>('home');
+  const [pIsActive, setPIsActive] = useState(true);
+
+  const handleOpenAddPopup = () => {
+    setEditingPopupId(null);
+    setPTitle('');
+    setPDescription('');
+    setPImageUrl('');
+    setPCtaText('පැකේජ විස්තර බලන්න');
+    setPCtaUrl('#packages');
+    setPDelaySeconds(5);
+    setPTargetPlacement('home');
+    setPIsActive(true);
+    setPopupModalOpen(true);
+  };
+
+  const handleOpenEditPopup = (p: PopupAd) => {
+    setEditingPopupId(p.id);
+    setPTitle(p.title);
+    setPDescription(p.description);
+    setPImageUrl(p.imageUrl || '');
+    setPCtaText(p.ctaText || 'දැන්ම සම්බන්ධ වන්න');
+    setPCtaUrl(p.ctaUrl || '#packages');
+    setPDelaySeconds(p.delaySeconds);
+    setPTargetPlacement(p.targetPlacement);
+    setPIsActive(p.isActive);
+    setPopupModalOpen(true);
+  };
+
+  const handleSavePopup = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pTitle.trim() || !pDescription.trim()) return;
+
+    if (editingPopupId) {
+      updatePopupAd(editingPopupId, {
+        title: pTitle.trim(),
+        description: pDescription.trim(),
+        imageUrl: pImageUrl.trim() || undefined,
+        ctaText: pCtaText.trim() || undefined,
+        ctaUrl: pCtaUrl.trim() || undefined,
+        delaySeconds: pDelaySeconds,
+        targetPlacement: pTargetPlacement,
+        isActive: pIsActive,
+      });
+    } else {
+      addPopupAd({
+        title: pTitle.trim(),
+        description: pDescription.trim(),
+        imageUrl: pImageUrl.trim() || undefined,
+        ctaText: pCtaText.trim() || undefined,
+        ctaUrl: pCtaUrl.trim() || undefined,
+        delaySeconds: pDelaySeconds,
+        targetPlacement: pTargetPlacement,
+        isActive: pIsActive,
+      });
+    }
+    setPopupModalOpen(false);
+  };
+
+  // Notification Ads State
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [editingNotifId, setEditingNotifId] = useState<string | null>(null);
+  const [nTitle, setNTitle] = useState('');
+  const [nMessage, setNMessage] = useState('');
+  const [nType, setNType] = useState<'info' | 'warning' | 'success' | 'urgent'>('info');
+  const [nActionText, setNActionText] = useState('');
+  const [nActionUrl, setNActionUrl] = useState('');
+  const [nImageUrl, setNImageUrl] = useState('');
+  const [nTargetPlacement, setNTargetPlacement] = useState<'home' | 'dashboard' | 'all'>('all');
+  const [nIsActive, setNIsActive] = useState(true);
+
+  const handleOpenAddNotif = () => {
+    setEditingNotifId(null);
+    setNTitle('');
+    setNMessage('');
+    setNType('info');
+    setNActionText('විභාගය කරන්න');
+    setNActionUrl('ubt_exam');
+    setNImageUrl('');
+    setNTargetPlacement('all');
+    setNIsActive(true);
+    setNotifModalOpen(true);
+  };
+
+  const handleOpenEditNotif = (n: NotificationAd) => {
+    setEditingNotifId(n.id);
+    setNTitle(n.title);
+    setNMessage(n.message);
+    setNType(n.type);
+    setNActionText(n.actionText || '');
+    setNActionUrl(n.actionUrl || '');
+    setNImageUrl(n.imageUrl || '');
+    setNTargetPlacement(n.targetPlacement);
+    setNIsActive(n.isActive);
+    setNotifModalOpen(true);
+  };
+
+  const handleSaveNotif = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!nTitle.trim() || !nMessage.trim()) return;
+
+    if (editingNotifId) {
+      updateNotificationAd(editingNotifId, {
+        title: nTitle.trim(),
+        message: nMessage.trim(),
+        type: nType,
+        actionText: nActionText.trim() || undefined,
+        actionUrl: nActionUrl.trim() || undefined,
+        imageUrl: nImageUrl.trim() || undefined,
+        targetPlacement: nTargetPlacement,
+        isActive: nIsActive,
+      });
+    } else {
+      addNotificationAd({
+        title: nTitle.trim(),
+        message: nMessage.trim(),
+        type: nType,
+        actionText: nActionText.trim() || undefined,
+        actionUrl: nActionUrl.trim() || undefined,
+        imageUrl: nImageUrl.trim() || undefined,
+        targetPlacement: nTargetPlacement,
+        isActive: nIsActive,
+      });
+    }
+    setNotifModalOpen(false);
+  };
+
+  // Selected slip preview modal & action loading states
+  const [selectedSlip, setSelectedSlip] = useState<string | null>(null);
+  const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
+  const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
+
+  const pendingOrders = orders.filter((o) => o.status === 'pending');
+  const approvedOrders = orders.filter((o) => o.status === 'approved');
+  const rejectedOrders = orders.filter((o) => o.status === 'rejected');
+
+  const getSlipDeletionBadge = (ord: PaymentOrder) => {
+    if (!ord.slipUrl) {
+      if (ord.reviewedAt || ord.slipDeleteAt || ord.approvedAt || ord.status !== 'pending') {
+        return (
+          <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
+            දින 3කට පසු ස්ලිප් පත මකා දමා ඇත
+          </span>
+        );
+      }
+      return null;
+    }
+    if (!ord.slipDeleteAt) return null;
+    const msLeft = new Date(ord.slipDeleteAt).getTime() - Date.now();
+    const hoursLeft = Math.max(0, Math.ceil(msLeft / 3600000));
+    const daysLeft = Math.max(0, Math.ceil(msLeft / 86400000));
+    return (
+      <span
+        className="text-[11px] font-semibold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200 flex items-center gap-1"
+        title={`මැකෙන වේලාව: ${new Date(ord.slipDeleteAt).toLocaleString()}`}
+      >
+        <Clock className="w-3 h-3" />
+        <span>
+          {msLeft <= 0
+            ? 'ස්ලිප් මැකෙමින් පවතී...'
+            : hoursLeft <= 24
+            ? `පැය ${hoursLeft}කින් ස්ලිප් මැකේ`
+            : `දින ${daysLeft}කින් ස්ලිප් මැකේ`}
+        </span>
+      </span>
+    );
+  };
+
+  if (currentUser?.role !== 'admin') {
+    return (
+      <section className="py-20 bg-slate-50 min-h-[600px] flex items-center justify-center px-4">
+        <div className="bg-white rounded-3xl border border-slate-200 p-8 max-w-md w-full text-center space-y-4 shadow-sm">
+          <div className="w-14 h-14 rounded-2xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+            <Shield className="w-7 h-7" />
+          </div>
+          <h3 className="text-lg font-black text-slate-900">පරිපාලක පිවිසුම අවශ්‍යයි</h3>
+          <p className="text-xs text-slate-500">
+            මෙම කොටසට පිවිසීම සඳහා Admin ගිණුමෙන් Login වීම අනිවාර්ය වේ.
+          </p>
+          <button
+            type="button"
+            onClick={() => setActiveView('home')}
+            className="px-5 py-2.5 rounded-xl bg-[#092B63] text-white text-xs font-bold hover:bg-[#164B9B] transition-colors"
+          >
+            මුල් පිටුවට යන්න
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="py-10 bg-slate-50 min-h-[850px]">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+        
+        {/* Admin Header */}
+        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-[#092B63] text-amber-300 flex items-center justify-center shadow-md">
+              <Shield className="w-8 h-8" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-2xl font-black text-slate-900">EPS Sri Lanka Admin Portal</h2>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider bg-blue-100 text-[#092B63] px-2.5 py-0.5 rounded-full">
+                  Master Control
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-1">
+                ගෙවීම් අනුමැතිය, ප්‍රශ්න බැංකුව, UBT විභාග පත්‍ර නිර්මාණය, ඩික්ෂනරි කාණ්ඩ සහ සිසුන් කළමනාකරණය
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => refreshData()}
+              disabled={isDbSyncing}
+              className="text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 border border-blue-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isDbSyncing ? 'animate-spin' : ''}`} />
+              <span>{isDbSyncing ? 'Sync වෙමින්...' : 'සජීවී දත්ත (Refresh)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectSubTab('support')}
+              className="text-xs font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Headphones className="w-3.5 h-3.5" />
+              <span>
+                Live Chats:{' '}
+                <strong className="font-extrabold">{adminChat.sessions.length}</strong>
+              </span>
+              {adminChat.totalUnread > 0 && (
+                <span className="bg-rose-600 text-white text-[10px] font-black px-1.5 py-0.5 rounded-full">
+                  {adminChat.totalUnread} New
+                </span>
+              )}
+            </button>
+            <span className="text-xs font-bold text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl">
+              Pending Slips: <strong className="text-amber-700 font-extrabold">{pendingOrders.length}</strong>
+            </span>
+            <span className="text-xs font-bold text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl">
+              Students: <strong className="text-[#092B63] font-extrabold">{users.length}</strong>
+            </span>
+          </div>
+        </div>
+
+        {/* Hierarchical Navigation: Tier 1 - Main Categories */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+              <FolderTree className="w-3.5 h-3.5 text-[#092B63]" />
+              ප්‍රධාන මෙනු කාණ්ඩ (Main Categories)
+            </span>
+            <span className="text-[11px] text-slate-400 font-semibold hidden sm:inline">
+              කාණ්ඩය තෝරා පහත උප කාණ්ඩ වෙත පිවිසෙන්න
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
+            {/* Main Category 1: Finance & Packages */}
+            <button
+              type="button"
+              onClick={() => handleSelectMainCategory('finance')}
+              className={`p-3.5 rounded-2xl border text-left transition-all duration-200 flex items-start gap-3 relative overflow-hidden group cursor-pointer ${
+                mainCategory === 'finance'
+                  ? 'bg-[#092B63] text-white border-[#092B63] shadow-md shadow-blue-950/10 ring-2 ring-blue-900/30'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  mainCategory === 'finance'
+                    ? 'bg-amber-400 text-slate-950 font-black'
+                    : 'bg-blue-50 text-[#092B63] group-hover:bg-blue-100'
+                }`}
+              >
+                <DollarSign className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1">
+                  <h4 className="font-black text-xs sm:text-sm truncate">මුදල් සහ පැකේජ</h4>
+                  {pendingOrders.length > 0 && (
+                    <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 animate-pulse">
+                      {pendingOrders.length}
+                    </span>
+                  )}
+                </div>
+                <p
+                  className={`text-[11px] truncate mt-0.5 ${
+                    mainCategory === 'finance' ? 'text-blue-100' : 'text-slate-400'
+                  }`}
+                >
+                  Finance & Plans
+                </p>
+              </div>
+              {mainCategory === 'finance' && (
+                <div className="absolute bottom-0 left-0 right-0 h-1 bg-amber-400" />
+              )}
+            </button>
+
+            {/* Main Category 2: Curriculum & Exams */}
+            <button
+              type="button"
+              onClick={() => handleSelectMainCategory('curriculum')}
+              className={`p-3.5 rounded-2xl border text-left transition-all duration-200 flex items-start gap-3 relative overflow-hidden group cursor-pointer ${
+                mainCategory === 'curriculum'
+                  ? 'bg-[#092B63] text-white border-[#092B63] shadow-md shadow-blue-950/10 ring-2 ring-blue-900/30'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  mainCategory === 'curriculum'
+                    ? 'bg-amber-400 text-slate-950 font-black'
+                    : 'bg-emerald-50 text-emerald-700 group-hover:bg-emerald-100'
+                }`}
+              >
+                <GraduationCap className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1">
+                  <h4 className="font-black text-xs sm:text-sm truncate">අධ්‍යාපනික අන්තර්ගතය</h4>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                      mainCategory === 'curriculum'
+                        ? 'bg-blue-800 text-blue-200'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {questions.length + exams.length}
+                  </span>
+                </div>
+                <p
+                  className={`text-[11px] truncate mt-0.5 ${
+                    mainCategory === 'curriculum' ? 'text-blue-100' : 'text-slate-400'
+                  }`}
+                >
+                  Exams & Question Bank
+                </p>
+              </div>
+              {mainCategory === 'curriculum' && (
+                <div className="absolute bottom-0 left-0 right-0 h-1 bg-amber-400" />
+              )}
+            </button>
+
+            {/* Main Category 3: Students & Community */}
+            <button
+              type="button"
+              onClick={() => handleSelectMainCategory('students')}
+              className={`p-3.5 rounded-2xl border text-left transition-all duration-200 flex items-start gap-3 relative overflow-hidden group cursor-pointer ${
+                mainCategory === 'students'
+                  ? 'bg-[#092B63] text-white border-[#092B63] shadow-md shadow-blue-950/10 ring-2 ring-blue-900/30'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  mainCategory === 'students'
+                    ? 'bg-amber-400 text-slate-950 font-black'
+                    : 'bg-purple-50 text-purple-700 group-hover:bg-purple-100'
+                }`}
+              >
+                <Users className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1">
+                  <h4 className="font-black text-xs sm:text-sm truncate">ශිෂ්‍ය ප්‍රජාව & සජීවී සහය</h4>
+                  {adminChat.totalUnread > 0 ? (
+                    <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 animate-pulse">
+                      {adminChat.totalUnread} Chat
+                    </span>
+                  ) : (
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                        mainCategory === 'students'
+                          ? 'bg-blue-800 text-blue-200'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {users.length}
+                    </span>
+                  )}
+                </div>
+                <p
+                  className={`text-[11px] truncate mt-0.5 ${
+                    mainCategory === 'students' ? 'text-blue-100' : 'text-slate-400'
+                  }`}
+                >
+                  Students, Live Support & Reviews
+                </p>
+              </div>
+              {mainCategory === 'students' && (
+                <div className="absolute bottom-0 left-0 right-0 h-1 bg-amber-400" />
+              )}
+            </button>
+
+            {/* Main Category 4: Marketing & Ads */}
+            <button
+              type="button"
+              onClick={() => handleSelectMainCategory('marketing')}
+              className={`p-3.5 rounded-2xl border text-left transition-all duration-200 flex items-start gap-3 relative overflow-hidden group cursor-pointer ${
+                mainCategory === 'marketing'
+                  ? 'bg-[#092B63] text-white border-[#092B63] shadow-md shadow-blue-950/10 ring-2 ring-blue-900/30'
+                  : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <div
+                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  mainCategory === 'marketing'
+                    ? 'bg-amber-400 text-slate-950 font-black'
+                    : 'bg-rose-50 text-rose-700 group-hover:bg-rose-100'
+                }`}
+              >
+                <Megaphone className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1">
+                  <h4 className="font-black text-xs sm:text-sm truncate">වෙළඳ දැන්වීම් & ඇලර්ට්</h4>
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                      mainCategory === 'marketing'
+                        ? 'bg-blue-800 text-blue-200'
+                        : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {bannerAds.length + popupAds.length + notificationAds.length}
+                  </span>
+                </div>
+                <p
+                  className={`text-[11px] truncate mt-0.5 ${
+                    mainCategory === 'marketing' ? 'text-blue-100' : 'text-slate-400'
+                  }`}
+                >
+                  Banners & Popups
+                </p>
+              </div>
+              {mainCategory === 'marketing' && (
+                <div className="absolute bottom-0 left-0 right-0 h-1 bg-amber-400" />
+              )}
+            </button>
+          </div>
+
+          {/* Tier 2 - Contextual Sub-Categories for Selected Main Category */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-2 sm:p-2.5 shadow-xs flex items-center gap-2 overflow-x-auto scrollbar-none text-xs font-bold">
+            <span className="text-[11px] uppercase tracking-wider font-extrabold text-slate-400 px-2 shrink-0">
+              උප කාණ්ඩ:
+            </span>
+
+            {/* Sub-tabs for 'finance' */}
+            {mainCategory === 'finance' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('orders')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'orders'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <CreditCard className="w-4 h-4" />
+                  <span>ගෙවීම් සහ ස්ලිප් පත්</span>
+                  {pendingOrders.length > 0 && (
+                    <span className="bg-amber-400 text-slate-900 text-[10px] px-1.5 py-0.2 rounded-full font-black">
+                      {pendingOrders.length} Pending
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('packages')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'packages'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Package className="w-4 h-4 text-amber-500" />
+                  <span>පැකේජ & දෛනික සීමාවන් ({packages.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('bank')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'bank'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Building className="w-4 h-4" />
+                  <span>බැංකු ගිණුම් & QR ({bankAccounts.length + paymentQrMethods.length})</span>
+                </button>
+              </>
+            )}
+
+            {/* Sub-tabs for 'curriculum' */}
+            {mainCategory === 'curriculum' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('questions')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'questions'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <FileQuestion className="w-4 h-4" />
+                  <span>ප්‍රශ්න බැංකුව ({questions.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('exams')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'exams'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <GraduationCap className="w-4 h-4" />
+                  <span>UBT විභාග පත්‍ර ({exams.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('dictionary')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'dictionary'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Search className="w-4 h-4" />
+                  <span>ඩික්ෂනරිය & කාණ්ඩ ({dictionaryWords.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('resources')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'resources'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <BookOpen className="w-4 h-4 text-emerald-600" />
+                  <span>PDF පොත් සහ ශබ්ද පට ({studyResources.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('videos')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'videos'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Video className="w-4 h-4 text-indigo-600" />
+                  <span>පාඩම් 60 වීඩියෝ ({videoPackages.length})</span>
+                </button>
+              </>
+            )}
+
+            {/* Sub-tabs for 'students' */}
+            {mainCategory === 'students' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('students')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'students'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Users className="w-4 h-4" />
+                  <span>ලියාපදිංචි සිසුන් ({users.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('support')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'support'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Headphones className="w-4 h-4 text-emerald-500" />
+                  <span>සජීවී චැට් සහය ({adminChat.sessions.length})</span>
+                  {adminChat.totalUnread > 0 && (
+                    <span className="bg-amber-400 text-slate-900 text-[10px] px-1.5 py-0.5 rounded-full font-black">
+                      {adminChat.totalUnread} New
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('reviews')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'reviews'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Star className="w-4 h-4 text-amber-500" />
+                  <span>රේටින් & ඇගයීම් ({reviews.length})</span>
+                </button>
+              </>
+            )}
+
+            {/* Sub-tabs for 'marketing' */}
+            {mainCategory === 'marketing' && (
+              <button
+                type="button"
+                onClick={() => handleSelectSubTab('ads')}
+                className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                  activeTab === 'ads'
+                    ? 'bg-[#092B63] text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                <Megaphone className="w-4 h-4 text-rose-500" />
+                <span>බැනර්, Popup & Notification දැන්වීම් ({bannerAds.length + popupAds.length + notificationAds.length})</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+
+        {/* TAB 1: ORDERS & APPROVALS */}
+        {activeTab === 'orders' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                    <CreditCard className="w-5 h-5 text-blue-700" />
+                    <span>පේන්ඩින් ගෙවීම් සහ ස්ලිප් පත් (Pending Slips)</span>
+                    <span className="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-bold">
+                      {pendingOrders.length} Pending
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    ස්ලිප් පත පරීක්ෂා කර "Approve & Activate" ක්ලික් කළ විට සිසුවාගේ ගිණුමට අදාල පැකේජය, වලංගු කාලසීමාව සහ දෛනික සීමාවන් ස්වයංක්‍රීයව හිමිවේ.
+                  </p>
+                </div>
+              </div>
+
+              {pendingOrders.length === 0 ? (
+                <div className="text-center py-12 text-slate-400 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                  <CheckCheck className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-60" />
+                  මෙම අවස්ථාවේ අනුමත කිරීමට කිසිදු පේන්ඩින් ගෙවීමක් නොමැත. සියලුම ගිණුම් සක්‍රියයි.
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {pendingOrders.map((ord) => {
+                    const pkg = packages.find((p) => p.tier === ord.packageTier);
+                    const durationDays = pkg?.durationDays ?? (ord.packageTier === 'silver' ? 30 : ord.packageTier === 'gold' ? 180 : -1);
+                    const durationLabel =
+                      ord.packageTier === 'video_course'
+                        ? 'Life Time'
+                        : durationDays <= 0 || durationDays === -1
+                        ? 'Lifetime'
+                        : `දින ${durationDays}`;
+                    const isBusy = processingOrderId === ord.id;
+
+                    return (
+                      <div
+                        key={ord.id}
+                        className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-5 hover:border-blue-300 transition-colors"
+                      >
+                        <div className="space-y-2 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold text-slate-900 text-sm">{ord.fullName}</span>
+                            <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded">
+                              {ord.packageTier === 'video_course'
+                                ? 'පාඩම් 60 වීඩියෝ (Life Time)'
+                                : `${ord.packageTier} Plan`}{' '}
+                              (රු. {ord.amount.toLocaleString()} · {durationLabel})
+                            </span>
+                            <span className="text-xs font-mono text-slate-500">
+                              ID: {ord.transactionId}
+                            </span>
+                          </div>
+
+                          <div className="text-xs text-slate-600 flex flex-wrap gap-4">
+                            <span>WhatsApp: <strong className="text-emerald-700">{ord.whatsapp}</strong></span>
+                            {ord.nic && <span>NIC: <strong className="font-mono text-slate-800">{ord.nic}</strong></span>}
+                            <span>Email: {ord.email}</span>
+                            {ord.city && <span>නගරය: {ord.city}</span>}
+                            <span>ක්‍රමය: {ord.paymentMethod === 'bank' ? 'Bank Transfer' : 'LankaQR'}</span>
+                          </div>
+
+                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-3">
+                            <span>දිනය: {new Date(ord.submittedAt).toLocaleString()}</span>
+                            {ord.reviewedAt && (
+                              <span className="text-amber-700 font-semibold">
+                                ඇඩ්මින් බැලූ වේලාව: {new Date(ord.reviewedAt).toLocaleString()}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0 flex-wrap">
+                          {getSlipDeletionBadge(ord)}
+                          {ord.slipUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void markPaymentSlipViewed(ord.id);
+                                setSelectedSlip(ord.slipUrl!);
+                              }}
+                              className="flex items-center gap-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-2 rounded-xl border border-blue-200 transition-colors cursor-pointer"
+                            >
+                              <Eye className="w-4 h-4" />
+                              <span>Slip එක බලන්න</span>
+                            </button>
+                          ) : (
+                            !ord.reviewedAt && (
+                              <span className="text-[11px] text-slate-400 italic px-2">ස්ලිප් පතක් නැත</span>
+                            )
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setProcessingOrderId(ord.id);
+                              await approvePaymentOrder(ord.id);
+                              setProcessingOrderId(null);
+                            }}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                          >
+                            <Check className="w-4 h-4" />
+                            <span>{isBusy ? 'සක්‍රිය වෙමින්...' : 'Approve & Activate'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setProcessingOrderId(ord.id);
+                              await rejectPaymentOrder(ord.id, 'Invalid slip receipt');
+                              setProcessingOrderId(null);
+                            }}
+                            className="px-3 py-2 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 border border-red-200 disabled:opacity-60 transition-colors cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Approved Orders History */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <CheckCheck className="w-5 h-5 text-emerald-600" />
+                  <span>අනුමත කළ ගිණුම් ලැයිස්තුව (Approved History - {approvedOrders.length})</span>
+                </h3>
+                <span className="text-xs text-slate-500 font-semibold">
+                  අනුමත/ප්‍රතික්ෂේප කර දින 3කට පසු ස්ලිප් පත් ස්වයංක්‍රීයව මැකේ
+                </span>
+              </div>
+
+              <div className="space-y-3">
+                {approvedOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="p-4 rounded-xl border border-slate-100 bg-white hover:bg-slate-50 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs transition-colors"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                        <span className="text-sm">{ord.fullName}</span>
+                        <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
+                          Username: {ord.assignedUsername || ord.nic || ord.email}
+                        </span>
+                        <span className="text-[10px] font-extrabold uppercase bg-blue-100 text-blue-900 px-2 py-0.5 rounded">
+                          {ord.packageTier === 'video_course' ? '60-VIDEOS (LIFETIME)' : ord.packageTier}
+                        </span>
+                      </div>
+                      <div className="text-slate-500 mt-1 flex flex-wrap gap-3">
+                        <span>WhatsApp: <strong>{ord.whatsapp}</strong></span>
+                        <span>මුදල: <strong>රු. {ord.amount.toLocaleString()}</strong></span>
+                        {ord.approvedAt && (
+                          <span>අනුමත කළ දිනය: {new Date(ord.approvedAt).toLocaleDateString()}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {getSlipDeletionBadge(ord)}
+
+                      {ord.slipUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void markPaymentSlipViewed(ord.id);
+                            setSelectedSlip(ord.slipUrl!);
+                          }}
+                          className="flex items-center gap-1 px-2.5 py-1 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Slip</span>
+                        </button>
+                      )}
+
+                      <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 flex items-center gap-1">
+                        <CheckCircle className="w-3.5 h-3.5" />
+                        Activated
+                      </span>
+
+                      {/* Send Login details via WhatsApp */}
+                      <a
+                        href={`https://wa.me/${ord.whatsapp.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
+                          ord.packageTier === 'video_course'
+                            ? `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time) සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\n\nදැන්ම ඔබගේ Dashboard හි "පාඩම් 60 වීඩියෝ" වෙත පිවිස සියලුම වීඩියෝ නරඹන්න.\nස්තූතියි!`
+                            : `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka (${ord.packageTier.toUpperCase()} Plan) ගිණුම සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\nපැකේජය: ${ord.packageTier.toUpperCase()}\n\nදැන්ම වෙබ් අඩවියට පිවිස UBT Online Exams, 2000+ ප්‍රශ්න සහ ඩික්ෂනරිය භාවිතා කළ හැක.\nස්තූතියි!`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-bold transition-colors"
+                        title="WhatsApp හරහා Login තොරතුරු යවන්න"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>WhatsApp යවන්න</span>
+                      </a>
+
+                      {/* Quick switch to student view */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          switchUserRole('student');
+                          setActiveView('dashboard');
+                        }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                        title="සිසුවාගේ Dashboard එක පෙරදසුන් කරන්න"
+                      >
+                        <LogIn className="w-3.5 h-3.5" />
+                        <span>Dashboard බලන්න</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Rejected Orders History (with 3-day slip auto-deletion status) */}
+            {rejectedOrders.length > 0 && (
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                    <XCircle className="w-5 h-5 text-red-600" />
+                    <span>ප්‍රතික්ෂේප කළ ගෙවීම් (Rejected History - {rejectedOrders.length})</span>
+                  </h3>
+                  <span className="text-xs text-slate-500 font-semibold">
+                    දින 3කට පසු ස්ලිප් පත් ස්වයංක්‍රීයව ඩේටාබේස් එකෙන් මකා දැමේ
+                  </span>
+                </div>
+
+                <div className="space-y-3">
+                  {rejectedOrders.map((ord) => (
+                    <div
+                      key={ord.id}
+                      className="p-4 rounded-xl border border-red-100 bg-red-50/20 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900 flex items-center gap-2 flex-wrap">
+                          <span className="text-sm">{ord.fullName}</span>
+                          <span className="text-[10px] font-extrabold uppercase bg-red-100 text-red-800 px-2 py-0.5 rounded">
+                            Rejected · {ord.packageTier === 'video_course' ? '60 Videos (Life Time)' : ord.packageTier}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-500">ID: {ord.transactionId}</span>
+                        </div>
+                        <div className="text-slate-500 mt-1 flex flex-wrap gap-3">
+                          <span>WhatsApp: <strong>{ord.whatsapp}</strong></span>
+                          {ord.reviewedAt && (
+                            <span>ප්‍රතික්ෂේප කළ දිනය: {new Date(ord.reviewedAt).toLocaleDateString()}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {getSlipDeletionBadge(ord)}
+                        {ord.slipUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void markPaymentSlipViewed(ord.id);
+                              setSelectedSlip(ord.slipUrl!);
+                            }}
+                            className="flex items-center gap-1 px-2.5 py-1 bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Slip</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB: PACKAGES & LIMITS CONFIGURATION */}
+        {activeTab === 'packages' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                    <Package className="w-5 h-5 text-amber-500" />
+                    <span>පැකේජ සහ දෛනික සීමාවන් කළමනාකරණය (Packages & Daily Limits)</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Free, Silver, Gold, Premium පැකේජයන්හි මිල ගණන් (LKR), වට්ටම් (Discounts), දිනකට ප්‍රශ්න සීමාව, UBT Exam සීමාව සහ Dictionary සෙවුම් සීමාවන් වෙනස් කරන්න.
+                  </p>
+                </div>
+              </div>
+
+              {/* Package cards grid */}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 pt-2">
+                {packages.map((pkg) => (
+                  <div
+                    key={pkg.tier}
+                    className={`rounded-2xl border p-5 flex flex-col justify-between transition-all relative ${
+                      pkg.isPopular
+                        ? 'border-amber-400 bg-amber-50/20 shadow-md ring-2 ring-amber-400/20'
+                        : 'border-slate-200 bg-white hover:border-slate-300 shadow-xs'
+                    }`}
+                  >
+                    {pkg.badge && (
+                      <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-400 text-slate-900 text-[10px] font-black uppercase px-3 py-0.5 rounded-full shadow-xs tracking-wider">
+                        {pkg.badge}
+                      </div>
+                    )}
+
+                    <div className="space-y-4">
+                      {/* Title & Tier */}
+                      <div className="border-b border-slate-100 pb-3">
+                        <span className="text-[10px] font-mono uppercase font-black text-slate-400 tracking-wider">
+                          TIER: {pkg.tier}
+                        </span>
+                        <h4 className="text-lg font-black text-slate-900 mt-0.5">{pkg.name}</h4>
+                        <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{pkg.subtitle}</p>
+                      </div>
+
+                      {/* Pricing */}
+                      <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-xl font-black text-[#092B63]">
+                            {pkg.discountedPrice === 0 ? 'නොමිලේ (Free)' : `රු. ${pkg.discountedPrice.toLocaleString()}`}
+                          </span>
+                        </div>
+                        {pkg.regularPrice > pkg.discountedPrice && (
+                          <div className="flex items-center gap-2 mt-1">
+                            <span className="text-xs text-slate-400 line-through">
+                              රු. {pkg.regularPrice.toLocaleString()}
+                            </span>
+                            <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded">
+                              {pkg.discountPercentage || Math.round(((pkg.regularPrice - pkg.discountedPrice) / pkg.regularPrice) * 100)}% OFF
+                            </span>
+                          </div>
+                        )}
+                        <div className="text-[11px] font-semibold text-slate-500 mt-1 flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                          <span>කාලසීමාව: {pkg.durationText} ({pkg.durationDays} දින)</span>
+                        </div>
+                      </div>
+
+                      {/* Limits Box */}
+                      <div className="space-y-2 text-xs">
+                        <div className="text-[11px] font-extrabold uppercase text-slate-500 tracking-wider">
+                          දෛනික පරිශීලන සීමාවන්:
+                        </div>
+
+                        <div className="bg-white border border-slate-200 rounded-xl p-2.5 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-600 flex items-center gap-1.5 font-medium">
+                              <FileQuestion className="w-3.5 h-3.5 text-blue-600" />
+                              දිනකට ප්‍රශ්න:
+                            </span>
+                            <span className="font-extrabold text-slate-900 bg-slate-100 px-2 py-0.5 rounded text-[11px]">
+                              {pkg.dailyQuestionsLimit === -1 ? 'අසීමිත (Unlimited)' : `${pkg.dailyQuestionsLimit} ප්‍රශ්න`}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-600 flex items-center gap-1.5 font-medium">
+                              <GraduationCap className="w-3.5 h-3.5 text-emerald-600" />
+                              දිනකට UBT Exams:
+                            </span>
+                            <span className="font-extrabold text-slate-900 bg-slate-100 px-2 py-0.5 rounded text-[11px]">
+                              {pkg.dailyUbtExamsLimit === -1 ? 'අසීමිත (Unlimited)' : `${pkg.dailyUbtExamsLimit} Exams`}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between">
+                            <span className="text-slate-600 flex items-center gap-1.5 font-medium">
+                              <Search className="w-3.5 h-3.5 text-purple-600" />
+                              දිනකට වචන සෙවීම:
+                            </span>
+                            <span className="font-extrabold text-slate-900 bg-slate-100 px-2 py-0.5 rounded text-[11px]">
+                              {pkg.dailyDictionarySearchesLimit === -1 ? 'අසීමිත (Unlimited)' : `${pkg.dailyDictionarySearchesLimit} වචන`}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Features list */}
+                      <div className="space-y-1.5 text-xs pt-1">
+                        <div className="text-[11px] font-extrabold uppercase text-slate-500 tracking-wider">
+                          අන්තර්ගත විශේෂාංග:
+                        </div>
+                        <ul className="space-y-1 text-[11px] text-slate-600">
+                          {pkg.features.slice(0, 4).map((f, i) => (
+                            <li key={i} className="flex items-start gap-1.5">
+                              <CheckCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                              <span className="line-clamp-1">{f}</span>
+                            </li>
+                          ))}
+                          {pkg.features.length > 4 && (
+                            <li className="text-[10px] text-slate-400 pl-5">
+                              + තවත් විශේෂාංග {pkg.features.length - 4} ක්...
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    </div>
+
+                    <div className="pt-5 mt-3 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditPackage(pkg)}
+                        className="w-full py-2.5 px-3 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                      >
+                        <Edit className="w-3.5 h-3.5 text-amber-300" />
+                        <span>සංස්කරණය කරන්න</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Separate Paid Add-on Video Course Tier Pricing Reference Card */}
+              <div className="mt-6 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-5 sm:p-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-base font-black text-slate-900 flex items-center gap-2">
+                      <Film className="w-5 h-5 text-indigo-700" />
+                      <span>පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time Add-on Pricing)</span>
+                    </h4>
+                    <p className="text-xs text-slate-600 mt-1">
+                      Free, Silver, Gold සහ Premium සිසුන් සියලුදෙනාම මෙම වීඩියෝ පැකේජය වෙනම මුදල් ගෙවා (Life Time) ලබාගත යුතුය.
+                    </p>
+                  </div>
+                  <span className="text-xs font-black bg-[#092B63] text-white px-3 py-1 rounded-lg self-start">
+                    Life Time Access
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div className="bg-white border border-slate-200 rounded-xl p-3.5">
+                    <div className="text-[11px] font-bold text-slate-500">Free සිසුන් සඳහා</div>
+                    <div className="text-lg font-black text-slate-900 tabular-nums mt-0.5">
+                      රු. {VIDEO_COURSE_PRICES.free.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-blue-200 rounded-xl p-3.5">
+                    <div className="text-[11px] font-bold text-blue-700">Silver සිසුන් සඳහා</div>
+                    <div className="text-lg font-black text-[#092B63] tabular-nums mt-0.5">
+                      රු. {VIDEO_COURSE_PRICES.silver.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-white border border-amber-300 rounded-xl p-3.5">
+                    <div className="text-[11px] font-bold text-amber-700">Gold සිසුන් සඳහා</div>
+                    <div className="text-lg font-black text-amber-800 tabular-nums mt-0.5">
+                      රු. {VIDEO_COURSE_PRICES.gold.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-amber-50 border border-amber-400 rounded-xl p-3.5">
+                    <div className="text-[11px] font-bold text-amber-900">Premium සිසුන් සඳහා</div>
+                    <div className="text-lg font-black text-amber-900 tabular-nums mt-0.5">
+                      රු. {VIDEO_COURSE_PRICES.premium.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: QUESTION BANK MANAGEMENT */}
+        {activeTab === 'questions' && (
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">ප්‍රශ්න බැංකුව කළමනාකරණය (2,000+ Questions)</h3>
+                <p className="text-xs text-slate-500">නව ප්‍රශ්න එකතු කිරීම, සංශෝධනය කිරීම හෝ ඉවත් කිරීම</p>
+              </div>
+              <button
+                onClick={handleOpenAddQuestion}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors flex items-center gap-1.5 shadow-2xs"
+              >
+                <Plus className="w-4 h-4" />
+                <span>නව ප්‍රශ්නයක් ඇතුළත් කරන්න</span>
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {questions.map((q, idx) => (
+                <div
+                  key={q.id}
+                  className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-4 hover:border-slate-300 transition-colors text-xs"
+                >
+                  <div className="space-y-1.5 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-black bg-slate-100 px-2 py-0.5 rounded text-slate-800">
+                        #{idx + 1}
+                      </span>
+                      <span className="font-bold text-blue-900 uppercase">
+                        {q.type} · Chapter {q.chapter}
+                      </span>
+                      <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-600 capitalize">
+                        {q.difficulty}
+                      </span>
+                      {q.imageUrl && (
+                        <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-bold">
+                          📷 Image Linked
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-bold text-slate-900 text-sm whitespace-pre-line">
+                      {q.questionKorean}
+                    </div>
+                    {q.questionSinhala && (
+                      <div className="text-slate-600">{q.questionSinhala}</div>
+                    )}
+                    <div className="text-emerald-700 font-semibold text-[11px]">
+                      නිවැරදි පිළිතුර: විකල්ප {q.correctAnswer} - {q.options[q.correctAnswer - 1]?.text}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={() => handleOpenEditQuestion(q)}
+                      className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                      title="Edit Question"
+                    >
+                      <Edit className="w-4 h-4" />
+                    </button>
+                    <button
+                      onClick={() => deleteQuestion(q.id)}
+                      className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                      title="Delete Question"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 3: UBT & OMR EXAM PAPERS BUILDER */}
+        {activeTab === 'exams' && (
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">
+                  UBT & OMR විභාග පත්‍ර කළමනාකරණය (Exams Manager)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  පරිගණක UBT විභාග මෙන්ම වෙනම OMR PDF + Answer Sheet විභාග පත්‍ර මෙතැනින් සාදා අදාළ පැකේජ වලට Publish කරන්න.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleOpenCreateOmrExam}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>නව OMR Exam එකක් සාදන්න</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenCreateExam}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>නව UBT Exam එකක් සාදන්න</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Sub-section Tabs: All / UBT Online / OMR PDF Exams */}
+            <div className="flex flex-wrap items-center gap-2">
+              {[
+                { id: 'all' as const, label: `සියලුම විභාග (${exams.length})` },
+                {
+                  id: 'ubt' as const,
+                  label: `UBT Online විභාග (${exams.filter((e) => e.examMode !== 'omr').length})`,
+                },
+                {
+                  id: 'omr' as const,
+                  label: `OMR PDF විභාග (${exams.filter((e) => e.examMode === 'omr').length})`,
+                },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setExamSectionTab(t.id)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                    examSectionTab === t.id
+                      ? 'bg-[#092B63] text-white border-[#092B63]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {exams
+                .filter((ex) =>
+                  examSectionTab === 'all'
+                    ? true
+                    : examSectionTab === 'omr'
+                    ? ex.examMode === 'omr'
+                    : ex.examMode !== 'omr'
+                )
+                .map((ex) => {
+                  const isOmr = ex.examMode === 'omr';
+                  return (
+                    <div
+                      key={ex.id}
+                      className={`p-5 rounded-2xl border flex flex-col justify-between space-y-4 text-xs ${
+                        isOmr
+                          ? 'border-indigo-200 bg-indigo-50/30'
+                          : 'border-slate-200 bg-slate-50/50'
+                      }`}
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {isOmr ? (
+                              <span className="font-black text-white bg-indigo-700 px-2.5 py-0.5 rounded uppercase">
+                                OMR PDF EXAM
+                              </span>
+                            ) : (
+                              <span className="font-bold text-[#092B63] bg-blue-100 px-2.5 py-0.5 rounded uppercase">
+                                UBT ONLINE
+                              </span>
+                            )}
+                            {isOmr && ex.omrAllowedTiers ? (
+                              ex.omrAllowedTiers.map((tier) => (
+                                <span
+                                  key={tier}
+                                  className="text-[10px] font-bold uppercase bg-white border border-slate-300 text-slate-700 px-2 py-0.5 rounded"
+                                >
+                                  {tier}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="font-bold text-[#092B63] bg-blue-100 px-2.5 py-0.5 rounded uppercase">
+                                {ex.packageTier === 'all'
+                                  ? 'All Packages'
+                                  : `${ex.packageTier} Tier`}
+                              </span>
+                            )}
+                          </div>
+                          {ex.isFreeOnHomepage && (
+                            <span className="text-[10px] font-extrabold bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
+                              ✓ Free on Homepage
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="font-extrabold text-slate-900 text-sm">{ex.title}</h4>
+                        {ex.sinhalaTitle && <p className="text-slate-600">{ex.sinhalaTitle}</p>}
+                        {ex.description && <p className="text-slate-500 text-[11px]">{ex.description}</p>}
+                        <div className="text-[11px] text-slate-500 font-semibold">
+                          කාලය: {ex.durationMinutes} මිනිත්තු · මුළු ලකුණු: {ex.totalMarks} · ප්‍රශ්න:{' '}
+                          {isOmr ? ex.omrTotalQuestions || 40 : ex.questions.length}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-2 border-t border-slate-200 gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateExam(ex.id, { isFreeOnHomepage: !ex.isFreeOnHomepage })
+                          }
+                          className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
+                        >
+                          {ex.isFreeOnHomepage ? 'Free තත්වයෙන් ඉවත් කරන්න' : 'Homepage එකේ Free කරන්න'}
+                        </button>
+
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isOmr ? handleOpenEditOmrExam(ex) : handleOpenEditExam(ex)
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-blue-50 text-[#092B63] hover:bg-blue-100 border border-blue-200 font-bold text-xs flex items-center gap-1 transition-colors cursor-pointer"
+                            title="Edit Exam"
+                          >
+                            <Edit className="w-3.5 h-3.5" />
+                            <span>සංස්කරණය (Edit)</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => deleteExam(ex.id)}
+                            className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                            title="Delete Exam"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+
+            {exams.filter((ex) =>
+              examSectionTab === 'omr' ? ex.examMode === 'omr' : true
+            ).length === 0 && (
+              <div className="p-8 rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-center text-xs text-slate-500">
+                තවමත් OMR PDF විභාගයක් නිර්මාණය කර නොමැත. ඉහත <strong>"නව OMR Exam එකක් සාදන්න"</strong> බොත්තම ඔබා පළමු OMR පත්‍රය එක් කරන්න.
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 4: DICTIONARY & CATEGORIES MANAGEMENT */}
+        {activeTab === 'dictionary' && (
+          <div className="space-y-6">
+            
+            {/* Category Management Sub-Section */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+              <div className="border-b border-slate-100 pb-3">
+                <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <Tag className="w-5 h-5 text-amber-600" />
+                  <span>ඩික්ෂනරි කාණ්ඩ කළමනාකරණය (Categories Management)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  මෙහි ඇතුළත් කරන කාණ්ඩ නව වචන ඇතුළත් කිරීමේදී Category Dropdown එකේ සෘජුවම පෙන්වයි.
+                </p>
+              </div>
+
+              {/* Add Category Form */}
+              <form onSubmit={handleAddCategorySubmit} className="flex gap-2 max-w-md">
+                <input
+                  type="text"
+                  required
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  placeholder="උදා: ඉලෙක්ට්‍රොනික්ස් (Electronics)"
+                  className="flex-1 px-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-2xs shrink-0"
+                >
+                  කාණ්ඩය එක් කරන්න
+                </button>
+              </form>
+
+              {/* Categories Pills List */}
+              <div className="flex flex-wrap gap-2 pt-2">
+                {dictionaryCategories.map((cat) => (
+                  <div
+                    key={cat}
+                    className="inline-flex items-center gap-1.5 bg-slate-100 text-slate-800 text-xs font-semibold px-3 py-1.5 rounded-xl border border-slate-200"
+                  >
+                    <span>{cat}</span>
+                    <button
+                      type="button"
+                      onClick={() => deleteDictionaryCategory(cat)}
+                      className="text-slate-400 hover:text-red-600 p-0.5 rounded"
+                      title="කාණ්ඩය ඉවත් කරන්න"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Dictionary Words List */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900">ඩික්ෂනරිය කළමනාකරණය (Korean – Sinhala – English)</h3>
+                  <p className="text-xs text-slate-500">නව වචන ඇතුළත් කිරීම, සිංහල හා ඉංග්‍රීසි තේරුම් සංශෝධනය කිරීම හෝ ඉවත් කිරීම</p>
+                </div>
+                <button
+                  onClick={handleOpenAddDict}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors flex items-center gap-1.5 shadow-2xs"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>නව වචනයක් ඇතුළත් කරන්න</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {dictionaryWords.map((w) => (
+                  <div
+                    key={w.id}
+                    className="p-4 rounded-xl border border-slate-200 flex items-start justify-between gap-3 text-xs hover:border-slate-300 transition-colors"
+                  >
+                    <div className="space-y-1">
+                      <div className="text-base font-black text-slate-900">{w.korean}</div>
+                      <div className="text-[11px] font-mono text-blue-700">[{w.pronunciation}]</div>
+                      <div className="font-bold text-slate-800">{w.sinhala}</div>
+                      {w.english && (
+                        <div className="text-[11px] text-slate-500 font-semibold italic">
+                          En: {w.english}
+                        </div>
+                      )}
+                      <div className="text-[10px] text-slate-400">{w.category}</div>
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => handleOpenEditDict(w)}
+                        className="p-1.5 text-slate-400 hover:text-blue-700"
+                        title="Edit"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => deleteDictionaryWord(w.id)}
+                        className="p-1.5 text-slate-400 hover:text-red-700"
+                        title="Delete"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+          </div>
+        )}
+
+        {/* TAB 4B: STUDY RESOURCES (PDF + EMBEDDED AUDIO + SECTION ACCESS CHECKBOXES) */}
+        {activeTab === 'resources' && (
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">
+                  PDF පොත් සහ ශබ්ද පට කළමනාකරණය ({studyResources.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  මුල් පිටුවට (Homepage) හා තෝරාගත් පැකේජ වලට PDF පොත් සහ වෙබ් අඩවිය තුළම Play කළ හැකි Audio/Sound ලින්ක් එකතු කරන්න.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenAddResource}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>නව PDF සහ ශබ්ද පටයක් එක් කරන්න</span>
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              {studyResources.map((res) => (
+                <div
+                  key={res.id}
+                  className={`p-5 rounded-2xl border transition-colors space-y-4 ${
+                    res.isActive
+                      ? 'bg-slate-50/60 border-slate-200'
+                      : 'bg-slate-100/70 border-slate-200 opacity-75'
+                  }`}
+                >
+                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-extrabold text-slate-900 text-sm">{res.title}</span>
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                          {inferStudyResourceCategory(res)}
+                        </span>
+                        {res.fileSize && (
+                          <span className="text-[11px] font-bold text-slate-500">
+                            · {res.fileSize}
+                          </span>
+                        )}
+                        <span
+                          className={`text-[10px] font-black px-2 py-0.5 rounded uppercase ${
+                            res.isActive
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {res.isActive ? 'Active' : 'Hidden'}
+                        </span>
+                      </div>
+
+                      {res.koreanTitle && (
+                        <div className="text-xs font-semibold text-[#092B63]">{res.koreanTitle}</div>
+                      )}
+                      {res.descriptionSinhala && (
+                        <p className="text-xs text-slate-600">{res.descriptionSinhala}</p>
+                      )}
+
+                      <div className="text-[11px] text-slate-500 truncate font-mono">
+                        PDF: {res.pdfUrl}
+                      </div>
+
+                      {/* Access Permissions Summary */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <span className="text-[11px] font-bold text-slate-600 mr-1">
+                          ප්‍රවේශය ඇති කොටස්:
+                        </span>
+                        {res.showOnHomepage && (
+                          <span className="text-[10px] font-bold bg-blue-50 text-[#092B63] border border-blue-200 px-2 py-0.5 rounded">
+                            ✓ Homepage Free
+                          </span>
+                        )}
+                        {res.allowedTiers.map((t) => (
+                          <span
+                            key={t}
+                            className="text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded uppercase"
+                          >
+                            ✓ {t}
+                          </span>
+                        ))}
+                        {!res.showOnHomepage && res.allowedTiers.length === 0 && (
+                          <span className="text-[10px] font-bold text-red-600">
+                            කිසිදු කොටසක් තෝරා නැත
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => toggleStudyResourceActive(res.id)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                      >
+                        {res.isActive ? 'සඟවන්න (Hide)' : 'සක්‍රිය කරන්න'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditResource(res)}
+                        className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg border border-slate-200 bg-white cursor-pointer"
+                        title="සංශෝධනය කරන්න (Edit)"
+                      >
+                        <Edit className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteStudyResource(res.id)}
+                        className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg border border-slate-200 bg-white cursor-pointer"
+                        title="ඉවත් කරන්න (Delete)"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {res.audioUrl && (
+                    <EmbeddedAudioPlayer
+                      audioUrl={res.audioUrl}
+                      title={res.audioTitle || `${res.title} — ශබ්ද පටය`}
+                      duration={res.audioDuration}
+                      compact
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 4C: 60-LESSON VIDEO PACKAGES MANAGER */}
+        {activeTab === 'videos' && (
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">
+                  පාඩම් 60 වීඩියෝ පැකේජ කළමනාකරණය ({videoPackages.length})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Google Drive Folder හෝ ZIP ලින්ක් එක හරහා පාඩම් 60 සම්පූර්ණ වීඩියෝ එක් කර, එය දර්ශනය විය යුතු පැකේජ තෝරන්න. (සිසුන් ලොගින් වූ විට තෝරාගත් පැකේජ හිමි සිසුන්ට පමණක් දර්ශනය වේ.)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenAddVideoPackage}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>නව වීඩියෝ පැකේජයක් එක් කරන්න</span>
+              </button>
+            </div>
+
+            {videoPackages.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center space-y-2">
+                <Video className="w-8 h-8 text-slate-400 mx-auto" />
+                <div className="text-xs font-bold text-slate-600">
+                  තවමත් වීඩියෝ පැකේජ කිසිවක් එක් කර නොමැත. ඉහත බොත්තමෙන් Google Drive වීඩියෝ ලින්ක් එක එක් කරන්න.
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-5">
+                {videoPackages.map((vp) => (
+                  <div
+                    key={vp.id}
+                    className={`p-5 rounded-2xl border transition-colors space-y-4 ${
+                      vp.isActive
+                        ? 'bg-slate-50/60 border-slate-200'
+                        : 'bg-slate-100/70 border-slate-200 opacity-75'
+                    }`}
+                  >
+                    <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+                      <div className="space-y-1.5 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold text-slate-900 text-sm">{vp.title}</span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            {vp.totalLessons || 60} Lessons
+                          </span>
+                          <span
+                            className={`text-[10px] font-black px-2 py-0.5 rounded uppercase ${
+                              vp.isActive
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-slate-200 text-slate-600'
+                            }`}
+                          >
+                            {vp.isActive ? 'Active' : 'Hidden'}
+                          </span>
+                        </div>
+                        {vp.koreanTitle && (
+                          <div className="text-xs font-semibold text-[#092B63]">{vp.koreanTitle}</div>
+                        )}
+                        {vp.descriptionSinhala && (
+                          <p className="text-xs text-slate-600">{vp.descriptionSinhala}</p>
+                        )}
+                        <div className="text-[11px] text-slate-500 truncate font-mono">
+                          Drive Link: {vp.videoSourceUrl}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[11px] font-bold text-slate-600 mr-1">
+                            පෙන්වන පැකේජ (Allowed Student Tiers):
+                          </span>
+                          {vp.allowedTiers.map((t) => (
+                            <span
+                              key={t}
+                              className="text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded uppercase"
+                            >
+                              ✓ {t}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleVideoPackageActive(vp.id)}
+                          className="px-3 py-1.5 rounded-lg text-xs font-bold border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                        >
+                          {vp.isActive ? 'සඟවන්න (Hide)' : 'සක්‍රිය කරන්න'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditVideoPackage(vp)}
+                          className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg border border-slate-200 bg-white cursor-pointer"
+                          title="සංශෝධනය කරන්න (Edit)"
+                        >
+                          <Edit className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteVideoPackage(vp.id)}
+                          className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg border border-slate-200 bg-white cursor-pointer"
+                          title="ඉවත් කරන්න (Delete)"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <SingleVideoPackageViewer pkg={vp} compact />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 5: REGISTERED STUDENTS MANAGEMENT */}
+        {activeTab === 'students' && (
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">ලියාපදිංචි සිසුන් කළමනාකරණය ({users.length})</h3>
+                <p className="text-xs text-slate-500">
+                  සිසුන්ගේ දත්ත Edit කිරීම, Delete කිරීම සහ Admin විසින් Manual Package Upgrade කිරීම
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              {users.map((u) => {
+                const hasVid = studentHasVideoAccess(u);
+                return (
+                <div
+                  key={u.id}
+                  className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-extrabold text-slate-900 text-sm">{u.name}</span>
+                      <span className="text-[10px] uppercase font-bold bg-slate-200 text-slate-800 px-2 py-0.5 rounded">
+                        {u.role}
+                      </span>
+                      <span
+                        className={`text-[10px] uppercase font-black px-2 py-0.5 rounded ${
+                          u.packageTier === 'premium'
+                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                            : u.packageTier === 'gold'
+                            ? 'bg-yellow-100 text-yellow-900 border border-yellow-300'
+                            : u.packageTier === 'silver'
+                            ? 'bg-blue-100 text-blue-900 border border-blue-300'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {u.packageTier} Package
+                      </span>
+                      {hasVid && (
+                        <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded">
+                          60 Videos: Lifetime ✓
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="text-slate-600 flex flex-wrap gap-4 mt-1">
+                      <span>WhatsApp: <strong>{u.whatsapp}</strong></span>
+                      <span>Email: {u.email}</span>
+                      <span>Username: <strong className="font-mono text-blue-900">{u.username || 'N/A'}</strong></span>
+                      <span>
+                        වලංගු කාලය:{' '}
+                        <strong>
+                          {u.packageValidUntil === 'unlimited'
+                            ? 'සදාකාලිකයි (Lifetime)'
+                            : u.packageValidUntil === 'pending'
+                            ? 'අනුමැතිය බලාපොරොත්තුවෙන් (Pending)'
+                            : u.packageValidUntil === 'expired'
+                            ? 'කාලසීමාව අවසන් (Expired)'
+                            : u.packageValidUntil || 'N/A'}
+                        </strong>
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-slate-400">
+                      අද විසඳූ ප්‍රශ්න: {u.dailyQuestionsSolvedToday} · මෙතෙක් කළ මුළු ප්‍රශ්න: {u.totalQuestionsSolved}
+                    </div>
+                  </div>
+
+                  {/* Actions for Student */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => grantStudentVideoAccess(u.id, !hasVid)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1 shadow-2xs cursor-pointer ${
+                        hasVid
+                          ? 'text-emerald-800 bg-emerald-100 hover:bg-emerald-200 border-emerald-300'
+                          : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
+                      }`}
+                      title={hasVid ? 'වීඩියෝ පැකේජ අවසරය ඉවත් කරන්න' : 'පාඩම් 60 වීඩියෝ පැකේජය සක්‍රිය කරන්න'}
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>{hasVid ? 'Videos Active ✓' : 'Unlock 60 Videos'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => handleOpenUpgradeStudent(u)}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+                      <span>පැකේජ් Upgrade</span>
+                    </button>
+
+                    <button
+                      onClick={() => handleOpenEditStudent(u)}
+                      className="p-2 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                      title="Edit Student Data"
+                    >
+                      <Edit className="w-4 h-4" />
+                    </button>
+
+                    {confirmDeleteStudentId === u.id ? (
+                      <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteStudentUser(u.id);
+                            setConfirmDeleteStudentId(null);
+                          }}
+                          className="text-[11px] font-bold text-red-700 hover:underline px-1 cursor-pointer"
+                        >
+                          තහවුරු කරන්න
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteStudentId(null)}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 px-1 cursor-pointer"
+                        >
+                          නැත
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteStudentId(u.id)}
+                        className="p-2 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                        title="Delete Student"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 6: SEPARATE BANK ACCOUNTS (OPTION 1) & PNG QR PAYMENT METHOD (OPTION 2) */}
+        {activeTab === 'bank' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
+              {/* Top Title */}
+              <div className="border-b border-slate-100 pb-4">
+                <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <Building className="w-5 h-5 text-[#092B63]" />
+                  <span>බැංකු ගිණුම්, ලෝගෝ සහ QR කෝඩ් කළමනාකරණය</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  පහත විකල්ප දෙක යටතේ බැංකු ගිණුම් (Bank Transfer) සහ QR කෝඩ් ගෙවීම් ක්‍රමය (QR Payment - .PNG) වෙන වෙනම කළමනාකරණය කරන්න.
+                </p>
+              </div>
+
+              {/* TWO SEPARATE OPTIONS SWITCHER */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setBankAdminOption('bank_accounts')}
+                  className={`p-4 rounded-2xl border-2 text-left transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                    bankAdminOption === 'bank_accounts'
+                      ? 'border-[#092B63] bg-blue-50/70 shadow-xs'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        bankAdminOption === 'bank_accounts'
+                          ? 'bg-[#092B63] text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      <Building className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-black uppercase tracking-wider text-blue-700">
+                        Option 01 · Payment Method
+                      </div>
+                      <div className="font-black text-sm text-slate-900">
+                        බැංකු ගිණුම් සහ ලෝගෝ (Bank Transfer)
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-black px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[#092B63] shrink-0">
+                    {bankAccounts.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setBankAdminOption('qr_payment')}
+                  className={`p-4 rounded-2xl border-2 text-left transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                    bankAdminOption === 'qr_payment'
+                      ? 'border-emerald-700 bg-emerald-50/70 shadow-xs'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        bankAdminOption === 'qr_payment'
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      <QrCode className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <div className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
+                        Option 02 · Separate Payment Method
+                      </div>
+                      <div className="font-black text-sm text-slate-900">
+                        QR කෝඩ් ගෙවීම් ක්‍රමය (.PNG Upload)
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-black px-2.5 py-1 rounded-full bg-white border border-slate-200 text-emerald-700 shrink-0">
+                    {paymentQrMethods.length}
+                  </span>
+                </button>
+              </div>
+
+              {/* OPTION 1: BANK ACCOUNTS + BANK LOGO MANAGEMENT ONLY */}
+              {bankAdminOption === 'bank_accounts' && (
+                <div className="space-y-5 pt-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900">
+                        බැංකු ගිණුම් ලැයිස්තුව ({bankAccounts.length})
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        බැංකු ගිණුමේ විස්තර සහ බැංකු ලෝගෝ පමණක් මෙහි එක් කරන්න (Bank Transfer ක්‍රමය සඳහා).
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddBank}
+                      className="px-4 py-2.5 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 text-amber-300" />
+                      <span>නව බැංකු ගිණුමක් එක් කරන්න</span>
+                    </button>
+                  </div>
+
+                  {/* Add / Edit Bank Account Form (NO QR field inside!) */}
+                  {bankFormOpen && (
+                    <form
+                      onSubmit={handleSaveBankAccount}
+                      className="bg-slate-50 border-2 border-[#092B63]/30 rounded-2xl p-5 sm:p-6 space-y-5"
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                        <h4 className="font-black text-sm text-[#092B63]">
+                          {editingBankId ? 'බැංකු ගිණුම සංශෝධනය කරන්න' : 'නව බැංකු ගිණුමක් එක් කරන්න'}
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBankFormOpen(false);
+                            setEditingBankId(null);
+                          }}
+                          className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">බැංකුවේ නම (Bank Name) *</label>
+                          <input
+                            type="text"
+                            required
+                            value={bBankName}
+                            onChange={(e) => setBBankName(e.target.value)}
+                            placeholder="උදා: Commercial Bank / Bank of Ceylon / Sampath Bank"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">ගිණුමේ නම (Account Holder Name) *</label>
+                          <input
+                            type="text"
+                            required
+                            value={bAccName}
+                            onChange={(e) => setBAccName(e.target.value)}
+                            placeholder="ගිණුම් හිමියාගේ නම"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">ගිණුම් අංකය (Account Number) *</label>
+                          <input
+                            type="text"
+                            required
+                            value={bAccNumber}
+                            onChange={(e) => setBAccNumber(e.target.value)}
+                            placeholder="උදා: 8010859168"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono font-bold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">ශාඛාව (Branch)</label>
+                          <input
+                            type="text"
+                            value={bBranch}
+                            onChange={(e) => setBBranch(e.target.value)}
+                            placeholder="උදා: Colombo / Ampara / Kurunegala"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Bank Logo Upload ONLY */}
+                      <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <label className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                            <ImageIcon className="w-4 h-4 text-[#092B63]" />
+                            <span>බැංකු ලෝගෝ Upload (Bank Logo)</span>
+                          </label>
+                          {bLogoUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setBLogoUrl('')}
+                              className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer"
+                            >
+                              ඉවත් කරන්න
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-4">
+                          <div className="w-16 h-16 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                            {bLogoUrl ? (
+                              <img src={bLogoUrl} alt="Bank Logo" className="w-full h-full object-contain p-1" />
+                            ) : (
+                              <Building className="w-6 h-6 text-slate-300" />
+                            )}
+                          </div>
+
+                          <div className="flex-1 space-y-2">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              id="bank-logo-upload"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) encodeImageFileForDb(f, 320, true, (url) => setBLogoUrl(url));
+                              }}
+                            />
+                            <label
+                              htmlFor="bank-logo-upload"
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#092B63] border border-blue-200 font-bold cursor-pointer"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>{bLogoUrl ? 'ලෝගෝ වෙනස් කරන්න' : 'ලෝගෝ Upload කරන්න'}</span>
+                            </label>
+                            <p className="text-[10px] text-slate-500">
+                              PNG / JPG / WebP · ඩේටාබේස් එකේ ස්වයංක්‍රීයව ගබඩා වේ
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={bankIsActive}
+                            onChange={(e) => setBankIsActive(e.target.checked)}
+                            className="rounded border-slate-300 text-[#092B63]"
+                          />
+                          <span>සිසුන්ගේ ගෙවීම් පිටුවේ පෙන්වන්න (Active)</span>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBankFormOpen(false);
+                              setEditingBankId(null);
+                            }}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+                          >
+                            අවලංගු කරන්න
+                          </button>
+                          <button
+                            type="submit"
+                            className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs cursor-pointer"
+                          >
+                            {editingBankId ? 'වෙනස්කම් සුරකින්න' : 'බැංකු ගිණුම සුරකින්න'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Saved Bank Accounts Grid */}
+                  {bankAccounts.length === 0 ? (
+                    <div className="text-center py-12 bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-2">
+                      <Building className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p className="text-xs font-bold text-slate-600">තවම බැංකු ගිණුම් කිසිවක් එක් කර නොමැත.</p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {bankAccounts.map((acc) => (
+                        <div
+                          key={acc.id}
+                          className={`rounded-2xl border p-5 space-y-4 transition-all ${
+                            acc.isActive
+                              ? 'bg-white border-slate-200 shadow-2xs'
+                              : 'bg-slate-50 border-slate-200 opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-14 h-14 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                                {acc.logoUrl ? (
+                                  <img
+                                    src={acc.logoUrl}
+                                    alt={acc.bankName}
+                                    className="w-full h-full object-contain p-1"
+                                  />
+                                ) : (
+                                  <Building className="w-6 h-6 text-[#092B63]" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <h4 className="font-black text-slate-900 text-sm truncate">
+                                    {acc.bankName}
+                                  </h4>
+                                  <span
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                      acc.isActive
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {acc.isActive ? 'Active' : 'Hidden'}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-slate-600 font-semibold truncate mt-0.5">
+                                  {acc.accountName}
+                                </p>
+                                <p className="text-xs font-mono font-black text-[#092B63] mt-0.5">
+                                  {acc.accountNumber}
+                                </p>
+                                {acc.branch && (
+                                  <p className="text-[11px] text-slate-500 mt-0.5">ශාඛාව: {acc.branch}</p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => updateBankAccount(acc.id, { isActive: !acc.isActive })}
+                              className="font-bold text-slate-600 hover:text-[#092B63] cursor-pointer"
+                            >
+                              {acc.isActive ? 'සඟවන්න (Hide)' : 'සක්‍රිය කරන්න (Show)'}
+                            </button>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditBank(acc)}
+                                className="px-3 py-1.5 rounded-lg bg-blue-50 text-[#092B63] hover:bg-blue-100 font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                                <span>සංශෝධනය</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteBankAccount(acc.id)}
+                                className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                title="ඉවත් කරන්න"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* OPTION 2: SEPARATE QR CODE (.PNG) PAYMENT METHOD */}
+              {bankAdminOption === 'qr_payment' && (
+                <div className="space-y-5 pt-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900">
+                        QR කෝඩ් ගෙවීම් ක්‍රම (Separate QR Payment Methods - {paymentQrMethods.length})
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        මෙය වෙනම ගෙවීම් ක්‍රමයකි. සිසුන් LankaQR Payment තෝරන විට මෙහි ඇති .PNG QR කෝඩ් පෙන්වනු ලැබේ.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddQr}
+                      className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 text-amber-300" />
+                      <span>නව QR කෝඩ් (.PNG) එක් කරන්න</span>
+                    </button>
+                  </div>
+
+                  {/* Add / Edit QR Payment Method Form */}
+                  {qrFormOpen && (
+                    <form
+                      onSubmit={handleSaveQrMethod}
+                      className="bg-emerald-50/40 border-2 border-emerald-700/30 rounded-2xl p-5 sm:p-6 space-y-5"
+                    >
+                      <div className="flex items-center justify-between border-b border-emerald-200/70 pb-3">
+                        <h4 className="font-black text-sm text-emerald-900 flex items-center gap-2">
+                          <QrCode className="w-4 h-4" />
+                          <span>
+                            {editingQrId ? 'QR ගෙවීම් ක්‍රමය සංශෝධනය කරන්න' : 'නව QR ගෙවීම් ක්‍රමයක් (.PNG) එක් කරන්න'}
+                          </span>
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQrFormOpen(false);
+                            setEditingQrId(null);
+                          }}
+                          className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            QR ගෙවීම් ක්‍රමයේ නම (Payment Title) *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={qTitle}
+                            onChange={(e) => setQTitle(e.target.value)}
+                            placeholder="උදා: LankaQR / Commercial Bank QR / Solo QR"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            ගිණුම් / වෙළඳ නාමය (Merchant / Account Name)
+                          </label>
+                          <input
+                            type="text"
+                            value={qMerchantName}
+                            onChange={(e) => setQMerchantName(e.target.value)}
+                            placeholder="උදා: EPS Sri Lanka Academy"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Standalone PNG QR Code Upload */}
+                      <div className="bg-white border border-emerald-200 rounded-2xl p-4 space-y-3 text-xs">
+                        <div className="flex items-center justify-between">
+                          <label className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                            <QrCode className="w-4 h-4 text-emerald-700" />
+                            <span>QR කෝඩ් පින්තූරය Upload කරන්න (.PNG පමණි) *</span>
+                          </label>
+                          {qrCodeImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setQrCodeImageUrl('')}
+                              className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer"
+                            >
+                              ඉවත් කරන්න
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-4">
+                          <div className="w-28 h-28 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0 p-1.5">
+                            {qrCodeImageUrl ? (
+                              <img
+                                src={qrCodeImageUrl}
+                                alt="QR Code Preview"
+                                className="w-full h-full object-contain"
+                              />
+                            ) : (
+                              <QrCode className="w-10 h-10 text-slate-300" />
+                            )}
+                          </div>
+
+                          <div className="flex-1 space-y-2">
+                            <input
+                              type="file"
+                              accept=".png,image/png"
+                              id="standalone-qr-png-upload"
+                              className="hidden"
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (!f) return;
+                                const isPng =
+                                  f.type === 'image/png' || f.name.toLowerCase().endsWith('.png');
+                                if (!isPng) {
+                                  setNotification('කරුණාකර .PNG QR කෝඩ් ගොනුවක් පමණක් Upload කරන්න.');
+                                  return;
+                                }
+                                encodeImageFileForDb(f, 520, true, (url) => setQrCodeImageUrl(url));
+                              }}
+                            />
+                            <label
+                              htmlFor="standalone-qr-png-upload"
+                              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold cursor-pointer"
+                            >
+                              <Upload className="w-4 h-4" />
+                              <span>{qrCodeImageUrl ? 'QR (.PNG) වෙනස් කරන්න' : 'QR (.PNG) Upload කරන්න'}</span>
+                            </label>
+                            <p className="text-[11px] text-slate-500">
+                              පැහැදිලි <strong>.PNG</strong> LankaQR පින්තූරයක් තෝරන්න · ඩේටාබේස් එකේ ස්වයංක්‍රීයව ගබඩා වේ
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-emerald-200/70">
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={qIsActive}
+                            onChange={(e) => setQIsActive(e.target.checked)}
+                            className="rounded border-slate-300 text-emerald-700"
+                          />
+                          <span>සිසුන්ගේ ගෙවීම් පිටුවේ පෙන්වන්න (Active)</span>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQrFormOpen(false);
+                              setEditingQrId(null);
+                            }}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+                          >
+                            අවලංගු කරන්න
+                          </button>
+                          <button
+                            type="submit"
+                            className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 shadow-xs cursor-pointer"
+                          >
+                            {editingQrId ? 'වෙනස්කම් සුරකින්න' : 'QR කෝඩ් එක සුරකින්න'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Saved Standalone QR Payment Methods Grid */}
+                  {paymentQrMethods.length === 0 ? (
+                    <div className="text-center py-12 bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-2">
+                      <QrCode className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p className="text-xs font-bold text-slate-600">
+                        තවම QR කෝඩ් (.PNG) ගෙවීම් ක්‍රමයක් Upload කර නොමැත.
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        ඉහත "නව QR කෝඩ් (.PNG) එක් කරන්න" බොත්තම ක්ලික් කර Upload කරන්න.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {paymentQrMethods.map((qr) => (
+                        <div
+                          key={qr.id}
+                          className={`rounded-2xl border p-5 space-y-4 transition-all ${
+                            qr.isActive
+                              ? 'bg-white border-emerald-200 shadow-2xs'
+                              : 'bg-slate-50 border-slate-200 opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <h5 className="font-black text-slate-900 text-sm truncate">{qr.title}</h5>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                                qr.isActive
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {qr.isActive ? 'Active' : 'Hidden'}
+                            </span>
+                          </div>
+
+                          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex justify-center">
+                            <img
+                              src={qr.qrCodeUrl}
+                              alt={qr.title}
+                              className="w-36 h-36 object-contain bg-white rounded-lg p-1 border border-slate-100"
+                            />
+                          </div>
+
+                          {qr.merchantName && (
+                            <p className="text-xs text-slate-600 font-semibold text-center truncate">
+                              Pay to: {qr.merchantName}
+                            </p>
+                          )}
+
+                          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() => updatePaymentQrMethod(qr.id, { isActive: !qr.isActive })}
+                              className="font-bold text-slate-600 hover:text-emerald-700 cursor-pointer"
+                            >
+                              {qr.isActive ? 'සඟවන්න (Hide)' : 'සක්‍රිය කරන්න (Show)'}
+                            </button>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditQr(qr)}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                                <span>සංශෝධනය</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deletePaymentQrMethod(qr.id)}
+                                className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                title="ඉවත් කරන්න"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 7: REVIEWS & RATINGS MANAGEMENT */}
+        {activeTab === 'reviews' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                    <Star className="w-5 h-5 text-amber-500 fill-amber-500" />
+                    <span>සිසුන්ගේ රේටින් සහ කමෙන්ට් කළමනාකරණය ({reviews.length})</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    හෝම් පේජ් එකේ පෙන්වන ශිෂ්‍ය ඇගයීම්, තරු ගණන (Rating) සහ අදහස් (Description) පාලනය කරන්න.
+                  </p>
+                </div>
+                <button
+                  onClick={handleOpenAddReviewAdmin}
+                  className="px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs"
+                >
+                  <Plus className="w-4 h-4 text-amber-300" />
+                  <span>නව ඇගයීමක් එක් කරන්න</span>
+                </button>
+              </div>
+
+              {/* Reviews Summary Stats */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center font-black">
+                    ★
+                  </div>
+                  <div>
+                    <div className="text-xs text-slate-500 font-medium">සාමාන්‍ය රේටින් අගය</div>
+                    <div className="text-xl font-black text-amber-900">4.9 / 5.0 තරු</div>
+                  </div>
+                </div>
+
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-black">
+                    ✓
+                  </div>
+                  <div>
+                    <div className="text-xs text-slate-500 font-medium">Home Page Visible ඇගයීම්</div>
+                    <div className="text-xl font-black text-emerald-900">
+                      {reviews.filter(r => r.isVisible).length} / {reviews.length}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4 flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-black">
+                    💬
+                  </div>
+                  <div>
+                    <div className="text-xs text-slate-500 font-medium">සම්පූර්ණ සිසු අදහස්</div>
+                    <div className="text-xl font-black text-[#092B63]">{reviews.length} ඇගයීම්</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Reviews Table */}
+              <div className="overflow-x-auto rounded-2xl border border-slate-200">
+                <table className="w-full text-left text-xs text-slate-700">
+                  <thead className="bg-slate-100 text-slate-700 uppercase font-bold text-[11px] border-b">
+                    <tr>
+                      <th className="p-3">සිසුවාගේ නම</th>
+                      <th className="p-3">දිස්ත්‍රික්කය & තත්ත්වය</th>
+                      <th className="p-3">තරු ගණන (Rating)</th>
+                      <th className="p-3">අදහස / විස්තරය (Review)</th>
+                      <th className="p-3">Home Page තත්ත්වය</th>
+                      <th className="p-3 text-right">ක්‍රියාකාරකම්</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {reviews.map((rev) => (
+                      <tr key={rev.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="p-3 font-bold text-slate-900">
+                          <div className="flex items-center gap-2">
+                            <div className="w-7 h-7 rounded-full bg-[#092B63] text-amber-300 font-bold flex items-center justify-center text-xs">
+                              {rev.studentName.charAt(0)}
+                            </div>
+                            <span>{rev.studentName}</span>
+                          </div>
+                        </td>
+                        <td className="p-3 text-slate-600">
+                          <div>{rev.district || '-'}</div>
+                          <div className="text-[10px] text-blue-700 font-semibold">{rev.koreanStatus}</div>
+                        </td>
+                        <td className="p-3 font-bold">
+                          <div className="flex items-center gap-1 text-amber-500">
+                            {Array.from({ length: 5 }).map((_, i) => (
+                              <Star
+                                key={i}
+                                className={`w-3.5 h-3.5 ${
+                                  i < rev.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200'
+                                }`}
+                              />
+                            ))}
+                            <span className="text-slate-900 ml-1 text-xs">{rev.rating}/5</span>
+                          </div>
+                        </td>
+                        <td className="p-3 text-slate-600 max-w-xs">
+                          <p className="line-clamp-2 text-xs italic">"{rev.description}"</p>
+                        </td>
+                        <td className="p-3">
+                          <button
+                            onClick={() => toggleReviewVisibility(rev.id)}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-colors ${
+                              rev.isVisible
+                                ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                            }`}
+                          >
+                            {rev.isVisible ? '✓ Visible on Home' : '✕ Hidden'}
+                          </button>
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => handleOpenEditReviewAdmin(rev)}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-md"
+                              title="සංස්කරණය කරන්න"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => deleteReview(rev.id)}
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-md"
+                              title="ඉවත් කරන්න"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* LIVE SUPPORT CHAT TAB */}
+        {activeTab === 'support' && <AdminSupportChatPanel chatState={adminChat} />}
+
+        {/* TAB 8: ADS & PROMOTIONS MANAGEMENT */}
+        {activeTab === 'ads' && (
+          <div className="space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                    <Megaphone className="w-5 h-5 text-rose-500" />
+                    <span>වෙළඳ දැන්වීම් & බැනර් කළමනාකරණය (Ads Control Center)</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    හෝම් පේජ් Auto-sliding බැනර්, Popup ඇඩ් සහ Notification ඇඩ් Google Drive ලින්ක් මගින් මෙහෙයවන්න.
+                  </p>
+                </div>
+
+                {/* Sub-tab Navigation */}
+                <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-2xl text-xs font-bold">
+                  <button
+                    onClick={() => setAdsSubTab('banners')}
+                    className={`px-3 py-1.5 rounded-xl transition-all ${
+                      adsSubTab === 'banners'
+                        ? 'bg-white text-[#092B63] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    1. බැනර් ඇඩ් ({bannerAds.length})
+                  </button>
+                  <button
+                    onClick={() => setAdsSubTab('popups')}
+                    className={`px-3 py-1.5 rounded-xl transition-all ${
+                      adsSubTab === 'popups'
+                        ? 'bg-white text-[#092B63] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    2. පොපප් ඇඩ් ({popupAds.length})
+                  </button>
+                  <button
+                    onClick={() => setAdsSubTab('notifications')}
+                    className={`px-3 py-1.5 rounded-xl transition-all ${
+                      adsSubTab === 'notifications'
+                        ? 'bg-white text-[#092B63] shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    3. නොටිෆිකේෂන් ඇඩ් ({notificationAds.length})
+                  </button>
+                </div>
+              </div>
+
+              {/* --- SUBTAB 1: BANNER ADS --- */}
+              {adsSubTab === 'banners' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between bg-blue-50/70 border border-blue-200 p-4 rounded-2xl">
+                    <div className="flex items-center gap-3">
+                      <ImageIcon className="w-5 h-5 text-blue-600 shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold text-blue-900">
+                          හෝම් පේජ් Auto-sliding Banner Ads
+                        </div>
+                        <div className="text-[11px] text-blue-700">
+                          නිර්දේශිත පින්තූර ප්‍රමාණය: <strong className="font-bold">1200 x 400 pixels</strong> (3:1 Aspect Ratio) හෝ <strong className="font-bold">1600 x 500 pixels</strong>. Google Drive links ස්වයංක්‍රීයව embed වේ.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={handleOpenAddBanner}
+                      className="px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
+                    >
+                      <Plus className="w-4 h-4 text-amber-300" />
+                      <span>නව බැනරයක් එක් කරන්න</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {bannerAds.map((b) => (
+                      <div
+                        key={b.id}
+                        className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
+                      >
+                        <div className="relative aspect-[3/1] bg-slate-900 overflow-hidden">
+                          <img
+                            src={formatGoogleDriveUrl(b.imageUrl)}
+                            alt={b.title}
+                            className="w-full h-full object-cover"
+                          />
+                          <div className="absolute top-2 left-2">
+                            <span className="bg-black/60 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
+                              Order #{b.order}
+                            </span>
+                          </div>
+                          {b.badgeText && (
+                            <div className="absolute top-2 right-2">
+                              <span className="bg-amber-500 text-slate-950 text-[10px] font-black px-2 py-0.5 rounded-full">
+                                {b.badgeText}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                          <div>
+                            <h4 className="font-bold text-slate-900 text-sm line-clamp-1">{b.title}</h4>
+                            {b.subtitle && (
+                              <p className="text-slate-500 text-xs mt-1 line-clamp-2">{b.subtitle}</p>
+                            )}
+                            <div className="text-[10px] font-mono text-slate-400 mt-2 truncate">
+                              Link: {b.targetUrl || 'None'}
+                            </div>
+                          </div>
+
+                          <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+                            <button
+                              onClick={() => toggleBannerAdActive(b.id)}
+                              className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                                b.isActive
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {b.isActive ? '✓ Active (ප්‍රදර්ශනය වේ)' : '✕ Inactive'}
+                            </button>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => handleOpenEditBanner(b)}
+                                className="p-1.5 text-blue-600 hover:bg-blue-50 rounded"
+                              >
+                                <Edit className="w-4 h-4" />
+                              </button>
+                              <button
+                                onClick={() => deleteBannerAd(b.id)}
+                                className="p-1.5 text-red-600 hover:bg-red-50 rounded"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* --- SUBTAB 2: POPUP ADS --- */}
+              {adsSubTab === 'popups' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between bg-amber-50/70 border border-amber-200 p-4 rounded-2xl">
+                    <div className="flex items-center gap-3">
+                      <Sparkles className="w-5 h-5 text-amber-600 shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold text-amber-900">
+                          Popup Ads (කාල ප්‍රමාදය සහ පිටු අනුව පෙන්වන ඇඩ්)
+                        </div>
+                        <div className="text-[11px] text-amber-700">
+                          පරිශීලකයා පැමිණ කීවන තත්පරයේදී පෙන්විය යුතුද යන්න සහ කුමන පිටුවල (Home, Dashboard, All) පෙන්විය යුතුද යන්න තෝරන්න.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={handleOpenAddPopup}
+                      className="px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
+                    >
+                      <Plus className="w-4 h-4 text-amber-300" />
+                      <span>නව Popup ඇඩ් එකක් සාදන්න</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {popupAds.map((p) => (
+                      <div
+                        key={p.id}
+                        className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md transition-all space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <span className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 font-bold flex items-center justify-center text-xs">
+                              {p.delaySeconds}s
+                            </span>
+                            <div>
+                              <h4 className="font-bold text-slate-900 text-sm">{p.title}</h4>
+                              <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                                <Clock className="w-3 h-3 text-slate-400" />
+                                <span>ප්‍රමාදය: තත්පර {p.delaySeconds}</span>
+                                <span>•</span>
+                                <span className="font-semibold text-blue-700 uppercase">
+                                  {p.targetPlacement === 'home'
+                                    ? 'Home Page පමණක්'
+                                    : p.targetPlacement === 'dashboard'
+                                    ? 'Dashboard පමණක්'
+                                    : 'සියලුම පිටු (Home & Dashboard)'}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <button
+                            onClick={() => togglePopupAdActive(p.id)}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                              p.isActive
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {p.isActive ? 'Active' : 'Inactive'}
+                          </button>
+                        </div>
+
+                        {p.imageUrl && (
+                          <div className="aspect-video w-full rounded-xl overflow-hidden bg-slate-900 max-h-36">
+                            <img
+                              src={formatGoogleDriveUrl(p.imageUrl)}
+                              alt="Popup Preview"
+                              className="w-full h-full object-cover"
+                            />
+                          </div>
+                        )}
+
+                        <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">
+                          {p.description}
+                        </p>
+
+                        <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                          <div className="text-[11px] text-slate-500">
+                            CTA: <strong className="text-slate-800">{p.ctaText || 'Button'}</strong> → {p.ctaUrl}
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleOpenEditPopup(p)}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => deletePopupAd(p.id)}
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* --- SUBTAB 3: NOTIFICATION ADS --- */}
+              {adsSubTab === 'notifications' && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between bg-indigo-50/70 border border-indigo-200 p-4 rounded-2xl">
+                    <div className="flex items-center gap-3">
+                      <Bell className="w-5 h-5 text-indigo-600 shrink-0" />
+                      <div>
+                        <div className="text-xs font-bold text-indigo-900">
+                          Notification Ads & Announcement Banners
+                        </div>
+                        <div className="text-[11px] text-indigo-700">
+                          හෝම් පේජ් එකටත්, සිසුන්ගේ ඩෑෂ්බෝඩ් එකටත් වෙන් වෙන් වශයෙන් හෝ ඇඩ්මින් හැර අනෙක් සියලුම පිටු වලට පෙන්වන්න.
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      onClick={handleOpenAddNotif}
+                      className="px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
+                    >
+                      <Plus className="w-4 h-4 text-amber-300" />
+                      <span>නව Notification ඇඩ් එකක් සාදන්න</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-3">
+                    {notificationAds.map((n) => (
+                      <div
+                        key={n.id}
+                        className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0 font-bold ${
+                              n.type === 'urgent'
+                                ? 'bg-red-600'
+                                : n.type === 'warning'
+                                ? 'bg-amber-600'
+                                : n.type === 'success'
+                                ? 'bg-emerald-600'
+                                : 'bg-[#092B63]'
+                            }`}
+                          >
+                            <Bell className="w-4 h-4" />
+                          </div>
+
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
+                                {n.title}
+                              </h4>
+                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                                {n.targetPlacement === 'home'
+                                  ? 'Home Only'
+                                  : n.targetPlacement === 'dashboard'
+                                  ? 'Dashboard Only'
+                                  : 'All Pages'}
+                              </span>
+                            </div>
+                            <p className="text-slate-600 text-xs mt-0.5 truncate max-w-xl">
+                              {n.message}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0 self-end sm:self-auto">
+                          <button
+                            onClick={() => toggleNotificationAdActive(n.id)}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                              n.isActive
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {n.isActive ? 'Active' : 'Inactive'}
+                          </button>
+
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() => handleOpenEditNotif(n)}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded"
+                            >
+                              <Edit className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => deleteNotificationAd(n.id)}
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            </div>
+          </div>
+        )}
+
+      </div>
+
+      {/* ==================== MODALS ==================== */}
+
+
+      {/* 1. SLIP VIEWER MODAL (Images & PDFs) */}
+      {selectedSlip && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
+          <div className="relative max-w-2xl w-full bg-white rounded-2xl p-4 space-y-3 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-[#092B63]" />
+                <h4 className="font-bold text-sm text-slate-900">Payment Slip පෙරදසුන</h4>
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={selectedSlip}
+                  download={`payment-slip-${Date.now()}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download</span>
+                </a>
+                <button
+                  onClick={() => setSelectedSlip(null)}
+                  className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="max-h-[75vh] overflow-auto rounded-xl border bg-slate-50">
+              {selectedSlip.toLowerCase().includes('.pdf') ||
+              selectedSlip.startsWith('data:application/pdf') ? (
+                <iframe
+                  src={selectedSlip}
+                  title="Payment Slip PDF"
+                  className="w-full h-[65vh] rounded-xl"
+                />
+              ) : (
+                <img
+                  src={selectedSlip}
+                  alt="Payment Slip"
+                  className="w-full object-contain max-h-[70vh] mx-auto"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. QUESTION BANK ADD/EDIT MODAL (Prompt: "සිංහල විවරණය" field removed) */}
+      {questionModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-xl w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm">
+                {editingQuestionId ? 'ප්‍රශ්නය සංශෝධනය කරන්න' : 'නව ප්‍රශ්නයක් ඇතුළත් කරන්න'}
+              </h4>
+              <button onClick={() => setQuestionModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveQuestion} className="space-y-3 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700">වර්ගය (Type)</label>
+                  <select
+                    value={qType}
+                    onChange={(e) => setQType(e.target.value as any)}
+                    className="w-full p-2 rounded border"
+                  >
+                    <option value="reading">කියවීම (Reading)</option>
+                    <option value="listening">ඇසීම (Listening)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700">පාඩම (Chapter 1-60)</label>
+                  <input
+                    type="number"
+                    value={qChapter}
+                    onChange={(e) => setQChapter(parseInt(e.target.value) || 1)}
+                    className="w-full p-2 rounded border"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">කොරියානු ප්‍රශ්නය (Question Korean) *</label>
+                <textarea
+                  required
+                  rows={2}
+                  value={qKorean}
+                  onChange={(e) => setQKorean(e.target.value)}
+                  className="w-full p-2 rounded border font-medium"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">සිංහල පරිවර්තනය (Sinhala Translation - Optional)</label>
+                <textarea
+                  rows={2}
+                  value={qSinhala}
+                  onChange={(e) => setQSinhala(e.target.value)}
+                  className="w-full p-2 rounded border"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">ඡායාරූප සබැඳිය / Google Image හෝ Drive Link (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="Google Drive link, Google Image link හෝ Embed code ඇතුළත් කරන්න"
+                  value={qImageUrl}
+                  onChange={(e) => setQImageUrl(e.target.value)}
+                  className="w-full p-2 rounded border font-mono text-[11px]"
+                />
+                {qImageUrl.trim() && (
+                  <ProtectedQuestionImage url={qImageUrl} alt="Question Preview" compact />
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <label className="font-bold text-slate-700 block">
+                  විකල්ප 4 (Options 1 - 4: පෙළ සහ අවශ්‍යනම් පින්තූර ලින්ක්):
+                </label>
+
+                {[
+                  { id: 1, text: qOption1, setText: setQOption1, img: qOption1Img, setImg: setQOption1Img },
+                  { id: 2, text: qOption2, setText: setQOption2, img: qOption2Img, setImg: setQOption2Img },
+                  { id: 3, text: qOption3, setText: setQOption3, img: qOption3Img, setImg: setQOption3Img },
+                  { id: 4, text: qOption4, setText: setQOption4, img: qOption4Img, setImg: setQOption4Img },
+                ].map((opt) => (
+                  <div key={opt.id} className="p-2.5 rounded-xl border border-slate-200 bg-slate-50/60 space-y-1.5">
+                    <input
+                      placeholder={`විකල්ප ${opt.id} පෙළ (Text)`}
+                      value={opt.text}
+                      onChange={(e) => opt.setText(e.target.value)}
+                      className="w-full p-2 rounded border bg-white"
+                    />
+                    <input
+                      placeholder={`විකල්ප ${opt.id} පින්තූර ලින්ක් (Image / Google Drive / Embed - Optional)`}
+                      value={opt.img}
+                      onChange={(e) => opt.setImg(e.target.value)}
+                      className="w-full p-2 rounded border bg-white font-mono text-[11px]"
+                    />
+                    {opt.img.trim() && (
+                      <ProtectedQuestionImage url={opt.img} alt={`Option ${opt.id} Preview`} size="option" />
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700">නිවැරදි පිළිතුර (1-4)</label>
+                  <select
+                    value={qCorrect}
+                    onChange={(e) => setQCorrect(parseInt(e.target.value) || 1)}
+                    className="w-full p-2 rounded border font-bold"
+                  >
+                    <option value={1}>විකල්ප 1</option>
+                    <option value={2}>විකල්ප 2</option>
+                    <option value={3}>විකල්ප 3</option>
+                    <option value={4}>විකල්ප 4</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700">අපහසුතා මට්ටම (Difficulty)</label>
+                  <select
+                    value={qDifficulty}
+                    onChange={(e) => setQDifficulty(e.target.value as any)}
+                    className="w-full p-2 rounded border"
+                  >
+                    <option value="easy">පහසු (Easy)</option>
+                    <option value="medium">මධ්‍යම (Medium)</option>
+                    <option value="hard">අපහසු (Hard)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuestionModalOpen(false)}
+                  className="px-4 py-2 text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] text-white rounded-lg font-bold shadow-2xs"
+                >
+                  Save Question
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 3. UBT EXAM BUILDER & EDITOR MODAL */}
+      {examModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-3xl w-full bg-white rounded-2xl p-6 sm:p-8 space-y-5 max-h-[92vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <div>
+                <h4 className="font-black text-slate-900 text-base">
+                  {editingExamId
+                    ? 'UBT Exam සංශෝධනය කරන්න (Edit UBT Exam)'
+                    : 'නව UBT Exam එකක් සාදන්න & Publish කරන්න'}
+                </h4>
+                <p className="text-xs text-slate-500">
+                  {editingExamId
+                    ? 'විභාගයේ විස්තර සහ ප්‍රශ්න සංශෝධනය කර වෙනස්කම් සුරකින්න.'
+                    : 'ප්‍රශ්න එකින් එක ඇතුළත් කර අදාළ පැකේජ් වලට පබ්ලික් කරන්න.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setExamModalOpen(false);
+                  setEditingExamId(null);
+                  resetInExamQuestionForm();
+                }}
+              >
+                <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
+              </button>
+            </div>
+
+            {/* Basic Exam Meta */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="sm:col-span-2">
+                <label className="font-bold text-slate-700 block mb-1">විභාගයේ නම (Title) *</label>
+                <input
+                  required
+                  value={eTitle}
+                  onChange={(e) => setETitle(e.target.value)}
+                  placeholder="උදා: EPS-TOPIK Model Paper 2026 Set A"
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-bold text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">සිංහල මාතෘකාව (Optional)</label>
+                <input
+                  value={eSinhalaTitle}
+                  onChange={(e) => setESinhalaTitle(e.target.value)}
+                  placeholder="උදා: සැබෑ විභාග ආදර්ශ ප්‍රශ්න පත්‍රය 01"
+                  className="w-full p-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">විස්තරය (Description (Optional))</label>
+                <input
+                  value={eDescription}
+                  onChange={(e) => setEDescription(e.target.value)}
+                  placeholder="උදා: කියවීම සහ ඇසීමේ විශේෂ පුහුණු විභාගයකි."
+                  className="w-full p-2 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">කාලය (මිනිත්තු)</label>
+                <input
+                  type="number"
+                  value={eDuration}
+                  onChange={(e) => setEDuration(parseInt(e.target.value) || 50)}
+                  className="w-full p-2 rounded-lg border border-slate-300 font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">පැකේජය (Target Tier)</label>
+                <select
+                  value={eTier}
+                  onChange={(e) => setETier(e.target.value as any)}
+                  className="w-full p-2 rounded-lg border border-slate-300 font-bold bg-white text-slate-800"
+                >
+                  <option value="all">සියලුම පැකේජ (All Packages - Free, Silver, Gold, Premium)</option>
+                  <option value="free">නොමිලේ පමණයි (Free Only on Homepage)</option>
+                  <option value="silver">Silver Package</option>
+                  <option value="gold">Gold Package</option>
+                  <option value="premium">Premium Package</option>
+                </select>
+              </div>
+
+              <div className="sm:col-span-2 pt-1">
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={eTier === 'free' || eIsFree}
+                    disabled={eTier === 'free'}
+                    onChange={(e) => setEIsFree(e.target.checked)}
+                    className="w-4 h-4 text-[#092B63] rounded"
+                  />
+                  <span>මෙම විභාගය Homepage එකේ නොමිලේ පෙන්වන්න (Free on Homepage)</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Questions List in this Exam */}
+            <div className="pt-2 border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-extrabold text-xs text-slate-900">
+                  විභාගයට ඇතුළත් ප්‍රශ්න ගණන: <span className="text-[#092B63] font-black">{examQuestionsList.length}</span>
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  ප්‍රශ්නයක් සංශෝධනය කිරීමට Edit (✏️) අයිකනය ක්ලික් කරන්න
+                </span>
+              </div>
+
+              {/* Added Questions List */}
+              <div className="max-h-52 overflow-y-auto space-y-2 border rounded-xl p-3 bg-slate-50/60">
+                {examQuestionsList.map((q, idx) => (
+                  <div
+                    key={q.id || idx}
+                    className={`p-2.5 rounded-lg bg-white border text-xs flex items-center justify-between gap-2 transition-colors ${
+                      editingExamQuestionIndex === idx
+                        ? 'border-[#092B63] bg-blue-50/40 ring-1 ring-[#092B63]/20'
+                        : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 truncate min-w-0">
+                      <span className="w-5 h-5 rounded-full bg-[#092B63] text-white flex items-center justify-center font-bold text-[10px] shrink-0">
+                        {idx + 1}
+                      </span>
+                      <span className="font-bold text-slate-800 truncate">{q.questionKorean}</span>
+                      {q.questionSinhala && (
+                        <span className="text-[10px] bg-amber-50 text-amber-800 font-semibold px-1.5 py-0.5 rounded shrink-0 border border-amber-200">
+                          📝 Description
+                        </span>
+                      )}
+                      {(q.imageUrl || q.options?.some((o) => Boolean(o.imageUrl))) && (
+                        <span className="text-[10px] bg-indigo-50 text-indigo-700 font-semibold px-1.5 py-0.5 rounded shrink-0">
+                          📷 Images
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditExamQuestion(idx)}
+                        className="p-1 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded cursor-pointer"
+                        title="ප්‍රශ්නය සංශෝධනය කරන්න"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveQuestionFromExam(idx)}
+                        className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                        title="ප්‍රශ්නය ඉවත් කරන්න"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Add / Edit Question inside Exam Form */}
+            <div
+              className={`border rounded-xl p-4 space-y-3 text-xs ${
+                editingExamQuestionIndex !== null
+                  ? 'bg-blue-50/50 border-blue-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="font-bold text-slate-900 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  {editingExamQuestionIndex !== null ? (
+                    <>
+                      <Edit className="w-4 h-4 text-[#092B63]" />
+                      <span>ප්‍රශ්නය #{editingExamQuestionIndex + 1} සංශෝධනය කරන්න:</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4 text-emerald-600" />
+                      <span>විභාගයට නව ප්‍රශ්නයක් එකතු කරන්න (Add Question by Question):</span>
+                    </>
+                  )}
+                </div>
+                {editingExamQuestionIndex !== null && (
+                  <button
+                    type="button"
+                    onClick={resetInExamQuestionForm}
+                    className="text-[11px] font-bold text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                  >
+                    අවලංගු කරන්න (Cancel Edit)
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="font-semibold text-slate-700 block mb-0.5">කොරියානු ප්‍රශ්නය (Question Korean) *</label>
+                  <input
+                    value={eqKorean}
+                    onChange={(e) => setEqKorean(e.target.value)}
+                    placeholder="උදා: 다음 그림을 보고 맞는 단어나 문장을 고르십시오."
+                    className="w-full p-2 rounded border bg-white"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="font-semibold text-slate-700 block mb-0.5">
+                    ඩිස්ක්‍රිප්ෂන් (Description - Optional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={eqSinhala}
+                    onChange={(e) => setEqSinhala(e.target.value)}
+                    placeholder="ප්‍රශ්නයට අදාළ විස්තරය / ඡේදය / උපදෙස් මෙහි ඇතුළත් කරන්න (විභාගයේදී ප්‍රශ්නයට පහළින් සිසුවාට පෙන්වයි)"
+                    className="w-full p-2.5 rounded border bg-white leading-relaxed"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="font-semibold text-slate-700 block mb-0.5">ප්‍රශ්න වර්ගය</label>
+                  <select
+                    value={eqType}
+                    onChange={(e) => setEqType(e.target.value as any)}
+                    className="w-full p-2 rounded border bg-white"
+                  >
+                    <option value="reading">කියවීම (Reading / 읽기)</option>
+                    <option value="listening">ඇසීම (Listening / 듣기)</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="font-semibold text-slate-700 block mb-0.5">
+                    පොටෝ ලින්ක් එක / Google Image / Google Drive / Embed Code (Optional)
+                  </label>
+                  <input
+                    value={eqImageUrl}
+                    onChange={(e) => setEqImageUrl(e.target.value)}
+                    placeholder="Google Drive link, Google Image link හෝ <iframe/img> embed code ඇතුළත් කරන්න"
+                    className="w-full p-2 rounded border bg-white font-mono text-[11px]"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    ✓ සිසුන්ට පින්තූරය පමණක් පැහැදිලිව Embed වී පෙනෙන අතර, පින්තූරය මත Touch/Click කිරීමෙන් වෙනත් වෙබ් අඩවි වෙත යාම සම්පූර්ණයෙන්ම අවහිර කර ඇත.
+                  </span>
+
+                  {eqImageUrl.trim() && (
+                    <div className="mt-2">
+                      <ProtectedQuestionImage url={eqImageUrl} alt="Exam Question Preview" compact />
+                    </div>
+                  )}
+                </div>
+
+                {[
+                  { id: 1, label: 'විකල්ප 1', text: eqOption1, setText: setEqOption1, img: eqOption1Img, setImg: setEqOption1Img },
+                  { id: 2, label: 'විකල්ප 2', text: eqOption2, setText: setEqOption2, img: eqOption2Img, setImg: setEqOption2Img },
+                  { id: 3, label: 'විකල්ප 3', text: eqOption3, setText: setEqOption3, img: eqOption3Img, setImg: setEqOption3Img },
+                  { id: 4, label: 'විකල්ප 4', text: eqOption4, setText: setEqOption4, img: eqOption4Img, setImg: setEqOption4Img },
+                ].map((opt) => (
+                  <div key={opt.id} className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-1.5">
+                    <label className="font-semibold text-slate-700 block">
+                      {opt.label} {opt.id <= 2 ? '*' : '(Optional)'}
+                    </label>
+                    <input
+                      value={opt.text}
+                      onChange={(e) => opt.setText(e.target.value)}
+                      placeholder={`${opt.label} පෙළ (Text)`}
+                      className="w-full p-2 rounded border bg-slate-50/50"
+                    />
+                    <input
+                      value={opt.img}
+                      onChange={(e) => opt.setImg(e.target.value)}
+                      placeholder={`${opt.label} පින්තූර ලින්ක් (Google Image / Drive / Embed - Optional)`}
+                      className="w-full p-2 rounded border bg-slate-50/50 font-mono text-[11px]"
+                    />
+                    {opt.img.trim() && (
+                      <ProtectedQuestionImage url={opt.img} alt={`${opt.label} Preview`} size="option" />
+                    )}
+                  </div>
+                ))}
+
+                <div>
+                  <label className="font-semibold text-slate-700 block mb-0.5">නිවැරදි පිළිතුර (1-4)</label>
+                  <select
+                    value={eqCorrect}
+                    onChange={(e) => setEqCorrect(parseInt(e.target.value) || 1)}
+                    className="w-full p-2 rounded border bg-white font-bold"
+                  >
+                    <option value={1}>විකල්ප 1</option>
+                    <option value={2}>විකල්ප 2</option>
+                    <option value={3}>විකල්ප 3</option>
+                    <option value={4}>විකල්ප 4</option>
+                  </select>
+                </div>
+
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    onClick={handleAddQuestionToExam}
+                    className={`w-full py-2 px-3 rounded-lg text-xs font-bold text-white shadow-2xs cursor-pointer ${
+                      editingExamQuestionIndex !== null
+                        ? 'bg-[#092B63] hover:bg-[#164B9B]'
+                        : 'bg-emerald-600 hover:bg-emerald-700'
+                    }`}
+                  >
+                    {editingExamQuestionIndex !== null
+                      ? '✓ මෙම ප්‍රශ්නය යාවත්කාලීන කරන්න (Update)'
+                      : '+ මෙම ප්‍රශ්නය විභාගයට එක් කරන්න'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Final Publish / Save Actions */}
+            <div className="pt-3 border-t border-slate-200 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setExamModalOpen(false);
+                  setEditingExamId(null);
+                  resetInExamQuestionForm();
+                }}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 cursor-pointer"
+              >
+                අවලංගු කරන්න
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePublishExam}
+                className="px-6 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider text-white bg-[#092B63] hover:bg-[#164B9B] shadow-md flex items-center gap-2 cursor-pointer"
+              >
+                <Check className="w-4 h-4 text-emerald-400" />
+                <span>
+                  {editingExamId
+                    ? 'වෙනස්කම් සුරකින්න (Save Changes)'
+                    : 'Public (ප්‍රකාශයට පත් කරන්න)'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3B. OMR PDF EXAM CREATOR & EDITOR MODAL */}
+      {omrModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <form
+            onSubmit={handlePublishOmrExam}
+            className="relative max-w-4xl w-full bg-white rounded-2xl p-6 sm:p-8 space-y-5 max-h-[92vh] overflow-y-auto"
+          >
+            <div className="flex justify-between items-center border-b pb-3">
+              <div>
+                <h4 className="font-black text-slate-900 text-base">
+                  {editingOmrId
+                    ? 'OMR PDF විභාගය සංශෝධනය කරන්න (Edit OMR Exam)'
+                    : 'නව OMR PDF විභාගයක් සාදන්න (Create OMR Exam)'}
+                </h4>
+                <p className="text-xs text-slate-500">
+                  ප්‍රශ්න පත්‍රයේ PDF ලින්ක් එක, කාලය, පැකේජ සහ ප්‍රශ්න 1 සිට {oTotalQuestions} දක්වා නිවැරදි OMR පිළිතුරු ලකුණු කරන්න.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setOmrModalOpen(false);
+                  setEditingOmrId(null);
+                }}
+              >
+                <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
+              </button>
+            </div>
+
+            {/* Metadata + PDF Link */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="sm:col-span-2">
+                <label className="font-bold text-slate-700 block mb-1">
+                  OMR විභාගයේ නම (Title) *
+                </label>
+                <input
+                  required
+                  value={oTitle}
+                  onChange={(e) => setOTitle(e.target.value)}
+                  placeholder="උදා: EPS-TOPIK Past Paper 2026 - OMR Model 01"
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-bold text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  සිංහල මාතෘකාව (Optional)
+                </label>
+                <input
+                  value={oSinhalaTitle}
+                  onChange={(e) => setOSinhalaTitle(e.target.value)}
+                  placeholder="උදා: විභාග ආදර්ශ පත්‍රය 01 (OMR)"
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  විස්තරය (Description - Optional)
+                </label>
+                <input
+                  value={oDescription}
+                  onChange={(e) => setODescription(e.target.value)}
+                  placeholder="උදා: සැබෑ ප්‍රශ්න පත්‍ර PDF හා OMR පිළිතුරු පත්‍ර පුහුණුව"
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="font-bold text-slate-700 block mb-1">
+                  පේපරේ PDF ලින්ක් එක (Google Drive / Direct PDF Link) *
+                </label>
+                <input
+                  required
+                  value={oPdfUrl}
+                  onChange={(e) => setOPdfUrl(e.target.value)}
+                  placeholder="https://drive.google.com/file/d/.../view"
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-xs"
+                />
+                {oPdfUrl.trim() && (
+                  <div className="mt-1.5 text-[11px] font-semibold">
+                    {getPdfResourceLinks(oPdfUrl).previewUrl ? (
+                      <span className="text-emerald-700">
+                        ✓ වලංගු PDF ලින්ක් එක හඳුනාගත්තා (සිසුන්ට ආරක්ෂිත PDF Reader එක තුළ Download/Share රහිතව පෙන්වයි)
+                      </span>
+                    ) : (
+                      <span className="text-amber-700">
+                        ⚠ කරුණාකර Google Drive PDF share link එකක් හෝ direct .pdf link එකක් ලබාදෙන්න.
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  විභාග කාලය (මිනිත්තු) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={oDuration}
+                  onChange={(e) => setODuration(Math.max(1, parseInt(e.target.value, 10) || 50))}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  මුළු ලකුණු (Total Marks)
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={1000}
+                  value={oTotalMarks}
+                  onChange={(e) => setOTotalMarks(Math.max(10, parseInt(e.target.value, 10) || 200))}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-bold"
+                />
+              </div>
+            </div>
+
+            {/* Package Selection Checkboxes */}
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-extrabold text-slate-900">
+                  ලබා දෙන පැකේජ් තෝරන්න (Select Target Packages):
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setOAllowedTiers(['free', 'silver', 'gold', 'premium'])}
+                  className="text-[11px] font-bold text-[#092B63] hover:underline cursor-pointer"
+                >
+                  සියලුම පැකේජ තෝරන්න (Select All)
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-3">
+                {(['free', 'silver', 'gold', 'premium'] as PackageTier[]).map((tier) => {
+                  const checked = oAllowedTiers.includes(tier);
+                  return (
+                    <label
+                      key={tier}
+                      className={`flex items-center gap-2 px-3 py-2 rounded-xl border font-bold cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-blue-50 border-[#092B63] text-[#092B63]'
+                          : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleToggleOmrTier(tier)}
+                        className="w-4 h-4 text-[#092B63] rounded"
+                      />
+                      <span className="uppercase">{tier} Plan</span>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <label className="flex items-center gap-2 pt-1 cursor-pointer font-bold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={oIsFreeOnHomepage}
+                  onChange={(e) => setOIsFreeOnHomepage(e.target.checked)}
+                  className="w-4 h-4 text-[#092B63] rounded"
+                />
+                <span>
+                  මෙම OMR විභාගය Homepage එකේ නොමිලේ පෙන්වන්න (සටහන: Free සිසුන්ට ප්‍රතිඵල බැලීමට පැකේජයක් අවශ්‍ය වේ)
+                </span>
+              </label>
+            </div>
+
+            {/* Question Count & Interactive OMR Answer Sheet Key Grid */}
+            <div className="p-4 rounded-2xl border-2 border-indigo-200 bg-indigo-50/30 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-indigo-100 pb-3">
+                <div>
+                  <h5 className="font-black text-slate-900 text-sm">
+                    OMR ආන්සර් ශීට් (Answer Key) සැකසීම
+                  </h5>
+                  <p className="text-[11px] text-slate-600">
+                    ප්‍රශ්න ගණන තෝරා එක් එක් ප්‍රශ්නයට අදාළ නිවැරදි පිළිතුර (1, 2, 3 හෝ 4) ක්ලික් කර මාක් කරන්න.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-bold text-slate-700">ප්‍රශ්න ගණන:</span>
+                  {[20, 40, 50].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => handleOmrQuestionCountChange(preset)}
+                      className={`px-2.5 py-1 rounded-lg font-bold border cursor-pointer ${
+                        oTotalQuestions === preset
+                          ? 'bg-[#092B63] text-white border-[#092B63]'
+                          : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={oTotalQuestions}
+                    onChange={(e) =>
+                      handleOmrQuestionCountChange(parseInt(e.target.value, 10) || 1)
+                    }
+                    className="w-16 px-2 py-1 rounded-lg border border-slate-300 bg-white font-black text-center tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-indigo-900 tabular-nums">
+                  නිවැරදි පිළිතුරු මාක් කළ ප්‍රශ්න:{' '}
+                  {Object.keys(oAnswerKey).filter((k) => Number(k) <= oTotalQuestions).length} /{' '}
+                  {oTotalQuestions}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setOAnswerKey({})}
+                  className="text-[11px] font-bold text-red-600 hover:underline cursor-pointer"
+                >
+                  සියල්ල Clear කරන්න
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 max-h-80 overflow-y-auto pr-1">
+                {Array.from({ length: oTotalQuestions }, (_, idx) => idx + 1).map((qNum) => {
+                  const selected = oAnswerKey[qNum];
+                  return (
+                    <div
+                      key={qNum}
+                      className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                        selected
+                          ? 'bg-white border-emerald-300 shadow-2xs'
+                          : 'bg-white/70 border-amber-300'
+                      }`}
+                    >
+                      <span className="font-black text-slate-800 w-8 tabular-nums">
+                        Q{String(qNum).padStart(2, '0')}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {[1, 2, 3, 4].map((opt) => {
+                          const isKey = selected === opt;
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() =>
+                                setOAnswerKey((prev) => ({ ...prev, [qNum]: opt }))
+                              }
+                              className={`w-7 h-7 rounded-full font-black text-xs border transition-all cursor-pointer ${
+                                isKey
+                                  ? 'bg-[#092B63] text-white border-[#092B63] scale-105 shadow-xs'
+                                  : 'bg-slate-50 text-slate-600 border-slate-300 hover:border-[#092B63]'
+                              }`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setOmrModalOpen(false);
+                  setEditingOmrId(null);
+                }}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+              >
+                අවලංගු කරන්න
+              </button>
+              <button
+                type="submit"
+                className="px-6 py-2.5 rounded-xl text-xs font-black text-white bg-indigo-700 hover:bg-indigo-800 shadow-sm flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle className="w-4 h-4" />
+                <span>
+                  {editingOmrId
+                    ? 'OMR විභාග වෙනස්කම් සුරකින්න'
+                    : 'OMR විභාගය Publish කරන්න'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 4. DICTIONARY WORD ADD/EDIT MODAL (Prompt: Korean *, Pronunciation *, Sinhala *, English, Category dynamic from section, Examples optional) */}
+      {dictModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-md w-full bg-white rounded-2xl p-6 space-y-4">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm">
+                {editingDictId ? 'වචනය සංශෝධනය කරන්න' : 'නව වචනයක් ඇතුළත් කරන්න'}
+              </h4>
+              <button onClick={() => setDictModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveDict} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700">කොරියානු වචනය (Hangul) *</label>
+                <input
+                  required
+                  value={dKorean}
+                  onChange={(e) => setDKorean(e.target.value)}
+                  placeholder="උදා: 기계"
+                  className="w-full p-2 rounded border text-sm font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">උච්චාරණය (Pronunciation) *</label>
+                <input
+                  required
+                  value={dPronunciation}
+                  onChange={(e) => setDPronunciation(e.target.value)}
+                  placeholder="උදා: gigye"
+                  className="w-full p-2 rounded border font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">සිංහල තේරුම (Sinhala Meaning) *</label>
+                <input
+                  required
+                  value={dSinhala}
+                  onChange={(e) => setDSinhala(e.target.value)}
+                  placeholder="උදා: යන්ත්‍රය / මැෂිම"
+                  className="w-full p-2 rounded border font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">ඉංග්‍රීසි තේරුම (English Meaning - Optional)</label>
+                <input
+                  value={dEnglish}
+                  onChange={(e) => setDEnglish(e.target.value)}
+                  placeholder="උදා: Machine / Equipment"
+                  className="w-full p-2 rounded border"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">කාණ්ඩය (Category)</label>
+                <select
+                  value={dCategory}
+                  onChange={(e) => setDCategory(e.target.value)}
+                  className="w-full p-2 rounded border bg-white font-semibold"
+                >
+                  {dictionaryCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-[10px] text-slate-400 mt-0.5 block">
+                  * Admin panel එකේ කාණ්ඩ කළමනාකරණයෙන් ඇතුළත් කළ කාණ්ඩ මෙහි පෙන්වයි.
+                </span>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">උදාහරණ කොරියානු වාක්‍යය (Optional)</label>
+                <input
+                  value={dExampleKorean}
+                  onChange={(e) => setDExampleKorean(e.target.value)}
+                  className="w-full p-2 rounded border"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">උදාහරණ සිංහල තේරුම (Optional)</label>
+                <input
+                  value={dExampleSinhala}
+                  onChange={(e) => setDExampleSinhala(e.target.value)}
+                  className="w-full p-2 rounded border"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDictModalOpen(false)}
+                  className="px-4 py-2 text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] text-white rounded-lg font-bold shadow-2xs"
+                >
+                  Save Word
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 5. STUDENT EDIT MODAL */}
+      {studentEditModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-md w-full bg-white rounded-2xl p-6 space-y-4">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm">සිසුවාගේ දත්ත සංශෝධනය (Edit Student)</h4>
+              <button onClick={() => setStudentEditModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStudent} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700">සම්පූර්ණ නම *</label>
+                <input
+                  required
+                  value={sName}
+                  onChange={(e) => setSName(e.target.value)}
+                  className="w-full p-2 rounded border"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">WhatsApp අංකය *</label>
+                <input
+                  required
+                  value={sWhatsapp}
+                  onChange={(e) => setSWhatsapp(e.target.value)}
+                  className="w-full p-2 rounded border"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">Email ලිපිනය</label>
+                <input
+                  type="email"
+                  value={sEmail}
+                  onChange={(e) => setSEmail(e.target.value)}
+                  className="w-full p-2 rounded border"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">පරිශීලක නාමය (Username)</label>
+                <input
+                  value={sUsername}
+                  onChange={(e) => setSUsername(e.target.value)}
+                  className="w-full p-2 rounded border font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700">පැකේජය (Package Tier)</label>
+                <select
+                  value={sTier}
+                  onChange={(e) => setSTier(e.target.value as any)}
+                  className="w-full p-2 rounded border bg-white font-bold"
+                >
+                  <option value="free">Free Plan</option>
+                  <option value="silver">Silver Package</option>
+                  <option value="gold">Gold Package</option>
+                  <option value="premium">Premium Package</option>
+                </select>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setStudentEditModalOpen(false)}
+                  className="px-4 py-2 text-slate-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] text-white rounded-lg font-bold shadow-2xs"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 6. MANUAL PACKAGE UPGRADE MODAL */}
+      {upgradeModalOpen && upgradingStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-md w-full bg-white rounded-2xl p-6 space-y-4">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                <span>මැනුවල් පැකේජ් Upgrade කිරීම</span>
+              </h4>
+              <button onClick={() => setUpgradeModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <div className="font-extrabold text-slate-900">{upgradingStudent.name}</div>
+                <div className="text-slate-500 text-[11px]">
+                  {upgradingStudent.whatsapp} · වත්මන් පැකේජය: <span className="uppercase font-bold text-blue-900">{upgradingStudent.packageTier}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">නව පැකේජය තෝරන්න (Upgrade Tier):</label>
+                <select
+                  value={targetUpgradeTier}
+                  onChange={(e) => setTargetUpgradeTier(e.target.value as any)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-bold bg-white"
+                >
+                  <option value="premium">⭐ Premium Plan (Unlimited Access)</option>
+                  <option value="gold">Gold Package (මාස 6)</option>
+                  <option value="silver">Silver Package (මාස 1)</option>
+                  <option value="free">Free Plan</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">වලංගු කාල සීමාව:</label>
+                <select
+                  value={upgradeDuration}
+                  onChange={(e) => setUpgradeDuration(e.target.value as any)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 bg-white"
+                >
+                  <option value="unlimited">Unlimited (සදහටම / Lifetime)</option>
+                  <option value="6_months">මාස 6ක් (6 Months)</option>
+                  <option value="1_month">මාස 1ක් (1 Month)</option>
+                </select>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUpgradeModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmUpgrade}
+                  className="px-5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg font-black shadow-2xs"
+                >
+                  පැකේජය Upgrade කරන්න
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 7. REVIEW ADD / EDIT MODAL */}
+      {reviewAdminModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
+                <span>{editingReviewAdminId ? 'ඇගයීම සංශෝධනය කරන්න' : 'නව ශිෂ්‍ය ඇගයීමක් එක් කරන්න'}</span>
+              </h4>
+              <button onClick={() => setReviewAdminModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveReviewAdmin} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">සිසුවාගේ නම *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="උදා: කසුන් මධුසංක"
+                  value={rAdminName}
+                  onChange={(e) => setRAdminName(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">දිස්ත්‍රික්කය</label>
+                  <input
+                    type="text"
+                    placeholder="උදා: කුරුණෑගල"
+                    value={rAdminDistrict}
+                    onChange={(e) => setRAdminDistrict(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">තත්ත්වය / විභාග ලකුණු</label>
+                  <input
+                    type="text"
+                    placeholder="උදා: EPS-TOPIK 190/200"
+                    value={rAdminStatus}
+                    onChange={(e) => setRAdminStatus(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">තරු ගණන (Rating 1 - 5) *</label>
+                <div className="flex items-center gap-2">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button
+                      type="button"
+                      key={star}
+                      onClick={() => setRAdminRating(star)}
+                      className="p-1 hover:scale-110 transition-transform"
+                    >
+                      <Star
+                        className={`w-6 h-6 ${
+                          star <= rAdminRating ? 'text-amber-400 fill-amber-400' : 'text-slate-300'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  <span className="text-amber-700 font-extrabold ml-2">{rAdminRating} / 5 තරු</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">විස්තරය / අදහස (Review Description) *</label>
+                <textarea
+                  required
+                  rows={4}
+                  placeholder="සිසුවාගේ අදහස හෝ ප්‍රකාශය ඇතුළත් කරන්න..."
+                  value={rAdminDesc}
+                  onChange={(e) => setRAdminDesc(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="flex items-center gap-6 pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rAdminVerified}
+                    onChange={(e) => setRAdminVerified(e.target.checked)}
+                    className="w-4 h-4 text-[#092B63] rounded"
+                  />
+                  <span className="font-semibold text-slate-700">Verified Student ලාංඡනය</span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rAdminVisible}
+                    onChange={(e) => setRAdminVisible(e.target.checked)}
+                    className="w-4 h-4 text-[#092B63] rounded"
+                  />
+                  <span className="font-semibold text-slate-700">Home Page එකෙහි පෙන්වන්න</span>
+                </label>
+              </div>
+
+              <div className="pt-3 border-t flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReviewAdminModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-lg font-bold shadow-xs"
+                >
+                  {editingReviewAdminId ? 'සංශෝධනය කරන්න' : 'ඇගයීම සුරකින්න'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 8. BANNER AD ADD / EDIT MODAL */}
+      {bannerModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <ImageIcon className="w-4 h-4 text-blue-600" />
+                <span>{editingBannerId ? 'බැනරය සංශෝධනය කරන්න' : 'නව Auto-sliding බැනරයක් එක් කරන්න'}</span>
+              </h4>
+              <button onClick={() => setBannerModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveBanner} className="space-y-3 text-xs">
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 p-2.5 rounded-lg text-[11px] leading-relaxed">
+                📌 <strong>නිර්දේශිත ප්‍රමාණය: 1200 x 400 pixels (3:1 Aspect Ratio)</strong> හෝ 1600 x 500 pixels. Google Drive share link එකක් ඇතුළත් කළ විට ස්වයංක්‍රීයව embed වේ.
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">මාතෘකාව (Banner Title) *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="උදා: 2026/2027 EPS-TOPIK UBT Online Exam Marathon"
+                  value={bTitle}
+                  onChange={(e) => setBTitle(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">උප මාතෘකාව / විස්තරය (Subtitle - Optional)</label>
+                <textarea
+                  rows={2}
+                  placeholder="උදා: විභාග රටාවටම සකස් කළ Mock Exams 100+ සමඟින් ලකුණු මට්ටම ඉහළ නංවාගන්න."
+                  value={bSubtitle}
+                  onChange={(e) => setBSubtitle(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  පින්තූර සබැඳිය / Google Drive Link *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="https://drive.google.com/file/d/FILE_ID/view?usp=sharing හෝ Direct URL"
+                  value={bImageUrl}
+                  onChange={(e) => setBImageUrl(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px]"
+                />
+                {bImageUrl && (
+                  <div className="mt-2 aspect-[3/1] rounded-xl overflow-hidden bg-slate-900 border">
+                    <img
+                      src={formatGoogleDriveUrl(bImageUrl)}
+                      alt="Banner Preview"
+                      className="w-full h-full object-cover"
+                      onError={(e) => (e.currentTarget.style.display = 'none')}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">ක්ලික් කළ විට යා යුතු Link</label>
+                  <input
+                    type="text"
+                    placeholder="#packages හෝ ubt_exam හෝ books"
+                    value={bTargetUrl}
+                    onChange={(e) => setBTargetUrl(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Badge ලේබලය (Badge Text)</label>
+                  <input
+                    type="text"
+                    placeholder="උදා: HOT OFFER හෝ 100% නොමිලේ"
+                    value={bBadgeText}
+                    onChange={(e) => setBBadgeText(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 items-center pt-1">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">ප්‍රදර්ශනය වන අනුපිළිවෙල (Order)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={bOrder}
+                    onChange={(e) => setBOrder(parseInt(e.target.value) || 1)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div className="pt-4">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bIsActive}
+                      onChange={(e) => setBIsActive(e.target.checked)}
+                      className="w-4 h-4 text-[#092B63] rounded"
+                    />
+                    <span className="font-bold text-slate-800">Active (ප්‍රදර්ශනය කරන්න)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBannerModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-lg font-bold shadow-xs"
+                >
+                  {editingBannerId ? 'සංශෝධනය කරන්න' : 'බැනරය සුරකින්න'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 9. POPUP AD ADD / EDIT MODAL */}
+      {popupModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4 text-amber-500" />
+                <span>{editingPopupId ? 'Popup ඇඩ් එක සංශෝධනය කරන්න' : 'නව Popup ඇඩ් එකක් නිර්මාණය කරන්න'}</span>
+              </h4>
+              <button onClick={() => setPopupModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePopup} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">මාතෘකාව (Popup Title) *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="උදා: 🔥 2026 EPS-TOPIK විශේෂ සූදානම් පැකේජය!"
+                  value={pTitle}
+                  onChange={(e) => setPTitle(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">විස්තරය (Popup Description) *</label>
+                <textarea
+                  required
+                  rows={3}
+                  placeholder="Popup එකේ දිස්විය යුතු විස්තරය ලියන්න..."
+                  value={pDescription}
+                  onChange={(e) => setPDescription(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  ඡායාරූප සබැඳිය / Google Drive Link (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="https://drive.google.com/file/d/FILE_ID/view?usp=sharing හෝ Direct URL"
+                  value={pImageUrl}
+                  onChange={(e) => setPImageUrl(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px]"
+                />
+                {pImageUrl && (
+                  <div className="mt-2 aspect-video rounded-xl overflow-hidden bg-slate-900 border max-h-32">
+                    <img
+                      src={formatGoogleDriveUrl(pImageUrl)}
+                      alt="Popup Preview"
+                      className="w-full h-full object-cover"
+                      onError={(e) => (e.currentTarget.style.display = 'none')}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">බටන් පෙළ (Button Label)</label>
+                  <input
+                    type="text"
+                    placeholder="උදා: පැකේජය ලබාගන්න"
+                    value={pCtaText}
+                    onChange={(e) => setPCtaText(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Button Action / URL</label>
+                  <input
+                    type="text"
+                    placeholder="#packages හෝ ubt_exam"
+                    value={pCtaUrl}
+                    onChange={(e) => setPCtaUrl(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              {/* Requirement: Delay in seconds & Placement selector */}
+              <div className="grid grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
+                <div>
+                  <label className="font-bold text-slate-800 block mb-1">
+                    පෙන්විය යුතු කාල ප්‍රමාදය (තත්පර වලින්) *
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    required
+                    value={pDelaySeconds}
+                    onChange={(e) => setPDelaySeconds(parseInt(e.target.value) || 3)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300 font-bold bg-white"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    පරිශීලකයා පැමිණ තත්පර කීයකින් පෙන්විය යුතුද
+                  </span>
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-800 block mb-1">
+                    පෙන්විය යුතු ස්ථානය (Target Placement) *
+                  </label>
+                  <select
+                    value={pTargetPlacement}
+                    onChange={(e) => setPTargetPlacement(e.target.value as any)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300 font-bold bg-white"
+                  >
+                    <option value="home">හෝම් පේජ් එක පමණක් (Home Only)</option>
+                    <option value="dashboard">සිසුන්ගේ ඩෑෂ්බෝඩ් එක පමණක්</option>
+                    <option value="all">සියලුම පිටු (Home & Dashboard)</option>
+                  </select>
+                  <span className="text-[10px] text-slate-500 mt-0.5 block">
+                    Admin Panel එක හැර අනෙකුත් පිටුවල
+                  </span>
+                </div>
+              </div>
+
+              <div className="pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pIsActive}
+                    onChange={(e) => setPIsActive(e.target.checked)}
+                    className="w-4 h-4 text-[#092B63] rounded"
+                  />
+                  <span className="font-bold text-slate-800">Active (ප්‍රදර්ශනය කරන්න)</span>
+                </label>
+              </div>
+
+              <div className="pt-3 border-t flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPopupModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-lg font-bold shadow-xs"
+                >
+                  {editingPopupId ? 'සංශෝධනය කරන්න' : 'Popup ඇඩ් එක සුරකින්න'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 10. NOTIFICATION AD ADD / EDIT MODAL */}
+      {notifModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
+                <Bell className="w-4 h-4 text-indigo-600" />
+                <span>{editingNotifId ? 'Notification ඇඩ් එක සංශෝධනය කරන්න' : 'නව Notification ඇඩ් එකක් නිර්මාණය කරන්න'}</span>
+              </h4>
+              <button onClick={() => setNotifModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveNotif} className="space-y-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">මාතෘකාව (Notification Title) *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="උදා: 📢 නව UBT Model Exams පද්ධතියට එක් කළා!"
+                  value={nTitle}
+                  onChange={(e) => setNTitle(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-semibold"
+                />
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">පණිවිඩය (Message) *</label>
+                <textarea
+                  required
+                  rows={3}
+                  placeholder="පෙන්විය යුතු කෙටි පණිවිඩය ඇතුළත් කරන්න..."
+                  value={nMessage}
+                  onChange={(e) => setNMessage(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">වර්ගය (Type / Color)</label>
+                  <select
+                    value={nType}
+                    onChange={(e) => setNType(e.target.value as any)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300 bg-white"
+                  >
+                    <option value="info">නිල් (Info / Standard)</option>
+                    <option value="warning">තැඹිලි (Warning / Alert)</option>
+                    <option value="success">කොළ (Success / Good News)</option>
+                    <option value="urgent">රතු (Urgent / Important)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    පෙන්විය යුතු ස්ථානය (Target Placement) *
+                  </label>
+                  <select
+                    value={nTargetPlacement}
+                    onChange={(e) => setNTargetPlacement(e.target.value as any)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300 bg-white font-bold"
+                  >
+                    <option value="all">හෝම් පේජ් සහ සියලුම සිසුන්ගේ ඩෑෂ්බෝඩ් (All)</option>
+                    <option value="home">හෝම් පේජ් එක පමණක් (Home Only)</option>
+                    <option value="dashboard">සිසුන්ගේ ඩෑෂ්බෝඩ් එක පමණක්</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">බටන් පෙළ (Button Label - Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="උදා: විභාගය කරන්න"
+                    value={nActionText}
+                    onChange={(e) => setNActionText(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Action URL / View</label>
+                  <input
+                    type="text"
+                    placeholder="ubt_exam හෝ #packages"
+                    value={nActionUrl}
+                    onChange={(e) => setNActionUrl(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">Icon / Google Drive Image URL (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="Google Drive හෝ Direct Image URL"
+                  value={nImageUrl}
+                  onChange={(e) => setNImageUrl(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px]"
+                />
+              </div>
+
+              <div className="pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={nIsActive}
+                    onChange={(e) => setNIsActive(e.target.checked)}
+                    className="w-4 h-4 text-[#092B63] rounded"
+                  />
+                  <span className="font-bold text-slate-800">Active (ප්‍රදර්ශනය කරන්න)</span>
+                </label>
+              </div>
+
+              <div className="pt-3 border-t flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNotifModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-lg font-bold shadow-xs"
+                >
+                  {editingNotifId ? 'සංශෝධනය කරන්න' : 'Notification එක සුරකින්න'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 10. PACKAGE EDIT MODAL */}
+      {packageModalOpen && editingPkg && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-xl w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-lg bg-blue-50 text-[#092B63] flex items-center justify-center font-bold">
+                  <Package className="w-4 h-4" />
+                </div>
+                <div>
+                  <h4 className="font-black text-slate-900 text-sm">
+                    {editingPkg.name} ({editingPkg.tier.toUpperCase()}) සංස්කරණය
+                  </h4>
+                  <p className="text-[11px] text-slate-500">මිල, වට්ටම් සහ දෛනික පරිශීලන සීමාවන් සකසන්න</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPackageModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSavePackage} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">පැකේජයේ නම (Title) *</label>
+                  <input
+                    type="text"
+                    required
+                    value={pkgName}
+                    onChange={(e) => setPkgName(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Badge ලේබලය (උදා: MOST POPULAR)</label>
+                  <input
+                    type="text"
+                    placeholder="උදා: POPULAR, BEST VALUE"
+                    value={pkgBadge}
+                    onChange={(e) => setPkgBadge(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">විස්තරය (Subtitle / Description) *</label>
+                <textarea
+                  rows={2}
+                  required
+                  value={pkgSubtitle}
+                  onChange={(e) => setPkgSubtitle(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300"
+                />
+              </div>
+
+              {/* Pricing & Discounts */}
+              <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+                <div className="font-extrabold text-slate-800 text-xs flex items-center gap-1.5">
+                  <DollarSign className="w-4 h-4 text-emerald-600" />
+                  මිල ගණන් සහ වට්ටම් (Pricing & Discounts)
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">සාමාන්‍ය මිල (රු.)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={pkgRegularPrice}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setPkgRegularPrice(val);
+                        if (val > 0 && pkgDiscountedPrice > 0 && val >= pkgDiscountedPrice) {
+                          setPkgDiscountPercentage(Math.round(((val - pkgDiscountedPrice) / val) * 100));
+                        }
+                      }}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 font-bold font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">වට්ටම් කළ මිල (රු.) *</label>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={pkgDiscountedPrice}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        setPkgDiscountedPrice(val);
+                        if (pkgRegularPrice > 0 && val >= 0 && pkgRegularPrice >= val) {
+                          setPkgDiscountPercentage(Math.round(((pkgRegularPrice - val) / pkgRegularPrice) * 100));
+                        }
+                      }}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 font-bold font-mono text-emerald-700"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">වට්ටම (Discount %)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={pkgDiscountPercentage}
+                      onChange={(e) => setPkgDiscountPercentage(Number(e.target.value))}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">වලංගු කාලය (Duration Text)</label>
+                    <input
+                      type="text"
+                      placeholder="උදා: මාස 3 ක් වලංගුයි"
+                      value={pkgDurationText}
+                      onChange={(e) => setPkgDurationText(e.target.value)}
+                      className="w-full p-2.5 rounded-lg border border-slate-300"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">වලංගු දින ගණන (Days, -1 = Lifetime)</label>
+                    <input
+                      type="number"
+                      min={-1}
+                      value={pkgDurationDays}
+                      onChange={(e) => setPkgDurationDays(Number(e.target.value))}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 font-mono"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Limits Configuration */}
+              <div className="p-3.5 bg-blue-50/60 rounded-xl border border-blue-200 space-y-3">
+                <div className="font-extrabold text-[#092B63] text-xs flex items-center justify-between">
+                  <span className="flex items-center gap-1.5">
+                    <Zap className="w-4 h-4 text-amber-500" />
+                    දෛනික සීමාවන් (Daily Usage Limits)
+                  </span>
+                  <span className="text-[10px] font-bold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-md">
+                    -1 යනු අසීමිත (Unlimited) වේ
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      දිනකට ප්‍රශ්න ගණන
+                    </label>
+                    <input
+                      type="number"
+                      min={-1}
+                      value={pkgDailyQuestions}
+                      onChange={(e) => setPkgDailyQuestions(Number(e.target.value))}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 font-mono font-bold"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-0.5 block">
+                      {pkgDailyQuestions === -1 ? 'අසීමිතයි' : `දිනකට ${pkgDailyQuestions}`}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      දිනකට UBT Exams ගණන
+                    </label>
+                    <input
+                      type="number"
+                      min={-1}
+                      value={pkgDailyUbtExams}
+                      onChange={(e) => setPkgDailyUbtExams(Number(e.target.value))}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 font-mono font-bold"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-0.5 block">
+                      {pkgDailyUbtExams === -1 ? 'අසීමිතයි' : `දිනකට ${pkgDailyUbtExams}`}
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      දිනකට වචන සෙවීම්
+                    </label>
+                    <input
+                      type="number"
+                      min={-1}
+                      value={pkgDailyDictSearches}
+                      onChange={(e) => setPkgDailyDictSearches(Number(e.target.value))}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 font-mono font-bold"
+                    />
+                    <span className="text-[10px] text-slate-500 mt-0.5 block">
+                      {pkgDailyDictSearches === -1 ? 'අසීමිතයි' : `දිනකට ${pkgDailyDictSearches}`}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Features List */}
+              <div>
+                <label className="font-bold text-slate-700 block mb-1">
+                  විශේෂාංග ලැයිස්තුව (එක් පේළියකට එකක් බැගින්)
+                </label>
+                <textarea
+                  rows={5}
+                  value={pkgFeatures}
+                  onChange={(e) => setPkgFeatures(e.target.value)}
+                  className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px] leading-relaxed"
+                  placeholder="විශේෂාංග එකින් එක නව පේළියකින් ඇතුළත් කරන්න"
+                />
+              </div>
+
+              {/* Popular checkbox */}
+              <div className="pt-1">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pkgIsPopular}
+                    onChange={(e) => setPkgIsPopular(e.target.checked)}
+                    className="w-4 h-4 text-[#092B63] rounded"
+                  />
+                  <span className="font-bold text-slate-800">
+                    Featured / Popular පැකේජය ලෙස පෙන්වන්න (Highlight as Recommended)
+                  </span>
+                </label>
+              </div>
+
+              <div className="pt-3 border-t flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPackageModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-lg font-bold shadow-xs cursor-pointer"
+                >
+                  පැකේජය සුරකින්න (Save Changes)
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* STUDY RESOURCE (PDF + EMBEDDED AUDIO + ACCESS CHECKBOXES) MODAL */}
+      {resourceModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative max-w-2xl w-full bg-white rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b pb-3">
+              <div>
+                <h4 className="font-black text-slate-900 text-base">
+                  {editingResourceId
+                    ? 'PDF සහ ශබ්ද පට සම්පත සංශෝධනය කරන්න'
+                    : 'නව PDF සහ ශබ්ද පට සම්පතක් එක් කරන්න'}
+                </h4>
+                <p className="text-xs text-slate-500">
+                  මුල් පිටුවට හෝ අදාළ පැකේජ වලට පෙන්වීම සඳහා පහත කොටු (Checkboxes) ටික් කරන්න.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResourceModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStudyResource} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="font-bold text-slate-700 block mb-1">
+                    PDF පොතේ / සම්පතේ නම (Title) *
+                  </label>
+                  <input
+                    required
+                    value={resTitle}
+                    onChange={(e) => setResTitle(e.target.value)}
+                    placeholder="උදා: EPS-TOPIK Book 1 / විශේෂ ව්‍යාකරණ PDF"
+                    className="w-full p-2.5 rounded-lg border border-slate-300 font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    කොරියානු මාතෘකාව (Optional)
+                  </label>
+                  <input
+                    value={resKoreanTitle}
+                    onChange={(e) => setResKoreanTitle(e.target.value)}
+                    placeholder="උදා: 한국어 표준교재 1권"
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      පොතේ කාණ්ඩය (PDF Category) *
+                    </label>
+                    <select
+                      value={resCategory}
+                      onChange={(e) => setResCategory(e.target.value)}
+                      className="w-full p-2.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-800"
+                    >
+                      {STUDY_RESOURCE_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                      <option value="__custom__">+ වෙනත් කාණ්ඩයක් (Custom Category)</option>
+                    </select>
+                  </div>
+
+                  {resCategory === '__custom__' && (
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">
+                        නව කාණ්ඩයේ නම (Custom Category Name) *
+                      </label>
+                      <input
+                        required
+                        value={resCustomCategory}
+                        onChange={(e) => setResCustomCategory(e.target.value)}
+                        placeholder="උදා: කර්මාන්තශාලා වචන මාලාව"
+                        className="w-full p-2.5 rounded-lg border border-slate-300"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    ගොනු ප්‍රමාණය (File Size - Optional)
+                  </label>
+                  <input
+                    value={resFileSize}
+                    onChange={(e) => setResFileSize(e.target.value)}
+                    placeholder="උදා: 24.5 MB (PDF)"
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="font-bold text-slate-700 block mb-1">
+                    විස්තරය (Description - Optional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={resDesc}
+                    onChange={(e) => setResDesc(e.target.value)}
+                    placeholder="මෙම PDF එකේ අන්තර්ගත පාඩම් පිළිබඳ කෙටි විස්තරයක්..."
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="font-bold text-slate-700 block mb-1">
+                    PDF ගොනු සබැඳිය (Google Drive / Direct PDF Link) *
+                  </label>
+                  <input
+                    required
+                    value={resPdfUrl}
+                    onChange={(e) => setResPdfUrl(e.target.value)}
+                    placeholder="https://drive.google.com/file/d/.../view හෝ Direct PDF link"
+                    className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px]"
+                  />
+                </div>
+              </div>
+
+              {/* Associated Audio / Sound Embed Section */}
+              <div className="p-4 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-3">
+                <div className="flex items-center gap-1.5 font-extrabold text-indigo-950">
+                  <Headphones className="w-4 h-4 text-indigo-600" />
+                  <span>මෙම PDF එකට අදාළ ශබ්ද පටය (Sound / Audio Embed - Optional)</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      ශබ්ද පටයේ මාතෘකාව (Audio Title)
+                    </label>
+                    <input
+                      value={resAudioTitle}
+                      onChange={(e) => setResAudioTitle(e.target.value)}
+                      placeholder="උදා: Lesson 1 - 30 Listening Audio"
+                      className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-700 block mb-1">
+                      කාලසීමාව (Duration - Optional)
+                    </label>
+                    <input
+                      value={resAudioDuration}
+                      onChange={(e) => setResAudioDuration(e.target.value)}
+                      placeholder="උදා: 14:30"
+                      className="w-full p-2 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="font-bold text-slate-700 block mb-1">
+                      ශබ්ද ගොනු ලින්ක් එක / ZIP Pack ලින්ක් එක හෝ Embed Code (Google Drive ZIP, MP3, YouTube, iframe)
+                    </label>
+                    <input
+                      value={resAudioUrl}
+                      onChange={(e) => setResAudioUrl(e.target.value)}
+                      placeholder="https://drive.google.com/file/d/.../view (ZIP හෝ MP3) හෝ .mp3 / <iframe src='...'></iframe>"
+                      className="w-full p-2 rounded-lg border border-slate-300 bg-white font-mono text-[11px]"
+                    />
+                    <span className="text-[10px] text-indigo-700 mt-1 block">
+                      ✓ Google Drive ZIP ගොනුවක් ඇතුළත් කළහොත් එහි ඇති සියලුම Audio Clips ස්වයංක්‍රීයව Filter කර පෙළගස්වා පෙන්වන අතර සිසුන්ට එතැනින්ම Play කිරීමට සහ වෙනම Download කිරීමට හැකිවේ. (Google Drive ලින්ක් එක "Anyone with the link" ලෙස Share කරන්න.)
+                    </span>
+                  </div>
+                </div>
+
+                {resAudioUrl.trim() && (
+                  <EmbeddedAudioPlayer
+                    audioUrl={resAudioUrl}
+                    title={resAudioTitle || 'Audio Preview'}
+                    duration={resAudioDuration}
+                    compact
+                  />
+                )}
+              </div>
+
+              {/* Access Checkboxes Section */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-slate-900">
+                    ප්‍රවේශය ලබා දෙන කොටස් සහ පැකේජ (Tick Access Sections):
+                  </span>
+                  <label className="flex items-center gap-1.5 font-bold text-[#092B63] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isAllSectionsSelected}
+                      onChange={(e) => handleToggleAllResourceSections(e.target.checked)}
+                      className="w-4 h-4 text-[#092B63] rounded"
+                    />
+                    <span>සියල්ලටම නොමිලේ (Select All)</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-white cursor-pointer hover:border-[#092B63]">
+                    <input
+                      type="checkbox"
+                      checked={resShowOnHomepage}
+                      onChange={(e) => setResShowOnHomepage(e.target.checked)}
+                      className="w-4 h-4 text-[#092B63] rounded"
+                    />
+                    <span className="font-bold text-slate-800">
+                      මුල් පිටුව (Homepage Free Section)
+                    </span>
+                  </label>
+
+                  {(['free', 'silver', 'gold', 'premium'] as PackageTier[]).map((tier) => (
+                    <label
+                      key={tier}
+                      className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-white cursor-pointer hover:border-[#092B63]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={resAllowedTiers.includes(tier)}
+                        onChange={() => toggleResourceTierCheckbox(tier)}
+                        className="w-4 h-4 text-[#092B63] rounded"
+                      />
+                      <span className="font-bold text-slate-800 uppercase">
+                        {tier} පැකේජය ({tier === 'free' ? 'නොමිලේ ගිණුම්' : `${tier} Plan`})
+                      </span>
+                    </label>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={resIsActive}
+                    onChange={(e) => setResIsActive(e.target.checked)}
+                    className="w-4 h-4 text-emerald-600 rounded"
+                  />
+                  <span className="font-bold text-emerald-800">
+                    මෙම සම්පත සක්‍රියව තබන්න (Active / Published)
+                  </span>
+                </label>
+              </div>
+
+              <div className="pt-2 border-t flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResourceModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold cursor-pointer"
+                >
+                  අවලංගු කරන්න
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-xl font-bold shadow-xs cursor-pointer"
+                >
+                  {editingResourceId ? 'වෙනස්කම් සුරකින්න' : 'PDF සහ ශබ්ද පටය එක් කරන්න'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADD / EDIT 60-LESSON VIDEO PACKAGE MODAL */}
+      {videoModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
+            <div className="bg-[#092B63] text-white p-5 flex items-center justify-between">
+              <h3 className="font-extrabold text-base">
+                {editingVideoPkgId
+                  ? 'වීඩියෝ පැකේජය සංශෝධනය කරන්න'
+                  : 'නව පාඩම් 60 වීඩියෝ පැකේජයක් එක් කරන්න'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setVideoModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveVideoPackage} className="p-6 overflow-y-auto space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="font-bold text-slate-700 block mb-1">
+                    වීඩියෝ පැකේජයේ නම (Title) *
+                  </label>
+                  <input
+                    required
+                    value={vidTitle}
+                    onChange={(e) => setVidTitle(e.target.value)}
+                    placeholder="උදා: EPS-TOPIK පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව"
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    කොරියානු නම (Optional)
+                  </label>
+                  <input
+                    value={vidKoreanTitle}
+                    onChange={(e) => setVidKoreanTitle(e.target.value)}
+                    placeholder="한국어 표준교재 60과 동영상"
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">
+                    මුළු පාඩම් ගණන (Total Lessons)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={vidTotalLessons}
+                    onChange={(e) => setVidTotalLessons(e.target.value)}
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="font-bold text-slate-700 block mb-1">
+                    විස්තරය (Description)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={vidDesc}
+                    onChange={(e) => setVidDesc(e.target.value)}
+                    placeholder="පාඩම් 1 සිට 60 දක්වා සිංහල පැහැදිලි කිරීම් සහිත සම්පූර්ණ වීඩියෝ පාඨමාලාව..."
+                    className="w-full p-2.5 rounded-lg border border-slate-300"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="font-bold text-slate-700 block mb-1">
+                    Google Drive Folder / ZIP / Video ලින්ක් එක *
+                  </label>
+                  <input
+                    required
+                    value={vidSourceUrl}
+                    onChange={(e) => setVidSourceUrl(e.target.value)}
+                    placeholder="https://drive.google.com/drive/folders/... හෝ https://drive.google.com/file/d/.../view"
+                    className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px]"
+                  />
+                  <span className="text-[10px] text-indigo-700 mt-1 block">
+                    ✓ Google Drive Folder ලින්ක් එකක් (හෝ .zip / YouTube Playlist ලින්ක් එකක්) දැමූ විට එහි ඇති සියලුම වීඩියෝ 60 ස්වයංක්‍රීයව එකවර පෙළගස්වා පෙන්වයි. (Drive Folder/File එක "Anyone with the link" ලෙස Share කරන්න.)
+                  </span>
+                </div>
+              </div>
+
+              {/* Package Access Checkboxes (Strictly shows only to students on selected tiers!) */}
+              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-slate-900">
+                    මෙම වීඩියෝ පැකේජය පෙන්විය යුතු පැකේජ තෝරන්න (Student Packages):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setVidAllowedTiers(
+                        vidAllowedTiers.length === 4
+                          ? ['silver', 'gold', 'premium']
+                          : ['free', 'silver', 'gold', 'premium']
+                      )
+                    }
+                    className="text-[11px] font-bold text-[#092B63] hover:underline cursor-pointer"
+                  >
+                    {vidAllowedTiers.length === 4 ? 'Paid Packages පමණක් තෝරන්න' : 'සියල්ල තෝරන්න'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(['free', 'silver', 'gold', 'premium'] as PackageTier[]).map((tier) => (
+                    <label
+                      key={tier}
+                      className="flex items-center gap-2 p-2.5 rounded-lg border border-slate-200 bg-white cursor-pointer hover:border-[#092B63]"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={vidAllowedTiers.includes(tier)}
+                        onChange={() => toggleVideoTierCheckbox(tier)}
+                        className="w-4 h-4 text-[#092B63] rounded"
+                      />
+                      <span className="font-bold text-slate-800 uppercase">
+                        {tier} පැකේජය ({tier === 'free' ? 'නොමිලේ සිසුන්' : `${tier} Students`})
+                      </span>
+                    </label>
+                  ))}
+                </div>
+
+                <label className="flex items-center gap-2 pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={vidIsActive}
+                    onChange={(e) => setVidIsActive(e.target.checked)}
+                    className="w-4 h-4 text-emerald-600 rounded"
+                  />
+                  <span className="font-bold text-emerald-800">
+                    මෙම වීඩියෝ පැකේජය සක්‍රියව තබන්න (Active / Published)
+                  </span>
+                </label>
+              </div>
+
+              <div className="pt-2 border-t flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVideoModalOpen(false)}
+                  className="px-4 py-2 text-slate-600 font-semibold cursor-pointer"
+                >
+                  අවලංගු කරන්න
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-xl font-bold shadow-xs cursor-pointer"
+                >
+                  {editingVideoPkgId ? 'වෙනස්කම් සුරකින්න' : 'වීඩියෝ පැකේජය එක් කරන්න'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+    </section>
+  );
+};
+
+

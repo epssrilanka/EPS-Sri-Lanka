@@ -1,0 +1,157 @@
+import React from 'react';
+import { useApp } from '../context/AppContext';
+import {
+  BookOpen,
+  Headphones,
+  Search,
+  CheckCircle,
+  Laptop,
+  LineChart,
+  ArrowRight,
+} from 'lucide-react';
+
+export const FeaturesSection: React.FC = () => {
+  const { setActiveView, setSelectedCheckoutPackage, setActiveModal } = useApp();
+
+  const features = [
+    {
+      id: 'books',
+      icon: BookOpen,
+      iconColor: 'text-blue-700',
+      bgColor: 'bg-blue-50',
+      badge: 'නොමිලේ (100% Free)',
+      badgeColor: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+      title: 'EPS-TOPIK සම්මත පොත් දෙකේ PDF',
+      description:
+        'කොරියානු මානව සම්පත් දෙපාර්තමේන්තුවේ (HRD Korea) නිල සම්මත පොත් දෙක (Book 1 & 2) සිංහල මාධ්‍යයෙන් පරිවර්තනය කරන ලද උසස් තත්වයේ PDF නොමිලේ බාගත කරගත හැක.',
+      actionLabel: 'පොත් බාගත කරන්න',
+      action: () => setActiveView('books'),
+    },
+    {
+      id: 'audio',
+      icon: Headphones,
+      iconColor: 'text-indigo-700',
+      bgColor: 'bg-indigo-50',
+      badge: 'නොමිලේ (Free Pack)',
+      badgeColor: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+      title: 'EPS-TOPIK ශබ්ද පැකේජය (Audio Pack)',
+      description:
+        'විභාගයේ ශ්‍රවණ පරීක්ෂණය (Listening) ජයගැනීමට අවශ්‍ය සියලුම පාඩම් වල නිල ශබ්ද පට, උච්චාරණ පුහුණු සහ සංවාද සම්පූර්ණ MP3 පැකේජයක් ලෙස නොමිලේ ලබාදේ.',
+      actionLabel: 'ශබ්ද පට අසන්න',
+      action: () => setActiveView('books'),
+    },
+    {
+      id: 'dict',
+      icon: Search,
+      iconColor: 'text-amber-700',
+      bgColor: 'bg-amber-50',
+      badge: 'Free දවසට 10ක් · Unlimited Premium',
+      badgeColor: 'text-amber-800 bg-amber-50 border-amber-200',
+      title: 'කොරියානු – සිංහල ඩික්ෂනරිය',
+      description:
+        'එක ඩිවයිස් එකක් සඳහා දිනකට වචන 10ක සිංහල තේරුම් නොමිලේ සෙවිය හැක. පැකේජ මිලදී ගත් සිසුන් සඳහා දහස් ගණනක් වූ වැඩබිම් සහ එදිනෙදා වචන Unlimited සෙවීමේ පහසුකම.',
+      actionLabel: 'වචන සොයන්න',
+      action: () => setActiveView('dictionary'),
+    },
+    {
+      id: 'questions',
+      icon: CheckCircle,
+      iconColor: 'text-emerald-700',
+      bgColor: 'bg-emerald-50',
+      badge: 'ප්‍රශ්න 2,000+ බැංකුව',
+      badgeColor: 'text-blue-800 bg-blue-50 border-blue-200',
+      title: 'ප්‍රශ්න 2000+ සහ නිවැරදි පිළිතුරු',
+      description:
+        'පාඩම් 60ම ආවරණය වන පරිදි සකස් කරන ලද කියවීම සහ ඇසීමේ ප්‍රශ්න 2,000කට අධික සංඛ්‍යාවක් සිංහල පැහැදිලි කිරීම් සහ නිවැරදි පිළිතුරු සමඟ පුහුණු වීමේ අවස්ථාව.',
+      actionLabel: 'ප්‍රශ්න පුහුණු වන්න',
+      action: () => setActiveView('questions'),
+    },
+    {
+      id: 'ubt',
+      icon: Laptop,
+      iconColor: 'text-[#092B63]',
+      bgColor: 'bg-sky-50',
+      badge: 'UBT Online Exams 100+',
+      badgeColor: 'text-[#092B63] bg-sky-100 border-sky-200',
+      title: 'සැබෑ UBT තාක්ෂණික Online Exams',
+      description:
+        'කොරියාවේ නිල පරිගණක විභාග ශාලාවේ ඇති UBT පද්ධතියටම සමාන අතුරුමුහුණතක් යටතේ කාල ගණකය (Timer) සමඟ විභාග 100කට වැඩි ප්‍රමාණයක් කර ක්ෂණික ලකුණු බලාගත හැක.',
+      actionLabel: 'Exam Simulator වෙත යන්න',
+      action: () => setActiveView('ubt_exam'),
+    },
+    {
+      id: 'dashboard',
+      icon: LineChart,
+      iconColor: 'text-purple-700',
+      bgColor: 'bg-purple-50',
+      badge: 'ප්‍රගති වාර්තා & Analytics',
+      badgeColor: 'text-purple-800 bg-purple-50 border-purple-200',
+      title: 'ප්‍රස්ථාරගත Student Dashboard',
+      description:
+        'දවසට කර ඇති ප්‍රශ්න ගණන, මෙතෙක් කළ මුළු ප්‍රශ්න සංඛ්‍යාව, UBT ලකුණු වර්ධනය සහ ශක්තිමත්/දුර්වල පාඩම් ප්‍රස්ථාරගතව පෙන්වන සම්පූර්ණ කළමනාකරණ පුවරුව.',
+      actionLabel: 'Dashboard විස්තර',
+      action: () => setActiveView('dashboard'),
+    },
+  ];
+
+  return (
+    <section className="py-20 bg-slate-50/70 border-b border-slate-200/80" id="features">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        
+        {/* Section Header */}
+        <div className="text-center max-w-3xl mx-auto mb-14 space-y-3">
+          <div className="text-xs font-black uppercase tracking-widest text-[#C51D3A]">
+            විශේෂාංග සහ පහසුකම්
+          </div>
+          <h2 className="text-3xl sm:text-4xl font-extrabold text-[#092B63] tracking-tight">
+            ඔබේ EPS-TOPIK සාර්ථකත්වයට අවශ්‍ය සියල්ල එකම තැනකින්
+          </h2>
+          <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
+            ශ්‍රී ලාංකික සිසුන්ට කොරියානු භාෂා ප්‍රවීණතා විභාගය පහසුවෙන් සහ ඉහළම ලකුණු සහිතව සමත් වීමට උපකාරී වන ප්‍රමුඛතම මෙවලම්.
+          </p>
+        </div>
+
+        {/* Features 3-Column Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {features.map((feat) => {
+            const Icon = feat.icon;
+            return (
+              <div
+                key={feat.id}
+                className="bg-white rounded-2xl border border-slate-200/90 p-6 flex flex-col justify-between hover:border-blue-300 hover:shadow-md transition-all group"
+              >
+                <div>
+                  <div className="flex items-center justify-between mb-4">
+                    <div className={`w-12 h-12 rounded-xl ${feat.bgColor} flex items-center justify-center`}>
+                      <Icon className={`w-6 h-6 ${feat.iconColor}`} />
+                    </div>
+                    <span className={`text-[11px] font-bold px-2.5 py-1 rounded-md border ${feat.badgeColor}`}>
+                      {feat.badge}
+                    </span>
+                  </div>
+
+                  <h3 className="text-lg font-bold text-slate-900 group-hover:text-[#092B63] transition-colors mb-2">
+                    {feat.title}
+                  </h3>
+
+                  <p className="text-slate-600 text-xs sm:text-sm leading-relaxed mb-6">
+                    {feat.description}
+                  </p>
+                </div>
+
+                <button
+                  onClick={feat.action}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#092B63] group-hover:text-[#164B9B] group-hover:translate-x-1 transition-all"
+                >
+                  <span>{feat.actionLabel}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+
+      </div>
+    </section>
+  );
+};

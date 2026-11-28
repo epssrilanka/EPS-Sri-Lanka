@@ -1,0 +1,1373 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useApp } from '../context/AppContext';
+import { UBTExamSimulator } from './UBTExamSimulator';
+import { QuestionsPractice } from './QuestionsPractice';
+import { DictionarySection } from './DictionarySection';
+import { FreeResourcesSection } from './FreeResourcesSection';
+import { VideoPackageSection } from './VideoPackageSection';
+import { StudentSupportChatWidget } from './StudentSupportChatWidget';
+import {
+  ArrowRight,
+  BookOpen,
+  Calendar,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  CreditCard,
+  FileQuestion,
+  Film,
+  GraduationCap,
+  Headphones,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Video,
+  X,
+} from 'lucide-react';
+import { PackageTier, VIDEO_COURSE_PRICES } from '../types';
+
+type DashboardCategory = 'overview' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package';
+
+interface CategoryMeta {
+  id: DashboardCategory;
+  label: string;
+  englishLabel: string;
+  description: string;
+  group: 'main' | 'practice' | 'resources' | 'account';
+}
+
+const normalizePhoneTail = (val?: string) => (val || '').replace(/\D/g, '').slice(-9);
+
+export const StudentDashboard: React.FC = () => {
+  const {
+    currentUser,
+    examAttempts,
+    packages,
+    orders,
+    exams,
+    questions,
+    dictionaryWords,
+    videoPackages,
+    activeView,
+    setActiveView,
+    setActiveExamId,
+    setActiveModal,
+    setSelectedCheckoutPackage,
+    dailyDictionarySearches,
+    maxDailyDictionarySearches,
+    canSolveQuestionToday,
+    hasVideoPackageAccess,
+    hasPendingVideoOrder,
+    logout,
+  } = useApp();
+
+  const [activeCategory, setActiveCategory] = useState<DashboardCategory>('overview');
+  const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(false);
+
+  // Sync external Header navigation (activeView) with Dashboard Category
+  useEffect(() => {
+    if (activeView === 'ubt_exam') {
+      setActiveCategory('ubt_exam');
+    } else if (activeView === 'questions') {
+      setActiveCategory('questions');
+    } else if (activeView === 'dictionary') {
+      setActiveCategory('dictionary');
+    } else if (activeView === 'books' || activeView === 'audio') {
+      setActiveCategory('books');
+    } else if (activeView === 'videos') {
+      setActiveCategory('videos');
+    } else if (activeView === 'dashboard') {
+      setActiveCategory((prev) => (prev === 'package' ? 'package' : 'overview'));
+    }
+  }, [activeView]);
+
+  const handleSelectCategory = (cat: DashboardCategory) => {
+    setActiveCategory(cat);
+    setMobileCategoriesOpen(false);
+
+    if (cat === 'overview' || cat === 'package') {
+      setActiveView('dashboard');
+    } else if (cat === 'ubt_exam') {
+      setActiveView('ubt_exam');
+    } else if (cat === 'questions') {
+      setActiveView('questions');
+    } else if (cat === 'dictionary') {
+      setActiveView('dictionary');
+    } else if (cat === 'books') {
+      setActiveView('books');
+    } else if (cat === 'videos') {
+      setActiveView('videos');
+    }
+
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  const userAttempts = useMemo(
+    () => examAttempts.filter((a) => a.userId === currentUser?.id),
+    [examAttempts, currentUser?.id]
+  );
+
+  const avgScore =
+    userAttempts.length > 0
+      ? Math.round(userAttempts.reduce((acc, curr) => acc + curr.totalScore, 0) / userAttempts.length)
+      : 0;
+
+  const highestScore =
+    userAttempts.length > 0 ? Math.max(...userAttempts.map((a) => a.totalScore)) : 0;
+
+  const avgReadingPct = useMemo(() => {
+    if (userAttempts.length === 0) return 0;
+    const totalR = userAttempts.reduce((acc, a) => acc + a.readingScore, 0);
+    return Math.min(100, Math.round((totalR / (userAttempts.length * 100)) * 100));
+  }, [userAttempts]);
+
+  const avgListeningPct = useMemo(() => {
+    if (userAttempts.length === 0) return 0;
+    const totalL = userAttempts.reduce((acc, a) => acc + a.listeningScore, 0);
+    return Math.min(100, Math.round((totalL / (userAttempts.length * 100)) * 100));
+  }, [userAttempts]);
+
+  const userTier: PackageTier = currentUser?.packageTier || 'free';
+  const currentPkg = packages.find((p) => p.tier === userTier);
+  const questionQuota = canSolveQuestionToday();
+  const dailyLimitDisplay = questionQuota.max >= 9999 ? '∞' : questionQuota.max;
+  const dictLimitDisplay = maxDailyDictionarySearches >= 9999 ? '∞' : maxDailyDictionarySearches;
+
+  const validUntil = currentUser?.packageValidUntil || 'unlimited';
+  const validityInfo = useMemo(() => {
+    if (validUntil === 'pending') {
+      return {
+        shortText: 'Pending Approval',
+        statusColor: 'text-amber-700',
+        dotColor: 'bg-amber-500',
+        label: 'අනුමැතිය බලාපොරොත්තුවෙන් (Pending Verification)',
+      };
+    }
+    if (validUntil === 'expired') {
+      return {
+        shortText: 'Expired · Free Plan',
+        statusColor: 'text-red-700',
+        dotColor: 'bg-red-500',
+        label: 'පැකේජ කාලසීමාව අවසන් (Free සැලැස්ම)',
+      };
+    }
+    if (validUntil === 'unlimited') {
+      return {
+        shortText: userTier === 'free' ? 'Free Plan' : 'Lifetime Active',
+        statusColor: 'text-emerald-700',
+        dotColor: 'bg-emerald-500',
+        label:
+          userTier === 'free'
+            ? 'නොමිලේ සැලැස්ම (Free Plan)'
+            : 'සදාකාලිකව වලංගුයි (Lifetime Access)',
+      };
+    }
+    const targetMs = new Date(`${validUntil}T23:59:59`).getTime();
+    const daysLeft = Math.max(0, Math.ceil((targetMs - Date.now()) / 86400000));
+    return {
+      shortText: daysLeft > 0 ? `Active · දින ${daysLeft}` : 'Expiring Today',
+      statusColor: 'text-emerald-700',
+      dotColor: 'bg-emerald-500',
+      label: `වලංගු කාලය: ${validUntil} දක්වා (තව දින ${daysLeft} ක්)`,
+    };
+  }, [validUntil, userTier]);
+
+  const studentOrders = useMemo(() => {
+    if (!currentUser) return [];
+    const userPhoneTail = normalizePhoneTail(currentUser.whatsapp);
+    const userEmail = (currentUser.email || '').trim().toLowerCase();
+    const userUsername = (currentUser.username || '').trim().toLowerCase();
+
+    return orders.filter((o) => {
+      const orderPhoneTail = normalizePhoneTail(o.whatsapp);
+      const orderEmail = (o.email || '').trim().toLowerCase();
+      const orderUsername = (o.assignedUsername || '').trim().toLowerCase();
+      return (
+        (userPhoneTail && orderPhoneTail === userPhoneTail) ||
+        (userEmail && orderEmail === userEmail) ||
+        (userUsername && orderUsername === userUsername)
+      );
+    });
+  }, [orders, currentUser]);
+
+  const activeVideoCategoriesCount = useMemo(
+    () => videoPackages.filter((v) => v.isActive).length,
+    [videoPackages]
+  );
+
+  const categories: CategoryMeta[] = [
+    {
+      id: 'overview',
+      label: 'ප්‍රධාන පුවරුව',
+      englishLabel: 'Overview & Progress',
+      description: 'ඔබගේ දෛනික ප්‍රගතිය, ලකුණු සහ කෙටි මගපෙන්වීම්',
+      group: 'main',
+    },
+    {
+      id: 'ubt_exam',
+      label: 'UBT ආදර්ශ විභාග',
+      englishLabel: 'UBT Mock Exams',
+      description: 'සැබෑ EPS-TOPIK UBT විභාග ආකෘතියෙන් පරීක්ෂණ කරන්න',
+      group: 'practice',
+    },
+    {
+      id: 'questions',
+      label: 'ප්‍රශ්න බැංකුව',
+      englishLabel: 'Question Bank (2000+)',
+      description: 'කියවීම සහ ඇසීම ප්‍රශ්න පරිච්ඡේද අනුව පුහුණු වන්න',
+      group: 'practice',
+    },
+    {
+      id: 'dictionary',
+      label: 'කොරියානු ඩික්ෂනරිය',
+      englishLabel: 'KR-SI Dictionary',
+      description: 'කොරියානු වචන, උච්චාරණය සහ සිංහල තේරුම් සොයන්න',
+      group: 'resources',
+    },
+    {
+      id: 'books',
+      label: 'පොත් සහ ශබ්ද පට',
+      englishLabel: 'Books & Audio Pack',
+      description: 'නොමිලේ EPS-TOPIK පොත් PDF සහ MP3 ශ්‍රව්‍ය පට',
+      group: 'resources',
+    },
+    {
+      id: 'videos',
+      label: 'පාඩම් 60 වීඩියෝ',
+      englishLabel: 'Video Courses',
+      description: 'පාඩම් 60ට අදාළ සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)',
+      group: 'resources',
+    },
+    {
+      id: 'package',
+      label: 'මගේ පැකේජය සහ ගෙවීම්',
+      englishLabel: 'My Plan & Orders',
+      description: 'පැකේජ වලංගු කාලය, දෛනික සීමාවන් සහ ගෙවීම් විස්තර',
+      group: 'account',
+    },
+  ];
+
+  const activeCategoryMeta = categories.find((c) => c.id === activeCategory) || categories[0];
+
+  const getCategoryIcon = (id: DashboardCategory, isActive: boolean) => {
+    const cls = `w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`;
+    switch (id) {
+      case 'overview':
+        return <LayoutDashboard className={cls} />;
+      case 'ubt_exam':
+        return <GraduationCap className={cls} />;
+      case 'questions':
+        return <FileQuestion className={cls} />;
+      case 'dictionary':
+        return <Search className={cls} />;
+      case 'books':
+        return <BookOpen className={cls} />;
+      case 'videos':
+        return <Film className={cls} />;
+      case 'package':
+        return <CreditCard className={cls} />;
+    }
+  };
+
+  const getCategoryCount = (id: DashboardCategory) => {
+    switch (id) {
+      case 'ubt_exam':
+        return `${exams.length}`;
+      case 'questions':
+        return `${questions.length}`;
+      case 'dictionary':
+        return `${dictionaryWords.length}`;
+      case 'books':
+        return 'PDF';
+      case 'videos':
+        return hasVideoPackageAccess
+          ? 'Lifetime ✓'
+          : `රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()}`;
+      case 'package':
+        return userTier.toUpperCase();
+      default:
+        return null;
+    }
+  };
+
+  const renderMenuGroups = () => {
+    const groups: { key: CategoryMeta['group']; title: string }[] = [
+      { key: 'main', title: 'ප්‍රධාන' },
+      { key: 'practice', title: 'විභාග සහ පුහුණු' },
+      { key: 'resources', title: 'ඉගෙනුම් සම්පත්' },
+      { key: 'account', title: 'ගිණුම' },
+    ];
+
+    return (
+      <div className="space-y-5">
+        {groups.map((grp) => {
+          const items = categories.filter((c) => c.group === grp.key);
+          return (
+            <div key={grp.key} className="space-y-1">
+              <div className="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                {grp.title}
+              </div>
+              <div className="space-y-1">
+                {items.map((item) => {
+                  const isActive = activeCategory === item.id;
+                  const countBadge = getCategoryCount(item.id);
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => handleSelectCategory(item.id)}
+                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-bold transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#092B63] text-white shadow-xs'
+                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        {getCategoryIcon(item.id, isActive)}
+                        <span className="truncate whitespace-nowrap">{item.label}</span>
+                      </span>
+                      {countBadge && (
+                        <span
+                          className={`text-[10px] font-bold tabular-nums shrink-0 ${
+                            isActive ? 'text-blue-200' : 'text-slate-400'
+                          }`}
+                        >
+                          {countBadge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const chartBars = useMemo(() => {
+    if (userAttempts.length > 0) {
+      return userAttempts
+        .slice(0, 6)
+        .reverse()
+        .map((att, idx) => {
+          const pct = Math.max(12, Math.min(100, Math.round((att.totalScore / 200) * 100)));
+          return {
+            label: `විභාග ${idx + 1}`,
+            score: att.totalScore,
+            height: `${pct}%`,
+          };
+        });
+    }
+    return [
+      { label: 'ආරම්භය', score: 0, height: '14%' },
+      { label: 'පුහුණු 1', score: 0, height: '14%' },
+      { label: 'පුහුණු 2', score: 0, height: '14%' },
+      { label: 'අද', score: 0, height: '14%' },
+    ];
+  }, [userAttempts]);
+
+  return (
+    <section className="bg-slate-50 min-h-[calc(100vh-7rem)] py-6 sm:py-8">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex flex-col lg:flex-row gap-6 items-start">
+          {/* Desktop Left Category Menu Sidebar */}
+          <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-white border border-slate-200 rounded-2xl p-4 sticky top-32 space-y-6">
+            {/* Student Profile Block */}
+            <div className="pb-4 border-b border-slate-100">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-xl bg-[#092B63] text-white flex items-center justify-center font-black text-base shrink-0">
+                  {currentUser?.name?.slice(0, 1) || 'S'}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold text-slate-900 truncate">
+                    {currentUser?.name || 'සිසුවා'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {currentUser?.username || currentUser?.whatsapp}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 flex items-center justify-between text-[11px] font-semibold bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                <span className="text-slate-600 uppercase font-bold">{userTier} Plan</span>
+                <span className={`flex items-center gap-1.5 ${validityInfo.statusColor}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full ${validityInfo.dotColor}`} />
+                  <span>{validityInfo.shortText}</span>
+                </span>
+              </div>
+            </div>
+
+            {/* Grouped Category Navigation */}
+            <nav aria-label="Student Dashboard Categories">{renderMenuGroups()}</nav>
+
+            {/* Footer Upgrade & Logout */}
+            <div className="pt-4 border-t border-slate-100 space-y-2">
+              {userTier !== 'premium' && (
+                <button
+                  onClick={() => {
+                    setSelectedCheckoutPackage('premium');
+                    setActiveModal('checkout');
+                  }}
+                  className="w-full py-2.5 px-3 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>පැකේජය Upgrade කරන්න</span>
+                </button>
+              )}
+              <button
+                onClick={logout}
+                className="w-full py-2 px-3 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>ගිණුමෙන් ඉවත් වන්න</span>
+              </button>
+            </div>
+          </aside>
+
+          {/* Main Workspace Area */}
+          <div className="flex-1 min-w-0 w-full space-y-5">
+            {/* Mobile / Tablet Category Menu Bar */}
+            <div className="lg:hidden bg-white border border-slate-200 rounded-2xl p-3 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-[#092B63] text-white flex items-center justify-center font-black text-sm shrink-0">
+                    {currentUser?.name?.slice(0, 1) || 'S'}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-slate-900 truncate">
+                      {currentUser?.name || 'සිසුවා'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                      <span className="font-bold uppercase text-[#092B63]">{userTier}</span>
+                      <span>·</span>
+                      <span className={validityInfo.statusColor}>{validityInfo.shortText}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => setMobileCategoriesOpen((prev) => !prev)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                >
+                  {mobileCategoriesOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+                  <span>කැටගරි මෙනුව</span>
+                </button>
+              </div>
+
+              {/* Quick Horizontal Scrollable Category Strip on Mobile */}
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {categories.map((cat) => {
+                  const isActive = activeCategory === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      onClick={() => handleSelectCategory(cat.id)}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-[#092B63] text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      }`}
+                    >
+                      {getCategoryIcon(cat.id, isActive)}
+                      <span>{cat.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Expandable Full Grouped Mobile Category Menu */}
+              {mobileCategoriesOpen && (
+                <div className="pt-3 border-t border-slate-100">
+                  {renderMenuGroups()}
+                </div>
+              )}
+            </div>
+
+            {/* Contextual Breadcrumb & Status Header */}
+            <div className="bg-white border border-slate-200 rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold">
+                  <button
+                    onClick={() => handleSelectCategory('overview')}
+                    className="hover:text-[#092B63] transition-colors cursor-pointer"
+                  >
+                    ශිෂ්‍ය පුවරුව
+                  </button>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="text-[#092B63] font-bold">{activeCategoryMeta.label}</span>
+                </div>
+                <p className="text-xs text-slate-500">{activeCategoryMeta.description}</p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
+                  <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>{validityInfo.label}</span>
+                </div>
+
+                {activeCategory !== 'overview' ? (
+                  <button
+                    onClick={() => handleSelectCategory('overview')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#092B63] bg-slate-100 hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    ← ප්‍රධාන පුවරුවට
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handleSelectCategory('ubt_exam')}
+                    className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>UBT විභාගයක් අරඹන්න</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* ==================== CATEGORY 1: OVERVIEW ==================== */}
+            {activeCategory === 'overview' && (
+              <div className="space-y-6">
+                {/* Welcome Summary Strip */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+                  <div className="space-y-1">
+                    <h1 className="text-xl sm:text-2xl font-black text-slate-900">
+                      ආයුබෝවන්, {currentUser?.name || 'සිසුවා'}!
+                    </h1>
+                    <p className="text-xs sm:text-sm text-slate-600">
+                      ඔබගේ EPS-TOPIK UBT විභාග සූදානම සඳහා අවශ්‍ය සියලුම අංග වම් පස කැටගරි මෙනුවෙන් පහසුවෙන් තෝරාගන්න.
+                    </p>
+                    <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                      <span>
+                        පැකේජය: <strong className="text-[#092B63] uppercase">{userTier}</strong>
+                      </span>
+                      <span>·</span>
+                      <span className="tabular-nums">
+                        අද ප්‍රශ්න: <strong>{currentUser?.dailyQuestionsSolvedToday || 0}/{dailyLimitDisplay}</strong>
+                      </span>
+                      <span>·</span>
+                      <span className="tabular-nums">
+                        අද ඩික්ෂනරි සෙවුම්: <strong>{dailyDictionarySearches}/{dictLimitDisplay}</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {userTier !== 'premium' && (
+                    <button
+                      onClick={() => {
+                        setSelectedCheckoutPackage('premium');
+                        setActiveModal('checkout');
+                      }}
+                      className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>Premium වෙත Upgrade කරන්න</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* 60-Lesson Paid Lifetime Video Course Card (Visible to ALL Students) */}
+                <div className="bg-gradient-to-br from-[#092B63] via-[#0F397D] to-[#164B9B] text-white rounded-2xl p-5 sm:p-6 shadow-md border border-blue-900/40">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                    <div className="space-y-2.5 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase bg-amber-400 text-slate-900 px-2.5 py-0.5 rounded">
+                          <Film className="w-3.5 h-3.5" />
+                          <span>Life Time Video Package</span>
+                        </span>
+                        <span className="text-[11px] font-bold bg-white/15 text-blue-100 px-2.5 py-0.5 rounded">
+                          {hasVideoPackageAccess
+                            ? '✓ ඔබට මෙම පැකේජය සක්‍රියයි (Lifetime Access)'
+                            : hasPendingVideoOrder
+                            ? '⏳ ගෙවීම පරීක්ෂා වෙමින් පවතී'
+                            : 'වෙනම මිලදී ගත යුතු විශේෂ පාඨමාලාවකි'}
+                        </span>
+                      </div>
+
+                      <h2 className="text-lg sm:text-xl font-black text-white">
+                        පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)
+                      </h2>
+                      <p className="text-xs sm:text-sm text-blue-100 leading-relaxed max-w-2xl">
+                        EPS-TOPIK නිල පෙළපොත් 1 සහ 2 හි පාඩම් 60ම සරල සිංහලෙන්. Silver, Gold සහ Premium පැකේජ ලබාගත් සිසුන්ද මෙම වීඩියෝ පැකේජය වෙනම මුදල් ගෙවා Life Time ලබාගත යුතුය.
+                      </p>
+
+                      {/* 4-Tier Price Comparison Strip */}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 max-w-2xl">
+                        {(['free', 'silver', 'gold', 'premium'] as PackageTier[]).map((tierKey) => {
+                          const isYours = userTier === tierKey;
+                          const labelMap: Record<PackageTier, string> = {
+                            free: 'Free සිසුන්ට',
+                            silver: 'Silver සිසුන්ට',
+                            gold: 'Gold සිසුන්ට',
+                            premium: 'Premium සිසුන්ට',
+                          };
+                          return (
+                            <div
+                              key={tierKey}
+                              className={`rounded-xl px-3 py-2 border text-left ${
+                                isYours
+                                  ? 'bg-amber-400 text-slate-900 border-amber-300 shadow-xs'
+                                  : 'bg-white/10 text-white border-white/15'
+                              }`}
+                            >
+                              <div className={`text-[10px] font-bold ${isYours ? 'text-slate-800' : 'text-blue-200'}`}>
+                                {labelMap[tierKey]} {isYours ? '(ඔබ)' : ''}
+                              </div>
+                              <div className="text-sm font-black tabular-nums">
+                                රු. {VIDEO_COURSE_PRICES[tierKey].toLocaleString()}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:items-end gap-2 shrink-0">
+                      <div className="bg-white/10 border border-white/20 rounded-xl px-4 py-2.5 text-left sm:text-right">
+                        <div className="text-[11px] font-bold text-blue-200">
+                          ඔබගේ ගිණුම ({userTier.toUpperCase()}) සඳහා මිල
+                        </div>
+                        <div className="text-2xl font-black text-amber-300 tabular-nums">
+                          රු. {VIDEO_COURSE_PRICES[userTier].toLocaleString()}{' '}
+                          <span className="text-xs font-bold text-white/80">/ Life Time</span>
+                        </div>
+                      </div>
+
+                      {hasVideoPackageAccess ? (
+                        <button
+                          onClick={() => handleSelectCategory('videos')}
+                          className="w-full sm:w-auto px-5 py-3 rounded-xl text-xs font-black text-slate-900 bg-emerald-400 hover:bg-emerald-300 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Video className="w-4 h-4" />
+                          <span>වීඩියෝ පාඩම් 60 නරඹන්න →</span>
+                        </button>
+                      ) : hasPendingVideoOrder ? (
+                        <button
+                          onClick={() => handleSelectCategory('videos')}
+                          className="w-full sm:w-auto px-5 py-3 rounded-xl text-xs font-black text-amber-900 bg-amber-300 hover:bg-amber-200 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                        >
+                          <Clock className="w-4 h-4" />
+                          <span>අනුමැතිය පරීක්ෂා වෙමින් (විස්තර බලන්න)</span>
+                        </button>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => {
+                              setSelectedCheckoutPackage('video_course');
+                              setActiveModal('checkout');
+                            }}
+                            className="px-5 py-3 rounded-xl text-xs font-black text-slate-900 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                          >
+                            <Film className="w-4 h-4" />
+                            <span>දැන්ම ලබාගන්න (රු. {VIDEO_COURSE_PRICES[userTier].toLocaleString()}) →</span>
+                          </button>
+                          <button
+                            onClick={() => handleSelectCategory('videos')}
+                            className="px-4 py-3 rounded-xl text-xs font-bold text-white bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+                          >
+                            විස්තර බලන්න
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Quick-Access Study Categories Grid */}
+                <div>
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="text-sm font-black text-slate-900">ඉගෙනුම් කැටගරි (Quick Categories)</h2>
+                    <span className="text-xs text-slate-500">කැටගරියක් මත ක්ලික් කර කෙලින්ම පිවිසෙන්න</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                    <button
+                      onClick={() => handleSelectCategory('ubt_exam')}
+                      className="bg-white border border-slate-200 hover:border-[#092B63] rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#092B63] flex items-center justify-center">
+                          <GraduationCap className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-[#092B63] tabular-nums">
+                          විභාග {exams.length}
+                        </span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#092B63] transition-colors">
+                          UBT ආදර්ශ විභාග
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          කාල සීමාව සහ ලකුණු ගණනය සමග සැබෑ UBT විභාග අත්දැකීම.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => handleSelectCategory('questions')}
+                      className="bg-white border border-slate-200 hover:border-emerald-600 rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                          <FileQuestion className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                          ප්‍රශ්න {questions.length}+
+                        </span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors">
+                          ප්‍රශ්න බැංකුව
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          Reading සහ Listening ප්‍රශ්න පරිච්ඡේද අනුව පුහුණු වන්න.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => handleSelectCategory('dictionary')}
+                      className="bg-white border border-slate-200 hover:border-amber-600 rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                          <Search className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-amber-700 tabular-nums">
+                          වචන {dictionaryWords.length}+
+                        </span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-amber-700 transition-colors">
+                          කොරියානු ඩික්ෂනරිය
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          කොරියානු වචනවල සිංහල තේරුම සහ හඬ උච්චාරණය.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => handleSelectCategory('books')}
+                      className="bg-white border border-slate-200 hover:border-blue-600 rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center">
+                          <Headphones className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-sky-700">PDF + MP3</span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-sky-700 transition-colors">
+                          පොත් සහ ශබ්ද පට
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          EPS-TOPIK නිල පෙළපොත් PDF සහ Listening ශ්‍රව්‍ය පැකේජය.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      onClick={() => handleSelectCategory('videos')}
+                      className="bg-white border border-slate-200 hover:border-indigo-600 rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center">
+                          <Video className="w-5 h-5" />
+                        </div>
+                        <span
+                          className={`text-xs font-bold tabular-nums ${
+                            hasVideoPackageAccess ? 'text-emerald-700' : 'text-indigo-700'
+                          }`}
+                        >
+                          {hasVideoPackageAccess
+                            ? 'Lifetime Active ✓'
+                            : `රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()} · Life Time`}
+                        </span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-indigo-700 transition-colors">
+                          පාඩම් 60 වීඩියෝ පාඨමාලාව
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {hasVideoPackageAccess
+                            ? `වීඩියෝ කැටගරි ${activeVideoCategoriesCount || 1} ක් · තෝරාගෙන නරඹන්න.`
+                            : `ඔබට (${userTier.toUpperCase()}) රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()} (Life Time)`}
+                        </p>
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
+                {/* 4 Core KPI Stat Cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">අද කළ ප්‍රශ්න ගණන</span>
+                      <FileQuestion className="w-4 h-4 text-[#092B63]" />
+                    </div>
+                    <div className="text-3xl font-black text-[#092B63] tabular-nums">
+                      {currentUser?.dailyQuestionsSolvedToday || 0}{' '}
+                      <span className="text-xs font-semibold text-slate-400">/ {dailyLimitDisplay}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">දෛනික පුහුණු සීමාව</p>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">මෙතෙක් කළ මුළු ප්‍රශ්න</span>
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    </div>
+                    <div className="text-3xl font-black text-slate-900 tabular-nums">
+                      {currentUser?.totalQuestionsSolved || 0}
+                    </div>
+                    <p className="text-[11px] text-slate-500">ප්‍රශ්න 2,000+ බැංකුව ඇසුරින්</p>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">සාමාන්‍ය UBT ලකුණු</span>
+                      <GraduationCap className="w-4 h-4 text-purple-700" />
+                    </div>
+                    <div className="text-3xl font-black text-purple-900 tabular-nums">
+                      {avgScore}{' '}
+                      <span className="text-xs font-semibold text-slate-400">/ 200</span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      ඉහළම ලකුණු: <strong className="text-slate-800">{highestScore}/200</strong>
+                    </p>
+                  </div>
+
+                  <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-500">විභාග සූදානම් ප්‍රතිශතය</span>
+                      <TrendingUp className="w-4 h-4 text-amber-600" />
+                    </div>
+                    <div className="text-3xl font-black text-amber-600 tabular-nums">
+                      {userAttempts.length > 0
+                        ? Math.min(98, Math.round((avgScore / 200) * 100))
+                        : 0}
+                      %
+                    </div>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      සම්පූර්ණ කළ UBT විභාග: {userAttempts.length}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Progress Analytics & Skill Breakdown */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                      <div>
+                        <h3 className="text-sm font-black text-slate-900">
+                          UBT විභාග ලකුණු ප්‍රගතිය
+                        </h3>
+                        <p className="text-xs text-slate-500">
+                          {userAttempts.length > 0
+                            ? 'ඔබගේ මෑතකාලීන UBT විභාග ලකුණු සටහන'
+                            : 'පළමු UBT විභාගය කළ පසු ඔබගේ ලකුණු ප්‍රස්ථාරය මෙහි දිස්වේ'}
+                        </p>
+                      </div>
+                      <span className="text-xs font-bold text-[#092B63] tabular-nums">
+                        සමත් ලකුණ: 110+
+                      </span>
+                    </div>
+
+                    <div className="h-48 w-full relative flex items-end justify-between gap-4 px-2 pt-6">
+                      <div className="absolute inset-x-0 top-6 border-b border-dashed border-slate-200 text-[10px] text-slate-400">
+                        <span className="bg-white pr-1">200 (උපරිම)</span>
+                      </div>
+                      <div className="absolute inset-x-0 top-24 border-b border-dashed border-slate-200 text-[10px] text-slate-400">
+                        <span className="bg-white pr-1">110 (සමත් සීමාව)</span>
+                      </div>
+
+                      {chartBars.map((bar, idx) => (
+                        <div
+                          key={idx}
+                          className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end relative z-10"
+                        >
+                          <span className="text-[11px] font-bold text-[#092B63] tabular-nums">
+                            {bar.score > 0 ? bar.score : '—'}
+                          </span>
+                          <div
+                            className={`w-full max-w-[40px] rounded-t-lg transition-all duration-300 ${
+                              bar.score > 0
+                                ? 'bg-gradient-to-t from-[#092B63] to-[#164B9B]'
+                                : 'bg-slate-200'
+                            }`}
+                            style={{ height: bar.height }}
+                          />
+                          <span className="text-[10px] font-semibold text-slate-500 truncate max-w-full">
+                            {bar.label}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between gap-5">
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900 mb-1">කුසලතා විශ්ලේෂණය</h3>
+                      <p className="text-xs text-slate-500 mb-5">Reading & Listening සාමාන්‍යය</p>
+
+                      <div className="space-y-4 text-xs">
+                        <div>
+                          <div className="flex justify-between font-bold mb-1">
+                            <span className="text-slate-700">කියවීම (Reading)</span>
+                            <span className="text-[#092B63] tabular-nums">{avgReadingPct}%</span>
+                          </div>
+                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#092B63] rounded-full"
+                              style={{ width: `${avgReadingPct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between font-bold mb-1">
+                            <span className="text-slate-700">ඇසීම (Listening)</span>
+                            <span className="text-[#164B9B] tabular-nums">{avgListeningPct}%</span>
+                          </div>
+                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-[#164B9B] rounded-full"
+                              style={{ width: `${avgListeningPct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between font-bold mb-1">
+                            <span className="text-slate-700">ප්‍රශ්න පුහුණු ප්‍රගතිය</span>
+                            <span className="text-emerald-700 tabular-nums">
+                              {Math.min(100, Math.round(((currentUser?.totalQuestionsSolved || 0) / 100) * 100))}%
+                            </span>
+                          </div>
+                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-emerald-600 rounded-full"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round(((currentUser?.totalQuestionsSolved || 0) / 100) * 100)
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={() => handleSelectCategory('questions')}
+                      className="w-full py-2.5 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 transition-colors cursor-pointer"
+                    >
+                      ප්‍රශ්න පුහුණු වන්න →
+                    </button>
+                  </div>
+                </div>
+
+                {/* Recent Exam Attempts */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900">මෑතකදී කළ UBT විභාග ලැයිස්තුව</h3>
+                      <p className="text-xs text-slate-500">ඔබගේ විභාග ප්‍රතිඵල සහ ලකුණු විස්තර</p>
+                    </div>
+                    <button
+                      onClick={() => handleSelectCategory('ubt_exam')}
+                      className="text-xs font-bold text-[#092B63] hover:underline cursor-pointer"
+                    >
+                      සියලුම විභාග බලන්න
+                    </button>
+                  </div>
+
+                  {userAttempts.length === 0 ? (
+                    <div className="text-center py-8 px-4 bg-slate-50 border border-dashed border-slate-200 rounded-xl space-y-3">
+                      <p className="text-xs text-slate-600">
+                        තවමත් කිසිදු UBT විභාගයක් කර නොමැත. අදම පළමු ආදර්ශ විභාගය අරඹන්න!
+                      </p>
+                      <button
+                        onClick={() => handleSelectCategory('ubt_exam')}
+                        className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors cursor-pointer"
+                      >
+                        පළමු UBT විභාගය අරඹන්න →
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {userAttempts.map((att) => {
+                        const attemptExam = exams.find((e) => e.id === att.examId);
+                        const isLockedOmrAttempt =
+                          attemptExam?.examMode === 'omr' &&
+                          (userTier === 'free' ||
+                            currentUser?.packageValidUntil === 'expired' ||
+                            currentUser?.packageValidUntil === 'pending');
+
+                        return (
+                          <div
+                            key={att.id}
+                            className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:border-slate-300 transition-colors"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2.5">
+                                <span className="font-extrabold text-slate-900 text-sm">
+                                  {att.examTitle}
+                                </span>
+                                {!isLockedOmrAttempt && (
+                                  <span
+                                    className={`text-[11px] font-extrabold uppercase ${
+                                      att.passed ? 'text-emerald-700' : 'text-red-700'
+                                    }`}
+                                  >
+                                    · {att.passed ? 'PASS' : 'FAIL'}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-xs text-slate-500 tabular-nums">
+                                දිනය: {new Date(att.date).toLocaleDateString()}
+                                {!isLockedOmrAttempt &&
+                                  ` · නිවැරදි ප්‍රශ්න: ${att.correctAnswersCount}/${att.totalQuestions}`}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-4">
+                              {isLockedOmrAttempt ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedCheckoutPackage('silver');
+                                    setActiveModal('checkout');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                                >
+                                  🔒 ප්‍රතිඵල බැලීමට පැකේජයක් ගන්න
+                                </button>
+                              ) : (
+                                <div className="text-right tabular-nums">
+                                  <div className="text-lg font-black text-[#092B63]">
+                                    {att.totalScore} / 200
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    R: {att.readingScore} · L: {att.listeningScore}
+                                  </div>
+                                </div>
+                              )}
+
+                              <button
+                                onClick={() => {
+                                  setActiveExamId(att.examId);
+                                  handleSelectCategory('ubt_exam');
+                                }}
+                                className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#092B63] bg-slate-100 hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                නැවත කරන්න
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* ==================== CATEGORY 2: UBT EXAMS ==================== */}
+            {activeCategory === 'ubt_exam' && (
+              <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
+                <UBTExamSimulator />
+              </div>
+            )}
+
+            {/* ==================== CATEGORY 3: QUESTION BANK ==================== */}
+            {activeCategory === 'questions' && (
+              <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
+                <QuestionsPractice />
+              </div>
+            )}
+
+            {/* ==================== CATEGORY 4: DICTIONARY ==================== */}
+            {activeCategory === 'dictionary' && (
+              <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
+                <DictionarySection />
+              </div>
+            )}
+
+            {/* ==================== CATEGORY 5: BOOKS & AUDIO ==================== */}
+            {activeCategory === 'books' && (
+              <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
+                <FreeResourcesSection />
+              </div>
+            )}
+
+            {/* ==================== CATEGORY 5B: 60-LESSON VIDEO PACKAGES ==================== */}
+            {activeCategory === 'videos' && <VideoPackageSection />}
+
+            {/* ==================== CATEGORY 6: MY PACKAGE & ORDERS ==================== */}
+            {activeCategory === 'package' && (
+              <div className="space-y-6">
+                {/* Active Package Details */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                    <div>
+                      <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                        දැනට සක්‍රිය පැකේජය
+                      </div>
+                      <h2 className="text-xl font-black text-slate-900 mt-0.5">
+                        {currentPkg?.name || `${userTier.toUpperCase()} Plan`}
+                      </h2>
+                      <p className="text-xs text-slate-600 mt-1">{validityInfo.label}</p>
+                      <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-lg border bg-indigo-50 border-indigo-200 text-indigo-900">
+                        <Film className="w-3.5 h-3.5 text-indigo-700" />
+                        <span>
+                          පාඩම් 60 වීඩියෝ පැකේජය:{' '}
+                          {hasVideoPackageAccess
+                            ? 'Lifetime Active ✓'
+                            : hasPendingVideoOrder
+                            ? 'Pending Verification'
+                            : `ලබාගෙන නොමැත (රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()})`}
+                        </span>
+                      </div>
+                    </div>
+
+                    {userTier !== 'premium' && (
+                      <button
+                        onClick={() => {
+                          setSelectedCheckoutPackage('premium');
+                          setActiveModal('checkout');
+                        }}
+                        className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        ⭐ ඉහළ පැකේජයකට මාරු වන්න
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Daily Usage & Plan Limits */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+                      <div className="text-xs font-bold text-slate-500">දෛනික ප්‍රශ්න සීමාව</div>
+                      <div className="text-2xl font-black text-[#092B63] tabular-nums">
+                        {dailyLimitDisplay === '∞' ? 'Unlimited' : `${dailyLimitDisplay} / දිනකට`}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        අද භාවිතය: {currentUser?.dailyQuestionsSolvedToday || 0}
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+                      <div className="text-xs font-bold text-slate-500">දෛනික UBT විභාග</div>
+                      <div className="text-2xl font-black text-slate-900 tabular-nums">
+                        {(currentPkg?.dailyUbtExamsLimit ?? 1) >= 9999
+                          ? 'Unlimited'
+                          : `${currentPkg?.dailyUbtExamsLimit ?? 1} / දිනකට`}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        මුළු විභාග වාර: {userAttempts.length}
+                      </div>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+                      <div className="text-xs font-bold text-slate-500">දෛනික ඩික්ෂනරි සෙවුම්</div>
+                      <div className="text-2xl font-black text-amber-700 tabular-nums">
+                        {dictLimitDisplay === '∞' ? 'Unlimited' : `${dictLimitDisplay} / දිනකට`}
+                      </div>
+                      <div className="text-[11px] text-slate-500 tabular-nums">
+                        අද සෙවුම්: {dailyDictionarySearches}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Upgrade Options */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                  <div>
+                    <h3 className="text-sm font-black text-slate-900">ලබාගත හැකි පැකේජ (Packages)</h3>
+                    <p className="text-xs text-slate-500">
+                      ඔබට ගැළපෙන පැකේජයක් තෝරාගෙන බැංකු රිසිට්පත (Slip) ඇතුළත් කර ගිණුම Upgrade කරගන්න.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {packages
+                      .filter((p) => p.tier !== 'free')
+                      .map((pkg) => {
+                        const isCurrent = pkg.tier === userTier;
+                        return (
+                          <div
+                            key={pkg.tier}
+                            className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${
+                              isCurrent
+                                ? 'border-[#092B63] bg-blue-50/40'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-sm font-black text-slate-900">{pkg.name}</span>
+                                <span className="text-[11px] font-bold text-[#092B63]">
+                                  {pkg.durationText}
+                                </span>
+                              </div>
+                              <div className="text-2xl font-black text-[#092B63] tabular-nums">
+                                රු. {pkg.discountedPrice.toLocaleString()}
+                              </div>
+                              <ul className="space-y-1.5 pt-2 text-xs text-slate-600">
+                                {pkg.features.slice(0, 4).map((feat, i) => (
+                                  <li key={i} className="flex items-start gap-1.5">
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                                    <span>{feat}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+
+                            <button
+                              onClick={() => {
+                                setSelectedCheckoutPackage(
+                                  pkg.tier as 'silver' | 'gold' | 'premium'
+                                );
+                                setActiveModal('checkout');
+                              }}
+                              className={`w-full py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                                isCurrent
+                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  : 'bg-[#092B63] hover:bg-[#164B9B] text-white'
+                              }`}
+                            >
+                              {isCurrent ? 'කාලය දීර්ඝ කරන්න (Renew)' : 'මෙම පැකේජය ගන්න →'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+
+                  {/* Separate Paid Add-on: 60-Lesson Video Package */}
+                  <div className="mt-4 rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[10px] font-black uppercase bg-[#092B63] text-white px-2.5 py-0.5 rounded">
+                          Life Time Video Add-on
+                        </span>
+                        <span className="text-[11px] font-bold text-indigo-900">
+                          පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (වෙනම මිලදී ගත යුතුය)
+                        </span>
+                      </div>
+                      <h4 className="text-base font-black text-slate-900">
+                        ඔබගේ මිල ({userTier.toUpperCase()} Plan): රු. {VIDEO_COURSE_PRICES[userTier].toLocaleString()} · Life Time
+                      </h4>
+                      <p className="text-xs text-slate-600">
+                        Free: රු. 5,500 · Silver: රු. 5,000 · Gold: රු. 4,000 · Premium: රු. 3,000
+                      </p>
+                    </div>
+
+                    {hasVideoPackageAccess ? (
+                      <button
+                        onClick={() => handleSelectCategory('videos')}
+                        className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Lifetime Active ✓ · වීඩියෝ නරඹන්න →
+                      </button>
+                    ) : hasPendingVideoOrder ? (
+                      <span className="px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 whitespace-nowrap shrink-0">
+                        අනුමැතිය බලාපොරොත්තුවෙන් (Pending)
+                      </span>
+                    ) : (
+                      <button
+                        onClick={() => {
+                          setSelectedCheckoutPackage('video_course');
+                          setActiveModal('checkout');
+                        }}
+                        className="px-5 py-2.5 rounded-xl text-xs font-bold bg-[#092B63] hover:bg-[#164B9B] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        පාඩම් 60 වීඩියෝ පැකේජය ගන්න →
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Student Payment Slip History */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900">
+                        මගේ ගෙවීම් ඉතිහාසය (Payment History)
+                      </h3>
+                      <p className="text-xs text-slate-500">
+                        ඔබ ඉදිරිපත් කළ බැංකු ස්ලිප්පත් සහ අනුමත තත්ත්වය
+                      </p>
+                    </div>
+                  </div>
+
+                  {studentOrders.length === 0 ? (
+                    <div className="text-center py-8 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-xs text-slate-500">
+                      තවමත් ගෙවීම් වාර්තා කිසිවක් හමු නොවීය.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {studentOrders.map((ord) => (
+                        <div
+                          key={ord.id}
+                          className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                              <span className="uppercase">
+                                {ord.packageTier === 'video_course'
+                                  ? 'පාඩම් 60 වීඩියෝ පැකේජය (Life Time)'
+                                  : `${ord.packageTier} පැකේජය`}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="tabular-nums text-[#092B63]">
+                                රු. {ord.amount.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-500 tabular-nums">
+                              දිනය: {new Date(ord.submittedAt).toLocaleDateString()} · Ref:{' '}
+                              {ord.transactionId}
+                            </div>
+                            {ord.status === 'rejected' && ord.adminNotes && (
+                              <div className="text-xs text-red-700 font-semibold">
+                                හේතුව: {ord.adminNotes}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 text-xs font-extrabold">
+                            {ord.status === 'approved' && (
+                              <span className="text-emerald-700 flex items-center gap-1">
+                                <ShieldCheck className="w-4 h-4" />
+                                <span>අනුමතයි (Approved)</span>
+                              </span>
+                            )}
+                            {ord.status === 'pending' && (
+                              <span className="text-amber-700 flex items-center gap-1">
+                                <Clock className="w-4 h-4" />
+                                <span>පරීක්ෂා වෙමින් (Pending)</span>
+                              </span>
+                            )}
+                            {ord.status === 'rejected' && (
+                              <span className="text-red-700">ප්‍රතික්ෂේපිතයි (Rejected)</span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+      <StudentSupportChatWidget />
+    </section>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "EPS Sri Lanka - Your Korean Dream, Our Support",
+  "description": "Comprehensive EPS-TOPIK Korean learning platform for Sri Lankan students featuring Free Books & Audio packs, Korean-Sinhala Dictionary, 2000+ Questions bank, UBT Online Exam simulators, and progress tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

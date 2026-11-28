@@ -1,0 +1,3443 @@
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  BankAccount,
+  BankSettings,
+  CheckoutPackageSelection,
+  DictionaryWord,
+  ExamAttempt,
+  PackageTier,
+  PaymentOrder,
+  PaymentQrMethod,
+  Question,
+  UBTExam,
+  User,
+  StudentReview,
+  BannerAd,
+  PopupAd,
+  NotificationAd,
+  PackageConfig,
+  StudyResource,
+  VideoPackage,
+} from '../types';
+import {
+  INITIAL_BANK_SETTINGS,
+  INITIAL_DICTIONARY_WORDS,
+  INITIAL_EXAMS,
+  INITIAL_PAYMENT_ORDERS,
+  INITIAL_QUESTIONS,
+  INITIAL_USERS,
+  INITIAL_REVIEWS,
+  INITIAL_BANNER_ADS,
+  INITIAL_POPUP_ADS,
+  INITIAL_NOTIFICATION_ADS,
+  INITIAL_PACKAGES,
+  INITIAL_STUDY_RESOURCES,
+} from '../data/mockData';
+import { supabase } from '../lib/supabase';
+import { getColomboDateKey, getOrCreateDeviceId } from '../utils/deviceId';
+
+interface LoginResult {
+  success: boolean;
+  error?: string;
+}
+
+interface RegisterPayload {
+  name: string;
+  nic: string;
+  whatsapp: string;
+  email?: string;
+  password?: string;
+}
+
+interface SubmitOrderPayload {
+  fullName: string;
+  whatsapp: string;
+  email: string;
+  nic?: string;
+  city?: string;
+  packageTier: CheckoutPackageSelection;
+  amount: number;
+  paymentMethod: 'bank' | 'qr';
+  transactionId: string;
+  slipUrl?: string;
+  slipRawFile?: File | null;
+}
+
+interface SubmitOrderResult {
+  success: boolean;
+  order?: PaymentOrder;
+  error?: string;
+}
+
+interface AppContextType {
+  currentUser: User | null;
+  users: User[];
+  orders: PaymentOrder[];
+  dictionaryWords: DictionaryWord[];
+  questions: Question[];
+  exams: UBTExam[];
+  examAttempts: ExamAttempt[];
+  bankSettings: BankSettings;
+  bankAccounts: BankAccount[];
+  addBankAccount: (account: Omit<BankAccount, 'id' | 'createdAt'>) => void;
+  updateBankAccount: (id: string, updates: Partial<BankAccount>) => void;
+  deleteBankAccount: (id: string) => void;
+  paymentQrMethods: PaymentQrMethod[];
+  addPaymentQrMethod: (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => void;
+  updatePaymentQrMethod: (id: string, updates: Partial<PaymentQrMethod>) => void;
+  deletePaymentQrMethod: (id: string) => void;
+
+  // Package Configuration & Limits
+  packages: PackageConfig[];
+  updatePackageConfig: (tier: PackageTier, updates: Partial<PackageConfig>) => void;
+
+  // Dynamic Live Members & Reviews
+  liveMembersCount: number;
+
+  reviews: StudentReview[];
+  addReview: (rev: Omit<StudentReview, 'id' | 'date'>) => void;
+  updateReview: (id: string, updates: Partial<StudentReview>) => void;
+  deleteReview: (id: string) => void;
+  toggleReviewVisibility: (id: string) => void;
+
+  // Banner Ads
+  bannerAds: BannerAd[];
+  addBannerAd: (ad: Omit<BannerAd, 'id'>) => void;
+  updateBannerAd: (id: string, updates: Partial<BannerAd>) => void;
+  deleteBannerAd: (id: string) => void;
+  toggleBannerAdActive: (id: string) => void;
+
+  // Popup Ads
+  popupAds: PopupAd[];
+  addPopupAd: (ad: Omit<PopupAd, 'id'>) => void;
+  updatePopupAd: (id: string, updates: Partial<PopupAd>) => void;
+  deletePopupAd: (id: string) => void;
+  togglePopupAdActive: (id: string) => void;
+
+  // Notification Ads
+  notificationAds: NotificationAd[];
+  addNotificationAd: (ad: Omit<NotificationAd, 'id'>) => void;
+  updateNotificationAd: (id: string, updates: Partial<NotificationAd>) => void;
+  deleteNotificationAd: (id: string) => void;
+  toggleNotificationAdActive: (id: string) => void;
+
+  // Study Resources (PDFs + Associated Audio + Access Control)
+  studyResources: StudyResource[];
+  addStudyResource: (res: Omit<StudyResource, 'id' | 'dateAdded'>) => void;
+  updateStudyResource: (id: string, updates: Partial<StudyResource>) => void;
+  deleteStudyResource: (id: string) => void;
+  toggleStudyResourceActive: (id: string) => void;
+
+  // 60-Lesson Video Packages (Google Drive Folder / ZIP / Video + Package Tier Access Control)
+  videoPackages: VideoPackage[];
+  addVideoPackage: (pkg: Omit<VideoPackage, 'id' | 'dateAdded'>) => void;
+  updateVideoPackage: (id: string, updates: Partial<VideoPackage>) => void;
+  deleteVideoPackage: (id: string) => void;
+  toggleVideoPackageActive: (id: string) => void;
+
+  // Navigation & Modals
+  activeView: 'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'videos';
+  setActiveView: (view: 'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'videos') => void;
+  activeExamId: string | null;
+  setActiveExamId: (id: string | null) => void;
+  activeModal: 'login' | 'register' | 'checkout' | 'slip_viewer' | null;
+  setActiveModal: (modal: 'login' | 'register' | 'checkout' | 'slip_viewer' | null) => void;
+  selectedCheckoutPackage: CheckoutPackageSelection;
+  setSelectedCheckoutPackage: (pkg: CheckoutPackageSelection) => void;
+  viewingSlipUrl: string | null;
+  setViewingSlipUrl: (url: string | null) => void;
+
+  // Separate Paid 60-Lesson Video Package Lifetime Access
+  hasVideoPackageAccess: boolean;
+  hasPendingVideoOrder: boolean;
+  studentHasVideoAccess: (user: User | null | undefined) => boolean;
+
+  // Paid File Download Access (Only active Silver/Gold/Premium within valid dates, or Admin)
+  canDownloadPaidContent: boolean;
+
+  // Dictionary search quota (per device: Guest 20/day, Free Plan 50/day)
+  dailyDictionarySearches: number;
+  maxDailyDictionarySearches: number;
+  incrementDictionarySearch: (wordKey?: string) => boolean;
+  hasSearchedWordToday: (wordKey: string) => boolean;
+  canSearchDictionary: boolean;
+
+  // Question bank quota
+  canSolveQuestionToday: () => { allowed: boolean; remaining: number; max: number };
+  recordQuestionSolved: () => void;
+
+  // Authentication Actions
+  login: (identifier: string, password: string) => Promise<LoginResult>;
+  registerStudent: (payload: RegisterPayload) => Promise<LoginResult>;
+  logout: () => void;
+  switchUserRole: (role: 'guest' | 'student', tier?: PackageTier) => void;
+
+  // Admin & User actions
+  submitPaymentOrder: (order: SubmitOrderPayload) => Promise<SubmitOrderResult>;
+  markPaymentSlipViewed: (orderId: string) => Promise<void>;
+  approvePaymentOrder: (orderId: string, assignedUsername?: string) => Promise<void>;
+  rejectPaymentOrder: (orderId: string, reason?: string) => Promise<void>;
+  refreshData: () => Promise<void>;
+
+  addDictionaryWord: (word: Omit<DictionaryWord, 'id' | 'dateAdded'>) => void;
+  mergeAutoSavedDictionaryWord: (word: DictionaryWord) => void;
+  updateDictionaryWord: (id: string, updates: Partial<DictionaryWord>) => void;
+  deleteDictionaryWord: (id: string) => void;
+
+  addQuestion: (q: Omit<Question, 'id'>) => void;
+  updateQuestion: (id: string, updates: Partial<Question>) => void;
+  deleteQuestion: (id: string) => void;
+
+  createExam: (exam: Omit<UBTExam, 'id'>) => void;
+  updateExam: (id: string, updates: Partial<UBTExam>) => void;
+  deleteExam: (id: string) => void;
+
+  recordExamAttempt: (attempt: Omit<ExamAttempt, 'id' | 'date'>) => ExamAttempt;
+  updateBankSettings: (settings: Partial<BankSettings>) => void;
+
+  // Dictionary Category Management
+  dictionaryCategories: string[];
+  addDictionaryCategory: (category: string) => void;
+  deleteDictionaryCategory: (category: string) => void;
+
+  // Student Management
+  updateStudentUser: (id: string, updates: Partial<User>) => void;
+  deleteStudentUser: (id: string) => void;
+  upgradeStudentPackage: (id: string, tier: PackageTier, validUntil?: string) => void;
+  grantStudentVideoAccess: (id: string, active: boolean) => Promise<void>;
+
+  notification: string | null;
+  setNotification: (msg: string | null) => void;
+  isDbSyncing: boolean;
+}
+
+const AppContext = createContext<AppContextType | undefined>(undefined);
+
+const safeSetItem = (key: string, value: string) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (err: any) {
+    if (err?.name === 'QuotaExceededError' || err?.code === 22) {
+      try {
+        if (key === 'eps_orders') {
+          const parsed = JSON.parse(value);
+          const sanitized = parsed.map((o: any) => ({
+            ...o,
+            slipUrl: o.slipUrl && o.slipUrl.length > 30000 ? undefined : o.slipUrl,
+          }));
+          localStorage.setItem(key, JSON.stringify(sanitized));
+        }
+      } catch {
+        try {
+          localStorage.removeItem(key);
+        } catch {}
+      }
+    }
+  }
+};
+
+const safeGetItem = (key: string): string | null => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+// Enforce package validity date -> downgrade expired paid packages to 'free'
+const checkPackageExpired = (user: User): { user: User; expired: boolean } => {
+  if (
+    user.role === 'student' &&
+    user.packageTier !== 'free' &&
+    user.packageValidUntil &&
+    user.packageValidUntil !== 'unlimited' &&
+    user.packageValidUntil !== 'pending' &&
+    user.packageValidUntil !== 'expired'
+  ) {
+    const today = new Date().toISOString().split('T')[0];
+    if (user.packageValidUntil < today) {
+      return {
+        user: { ...user, packageTier: 'free', packageValidUntil: 'expired' },
+        expired: true,
+      };
+    }
+  }
+  return { user, expired: false };
+};
+
+// Row mappers between Supabase snake_case and Frontend camelCase
+const mapStudentFromDb = (row: any): User => ({
+  id: row.id,
+  name: row.name,
+  email: row.email || '',
+  whatsapp: row.whatsapp || '',
+  role: row.role === 'admin' ? 'admin' : 'student',
+  packageTier: (row.package_tier as PackageTier) || 'free',
+  packageValidUntil: row.package_valid_until || 'unlimited',
+  videoPackageActive: Boolean(row.video_package_active),
+  avatar: row.avatar || undefined,
+  username: row.username || undefined,
+  dailyQuestionsSolvedToday: Number(row.daily_questions_solved_today ?? 0),
+  totalQuestionsSolved: Number(row.total_questions_solved ?? 0),
+  lastActiveDate: row.last_active_date || new Date().toISOString().split('T')[0],
+});
+
+const mapStudentToDb = (u: User, includeVideoColumn = false) => ({
+  id: u.id,
+  name: u.name,
+  email: u.email,
+  whatsapp: u.whatsapp,
+  role: u.role,
+  package_tier: u.packageTier,
+  package_valid_until: u.packageValidUntil || 'unlimited',
+  ...(includeVideoColumn ? { video_package_active: Boolean(u.videoPackageActive) } : {}),
+  avatar: u.avatar || null,
+  username: u.username || null,
+  daily_questions_solved_today: u.dailyQuestionsSolvedToday,
+  total_questions_solved: u.totalQuestionsSolved,
+  last_active_date: u.lastActiveDate,
+});
+
+const mapPackageFromDb = (row: any): PackageConfig => ({
+  tier: row.tier as PackageTier,
+  name: row.name,
+  badge: row.badge || '',
+  subtitle: row.subtitle,
+  regularPrice: Number(row.regular_price ?? 0),
+  discountedPrice: Number(row.discounted_price ?? 0),
+  discountPercentage:
+    row.discount_percentage !== null && row.discount_percentage !== undefined
+      ? Number(row.discount_percentage)
+      : undefined,
+  durationText: row.duration_text,
+  durationDays: Number(row.duration_days ?? 30),
+  dailyQuestionsLimit: Number(row.daily_questions_limit ?? 5),
+  dailyUbtExamsLimit: Number(row.daily_ubt_exams_limit ?? 1),
+  dailyDictionarySearchesLimit: Number(
+    row.tier === 'free' && Number(row.daily_dictionary_searches_limit ?? 50) === 10
+      ? 50
+      : row.daily_dictionary_searches_limit ?? (row.tier === 'free' ? 50 : 100)
+  ),
+  features: Array.isArray(row.features) ? row.features : [],
+  isPopular: Boolean(row.is_popular),
+});
+
+const mapPackageToDb = (p: PackageConfig) => ({
+  tier: p.tier,
+  name: p.name,
+  badge: p.badge || '',
+  subtitle: p.subtitle,
+  regular_price: p.regularPrice,
+  discounted_price: p.discountedPrice,
+  discount_percentage: p.discountPercentage ?? 0,
+  duration_text: p.durationText,
+  duration_days: p.durationDays,
+  daily_questions_limit: p.dailyQuestionsLimit,
+  daily_ubt_exams_limit: p.dailyUbtExamsLimit,
+  daily_dictionary_searches_limit: p.dailyDictionarySearchesLimit,
+  features: p.features,
+  is_popular: Boolean(p.isPopular),
+});
+
+const VIDEO_ORDER_MARKER = '[VIDEO_COURSE_ADDON]';
+
+const mapOrderFromDb = (row: any): PaymentOrder => {
+  const rawNotes: string | undefined = row.admin_notes || undefined;
+  const isVideoTagged =
+    row.package_tier === 'video_course' ||
+    (typeof rawNotes === 'string' && rawNotes.includes(VIDEO_ORDER_MARKER));
+
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    whatsapp: row.whatsapp,
+    email: row.email || '',
+    nic: row.nic || undefined,
+    city: row.city || undefined,
+    packageTier: (isVideoTagged ? 'video_course' : row.package_tier) as CheckoutPackageSelection,
+    amount: Number(row.amount ?? 0),
+    paymentMethod: (row.payment_method as 'bank' | 'qr') || 'bank',
+    transactionId: row.transaction_id,
+    slipUrl: row.slip_url || undefined,
+    slipStoragePath: row.slip_storage_path || undefined,
+    status: (row.status as 'pending' | 'approved' | 'rejected') || 'pending',
+    submittedAt: row.submitted_at,
+    approvedAt: row.approved_at || undefined,
+    reviewedAt: row.reviewed_at || undefined,
+    slipDeleteAt: row.slip_delete_at || undefined,
+    assignedUsername: row.assigned_username || undefined,
+    adminNotes: rawNotes,
+  };
+};
+
+const mapOrderToDb = (o: PaymentOrder) => ({
+  id: o.id,
+  full_name: o.fullName,
+  whatsapp: o.whatsapp,
+  email: o.email,
+  nic: o.nic || null,
+  city: o.city || null,
+  package_tier: o.packageTier,
+  amount: o.amount,
+  payment_method: o.paymentMethod,
+  transaction_id: o.transactionId,
+  slip_url: o.slipUrl || null,
+  slip_storage_path: o.slipStoragePath || null,
+  status: o.status,
+  submitted_at: o.submittedAt,
+  approved_at: o.approvedAt || null,
+  reviewed_at: o.reviewedAt || null,
+  slip_delete_at: o.slipDeleteAt || null,
+  assigned_username: o.assignedUsername || null,
+  admin_notes: o.adminNotes || null,
+});
+
+const mapBankFromDb = (row: any): BankSettings => ({
+  bankName: row.bank_name,
+  accountName: row.account_name,
+  accountNumber: row.account_number,
+  branch: row.branch,
+  qrCodeUrl: row.qr_code_url,
+  whatsappAdminNumber: '',
+  supportPhone: '',
+});
+
+const mapBankToDb = (b: BankSettings) => ({
+  id: 'default',
+  bank_name: b.bankName,
+  account_name: b.accountName,
+  account_number: b.accountNumber,
+  branch: b.branch,
+  qr_code_url: b.qrCodeUrl,
+  whatsapp_admin_number: '',
+  support_phone: '',
+});
+
+const mapQuestionFromDb = (row: any): Question => ({
+  id: row.id,
+  type: (row.type as 'reading' | 'listening') || 'reading',
+  chapter: Number(row.chapter ?? 1),
+  questionKorean: row.question_korean,
+  questionSinhala: row.question_sinhala || undefined,
+  audioUrl: row.audio_url || undefined,
+  imageUrl: row.image_url || undefined,
+  options: Array.isArray(row.options) ? row.options : [],
+  correctAnswer: Number(row.correct_answer ?? 1),
+  explanationSinhala: row.explanation_sinhala || undefined,
+  difficulty: (row.difficulty as 'easy' | 'medium' | 'hard') || 'medium',
+});
+
+const mapQuestionToDb = (q: Question) => ({
+  id: q.id,
+  type: q.type,
+  chapter: q.chapter,
+  question_korean: q.questionKorean,
+  question_sinhala: q.questionSinhala || null,
+  audio_url: q.audioUrl || null,
+  image_url: q.imageUrl || null,
+  options: q.options,
+  correct_answer: q.correctAnswer,
+  explanation_sinhala: q.explanationSinhala || null,
+  difficulty: q.difficulty,
+});
+
+const mapExamFromDb = (row: any): UBTExam => {
+  const rawQuestions = Array.isArray(row.questions) ? row.questions : [];
+  const metaEntry = rawQuestions.find((q: any) => q && q.__omrMeta === true);
+  const isOmr = row.category === 'OMR Paper' || Boolean(metaEntry);
+
+  if (isOmr) {
+    const rawKey = (metaEntry?.answerKey && typeof metaEntry.answerKey === 'object') ? metaEntry.answerKey : {};
+    const parsedKey: Record<number, number> = {};
+    for (const [k, v] of Object.entries(rawKey)) {
+      const qNum = Number(k);
+      const ans = Number(v);
+      if (qNum > 0 && ans >= 1 && ans <= 4) parsedKey[qNum] = ans;
+    }
+    const allowedTiers: PackageTier[] = Array.isArray(metaEntry?.allowedTiers) && metaEntry.allowedTiers.length > 0
+      ? metaEntry.allowedTiers
+      : row.package_tier === 'free'
+      ? ['free', 'silver', 'gold', 'premium']
+      : row.package_tier === 'all'
+      ? ['free', 'silver', 'gold', 'premium']
+      : [((row.package_tier as PackageTier) || 'silver')];
+
+    return {
+      id: row.id,
+      title: row.title,
+      sinhalaTitle: row.sinhala_title || undefined,
+      description: row.description || undefined,
+      durationMinutes: Number(row.duration_minutes ?? 50),
+      totalMarks: Number(row.total_marks ?? 200),
+      packageTier: (row.package_tier as UBTExam['packageTier']) || 'all',
+      isFreeOnHomepage: Boolean(row.is_free_on_homepage),
+      questions: [],
+      category: 'OMR Paper',
+      examMode: 'omr',
+      omrPdfUrl: typeof metaEntry?.pdfUrl === 'string' ? metaEntry.pdfUrl : '',
+      omrTotalQuestions: Number(metaEntry?.totalQuestions ?? (Object.keys(parsedKey).length || 40)),
+      omrAnswerKey: parsedKey,
+      omrAllowedTiers: allowedTiers,
+    };
+  }
+
+  return {
+    id: row.id,
+    title: row.title,
+    sinhalaTitle: row.sinhala_title || undefined,
+    description: row.description || undefined,
+    durationMinutes: Number(row.duration_minutes ?? 50),
+    totalMarks: Number(row.total_marks ?? 200),
+    packageTier: (row.package_tier as UBTExam['packageTier']) || 'all',
+    isFreeOnHomepage: Boolean(row.is_free_on_homepage),
+    questions: rawQuestions,
+    category: (row.category as UBTExam['category']) || 'Full Mock',
+    examMode: 'ubt',
+  };
+};
+
+const mapExamToDb = (e: UBTExam) => {
+  const isOmr = e.examMode === 'omr' || e.category === 'OMR Paper';
+  const dbQuestions = isOmr
+    ? [
+        {
+          __omrMeta: true,
+          pdfUrl: e.omrPdfUrl || '',
+          totalQuestions: e.omrTotalQuestions || 40,
+          answerKey: e.omrAnswerKey || {},
+          allowedTiers: e.omrAllowedTiers || ['silver', 'gold', 'premium'],
+        },
+      ]
+    : e.questions;
+
+  return {
+    id: e.id,
+    title: e.title,
+    sinhala_title: e.sinhalaTitle || null,
+    description: e.description || null,
+    duration_minutes: e.durationMinutes,
+    total_marks: e.totalMarks,
+    package_tier: e.packageTier,
+    is_free_on_homepage: e.isFreeOnHomepage,
+    questions: dbQuestions,
+    category: isOmr ? 'OMR Paper' : e.category,
+  };
+};
+
+const mapAttemptFromDb = (row: any): ExamAttempt => ({
+  id: row.id,
+  examId: row.exam_id,
+  examTitle: row.exam_title,
+  userId: row.user_id,
+  date: row.date,
+  readingScore: Number(row.reading_score ?? 0),
+  listeningScore: Number(row.listening_score ?? 0),
+  totalScore: Number(row.total_score ?? 0),
+  totalQuestions: Number(row.total_questions ?? 0),
+  correctAnswersCount: Number(row.correct_answers_count ?? 0),
+  passed: Boolean(row.passed),
+  userAnswers: row.user_answers || {},
+});
+
+const mapAttemptToDb = (a: ExamAttempt) => ({
+  id: a.id,
+  exam_id: a.examId,
+  exam_title: a.examTitle,
+  user_id: a.userId,
+  date: a.date,
+  reading_score: a.readingScore,
+  listening_score: a.listeningScore,
+  total_score: a.totalScore,
+  total_questions: a.totalQuestions,
+  correct_answers_count: a.correctAnswersCount,
+  passed: a.passed,
+  user_answers: a.userAnswers,
+});
+
+const mapDictFromDb = (row: any): DictionaryWord => ({
+  id: row.id,
+  korean: row.korean,
+  pronunciation: row.pronunciation,
+  sinhala: row.sinhala,
+  english: row.english || undefined,
+  category: row.category,
+  exampleSentenceKorean: row.example_sentence_korean || undefined,
+  exampleSentenceSinhala: row.example_sentence_sinhala || undefined,
+  dateAdded: row.date_added,
+});
+
+const mapDictToDb = (w: DictionaryWord) => ({
+  id: w.id,
+  korean: w.korean,
+  pronunciation: w.pronunciation,
+  sinhala: w.sinhala,
+  english: w.english || null,
+  category: w.category,
+  example_sentence_korean: w.exampleSentenceKorean || null,
+  example_sentence_sinhala: w.exampleSentenceSinhala || null,
+  date_added: w.dateAdded,
+});
+
+const mapReviewFromDb = (row: any): StudentReview => ({
+  id: row.id,
+  studentName: row.student_name,
+  district: row.district || undefined,
+  koreanStatus: row.korean_status || undefined,
+  rating: Number(row.rating ?? 5),
+  description: row.description,
+  date: row.date,
+  isVerified: Boolean(row.is_verified),
+  isVisible: Boolean(row.is_visible),
+  avatarUrl: row.avatar_url || undefined,
+});
+
+const mapReviewToDb = (r: StudentReview) => ({
+  id: r.id,
+  student_name: r.studentName,
+  district: r.district || null,
+  korean_status: r.koreanStatus || null,
+  rating: r.rating,
+  description: r.description,
+  date: r.date,
+  is_verified: r.isVerified,
+  is_visible: r.isVisible,
+  avatar_url: r.avatarUrl || null,
+});
+
+const mapBannerFromDb = (row: any): BannerAd => ({
+  id: row.id,
+  title: row.title,
+  subtitle: row.subtitle || undefined,
+  imageUrl: row.image_url,
+  targetUrl: row.target_url || undefined,
+  badgeText: row.badge_text || undefined,
+  isActive: Boolean(row.is_active),
+  order: Number(row.sort_order ?? 1),
+});
+
+const mapBannerToDb = (b: BannerAd) => ({
+  id: b.id,
+  title: b.title,
+  subtitle: b.subtitle || null,
+  image_url: b.imageUrl,
+  target_url: b.targetUrl || null,
+  badge_text: b.badgeText || null,
+  is_active: b.isActive,
+  sort_order: b.order,
+});
+
+const mapPopupFromDb = (row: any): PopupAd => ({
+  id: row.id,
+  title: row.title,
+  description: row.description,
+  imageUrl: row.image_url || undefined,
+  ctaText: row.cta_text || undefined,
+  ctaUrl: row.cta_url || undefined,
+  delaySeconds: Number(row.delay_seconds ?? 3),
+  targetPlacement: (row.target_placement as PopupAd['targetPlacement']) || 'all',
+  isActive: Boolean(row.is_active),
+});
+
+const mapPopupToDb = (p: PopupAd) => ({
+  id: p.id,
+  title: p.title,
+  description: p.description,
+  image_url: p.imageUrl || null,
+  cta_text: p.ctaText || null,
+  cta_url: p.ctaUrl || null,
+  delay_seconds: p.delaySeconds,
+  target_placement: p.targetPlacement,
+  is_active: p.isActive,
+});
+
+const mapNotifFromDb = (row: any): NotificationAd => ({
+  id: row.id,
+  title: row.title,
+  message: row.message,
+  imageUrl: row.image_url || undefined,
+  actionText: row.action_text || undefined,
+  actionUrl: row.action_url || undefined,
+  targetPlacement: (row.target_placement as NotificationAd['targetPlacement']) || 'all',
+  type: (row.type as NotificationAd['type']) || 'info',
+  isActive: Boolean(row.is_active),
+});
+
+const mapNotifToDb = (n: NotificationAd) => ({
+  id: n.id,
+  title: n.title,
+  message: n.message,
+  image_url: n.imageUrl || null,
+  action_text: n.actionText || null,
+  action_url: n.actionUrl || null,
+  target_placement: n.targetPlacement,
+  type: n.type,
+  is_active: n.isActive,
+});
+
+const mapStudyResourceFromDb = (row: any): StudyResource | null => {
+  try {
+    const meta = row.message ? JSON.parse(row.message) : {};
+    return {
+      id: row.id,
+      title: row.title,
+      koreanTitle: meta.koreanTitle || undefined,
+      descriptionSinhala: meta.descriptionSinhala || undefined,
+      category: meta.category || undefined,
+      pdfUrl: row.action_url || meta.pdfUrl || '',
+      fileSize: row.action_text || meta.fileSize || undefined,
+      audioTitle: meta.audioTitle || undefined,
+      audioUrl: row.image_url || meta.audioUrl || undefined,
+      audioDuration: meta.audioDuration || undefined,
+      showOnHomepage: meta.showOnHomepage !== undefined ? Boolean(meta.showOnHomepage) : true,
+      allowedTiers: Array.isArray(meta.allowedTiers) ? meta.allowedTiers : ['free', 'silver', 'gold', 'premium'],
+      isActive: Boolean(row.is_active),
+      chapters: Array.isArray(meta.chapters) ? meta.chapters : undefined,
+      dateAdded: meta.dateAdded || new Date().toISOString().split('T')[0],
+    };
+  } catch {
+    return null;
+  }
+};
+
+const mapStudyResourceToDb = (r: StudyResource) => ({
+  id: r.id,
+  title: r.title,
+  message: JSON.stringify({
+    koreanTitle: r.koreanTitle,
+    descriptionSinhala: r.descriptionSinhala,
+    category: r.category,
+    pdfUrl: r.pdfUrl,
+    fileSize: r.fileSize,
+    audioTitle: r.audioTitle,
+    audioUrl: r.audioUrl,
+    audioDuration: r.audioDuration,
+    showOnHomepage: r.showOnHomepage,
+    allowedTiers: r.allowedTiers,
+    chapters: r.chapters,
+    dateAdded: r.dateAdded,
+  }),
+  image_url: r.audioUrl || null,
+  action_text: r.fileSize || null,
+  action_url: r.pdfUrl || null,
+  target_placement: 'all',
+  type: 'info',
+  is_active: r.isActive,
+});
+
+const mapVideoPackageFromDb = (row: any): VideoPackage | null => {
+  try {
+    const meta = row.message ? JSON.parse(row.message) : {};
+    return {
+      id: row.id,
+      title: row.title,
+      koreanTitle: meta.koreanTitle || undefined,
+      descriptionSinhala: meta.descriptionSinhala || undefined,
+      videoSourceUrl: row.action_url || meta.videoSourceUrl || '',
+      totalLessons: meta.totalLessons ? Number(meta.totalLessons) : 60,
+      allowedTiers: Array.isArray(meta.allowedTiers) ? meta.allowedTiers : ['silver', 'gold', 'premium'],
+      isActive: Boolean(row.is_active),
+      dateAdded: meta.dateAdded || new Date().toISOString().split('T')[0],
+    };
+  } catch {
+    return null;
+  }
+};
+
+const mapVideoPackageToDb = (v: VideoPackage) => ({
+  id: v.id,
+  title: v.title,
+  message: JSON.stringify({
+    koreanTitle: v.koreanTitle,
+    descriptionSinhala: v.descriptionSinhala,
+    videoSourceUrl: v.videoSourceUrl,
+    totalLessons: v.totalLessons || 60,
+    allowedTiers: v.allowedTiers,
+    dateAdded: v.dateAdded,
+  }),
+  image_url: null,
+  action_text: v.totalLessons ? `${v.totalLessons} Lessons` : '60 Lessons',
+  action_url: v.videoSourceUrl || null,
+  target_placement: 'dashboard',
+  type: 'info',
+  is_active: v.isActive,
+});
+
+const mapStudyResourceToTable = (r: StudyResource, includeCategoryColumn = false) => ({
+  id: r.id,
+  title: r.title,
+  korean_title: r.koreanTitle || null,
+  description_sinhala: r.descriptionSinhala || null,
+  ...(includeCategoryColumn ? { category: r.category || null } : {}),
+  pdf_url: r.pdfUrl,
+  file_size: r.fileSize || null,
+  audio_title: r.audioTitle || null,
+  audio_url: r.audioUrl || null,
+  audio_duration: r.audioDuration || null,
+  show_on_homepage: r.showOnHomepage,
+  allowed_tiers: r.allowedTiers,
+  chapters: r.chapters || null,
+  is_active: r.isActive,
+  date_added: r.dateAdded || new Date().toISOString().split('T')[0],
+});
+
+const mapStudyResourceFromTable = (row: any): StudyResource => ({
+  id: row.id,
+  title: row.title,
+  koreanTitle: row.korean_title || undefined,
+  descriptionSinhala: row.description_sinhala || undefined,
+  category: row.category || undefined,
+  pdfUrl: row.pdf_url || '',
+  fileSize: row.file_size || undefined,
+  audioTitle: row.audio_title || undefined,
+  audioUrl: row.audio_url || undefined,
+  audioDuration: row.audio_duration || undefined,
+  showOnHomepage: row.show_on_homepage !== undefined ? Boolean(row.show_on_homepage) : true,
+  allowedTiers: Array.isArray(row.allowed_tiers) ? row.allowed_tiers : ['free', 'silver', 'gold', 'premium'],
+  chapters: Array.isArray(row.chapters) ? row.chapters : undefined,
+  isActive: Boolean(row.is_active),
+  dateAdded: row.date_added || new Date().toISOString().split('T')[0],
+});
+
+const mapVideoPackageToTable = (v: VideoPackage) => ({
+  id: v.id,
+  title: v.title,
+  korean_title: v.koreanTitle || null,
+  description_sinhala: v.descriptionSinhala || null,
+  video_source_url: v.videoSourceUrl,
+  total_lessons: v.totalLessons || 60,
+  allowed_tiers: v.allowedTiers,
+  is_active: v.isActive,
+  date_added: v.dateAdded || new Date().toISOString().split('T')[0],
+});
+
+const mapVideoPackageFromTable = (row: any): VideoPackage => ({
+  id: row.id,
+  title: row.title,
+  koreanTitle: row.korean_title || undefined,
+  descriptionSinhala: row.description_sinhala || undefined,
+  videoSourceUrl: row.video_source_url || '',
+  totalLessons: row.total_lessons ? Number(row.total_lessons) : 60,
+  allowedTiers: Array.isArray(row.allowed_tiers) ? row.allowed_tiers : ['silver', 'gold', 'premium'],
+  isActive: Boolean(row.is_active),
+  dateAdded: row.date_added || new Date().toISOString().split('T')[0],
+});
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [isDbSyncing, setIsDbSyncing] = useState(true);
+  const hasDedicatedVideoTableRef = useRef(false);
+  const hasDedicatedResourceTableRef = useRef(false);
+  const hasResourceCategoryColumnRef = useRef(false);
+  const hasStudentsVideoColumnRef = useRef(false);
+
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    const saved = safeGetItem('eps_current_user');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  const [users, setUsers] = useState<User[]>(() => {
+    const saved = safeGetItem('eps_users');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        return Array.isArray(parsed) ? parsed.filter((u: User) => u.role !== 'admin') : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  });
+
+  const [orders, setOrders] = useState<PaymentOrder[]>(() => {
+    const saved = safeGetItem('eps_orders');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  });
+
+  const [dictionaryWords, setDictionaryWords] = useState<DictionaryWord[]>(() => {
+    const saved = safeGetItem('eps_dict');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_DICTIONARY_WORDS;
+      }
+    }
+    return INITIAL_DICTIONARY_WORDS;
+  });
+
+  const [questions, setQuestions] = useState<Question[]>(() => {
+    const saved = safeGetItem('eps_questions');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_QUESTIONS;
+      }
+    }
+    return INITIAL_QUESTIONS;
+  });
+
+  const [exams, setExams] = useState<UBTExam[]>(() => {
+    const saved = safeGetItem('eps_exams');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_EXAMS;
+      }
+    }
+    return INITIAL_EXAMS;
+  });
+
+  const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>(() => {
+    const saved = safeGetItem('eps_exam_attempts');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  });
+
+  const [bankSettings, setBankSettings] = useState<BankSettings>(() => {
+    const saved = safeGetItem('eps_bank_settings');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        return { ...parsed, whatsappAdminNumber: '', supportPhone: '' };
+      } catch {
+        return INITIAL_BANK_SETTINGS;
+      }
+    }
+    return INITIAL_BANK_SETTINGS;
+  });
+
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>(() => {
+    const saved = safeGetItem('eps_bank_accounts');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {
+        // ignore parse error
+      }
+    }
+    return [
+      {
+        id: 'bank_default',
+        bankName: bankSettings.bankName,
+        accountName: bankSettings.accountName,
+        accountNumber: bankSettings.accountNumber,
+        branch: bankSettings.branch,
+        logoUrl: '',
+        qrCodeUrl: bankSettings.qrCodeUrl,
+        isActive: true,
+      },
+    ];
+  });
+
+  const [paymentQrMethods, setPaymentQrMethods] = useState<PaymentQrMethod[]>(() => {
+    const saved = safeGetItem('eps_payment_qr_methods');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        // ignore parse error
+      }
+    }
+    return [];
+  });
+  const paymentQrMethodsRef = useRef<PaymentQrMethod[]>(paymentQrMethods);
+  useEffect(() => {
+    paymentQrMethodsRef.current = paymentQrMethods;
+  }, [paymentQrMethods]);
+
+  const DEFAULT_CATEGORIES = [
+    'සුබ පැතුම් (Greetings)',
+    'ආරක්ෂිත උපකරණ (Safety Gear)',
+    'වැඩබිම් මෙවලම් (Tools)',
+    'වැඩබිම (Workplace)',
+    'වැටුප් හා කොන්ත්‍රාත් (Salary & Contract)',
+    'වැඩ මුරය (Work Shift)',
+    'යන්ත්‍රෝපකරණ (Machinery)',
+    'නවාතැන් (Living)',
+    'කෘෂිකර්මාන්තය (Agriculture)',
+    'කර්මාන්ත (Manufacturing)',
+    'සෞඛ්‍ය හා වෛද්‍ය (Health & Medical)',
+    'දෛනික ජීවිතය (Daily Life)',
+  ];
+
+  const [dictionaryCategories, setDictionaryCategories] = useState<string[]>(() => {
+    const saved = safeGetItem('eps_dict_categories');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return DEFAULT_CATEGORIES;
+      }
+    }
+    return DEFAULT_CATEGORIES;
+  });
+
+  const [liveMembersCount, setLiveMembersCount] = useState<number>(() => {
+    const saved = safeGetItem('eps_live_members');
+    if (saved) {
+      const num = parseInt(saved, 10);
+      if (num >= 100 && num <= 1000) return num;
+    }
+    return 438;
+  });
+
+  const [reviews, setReviews] = useState<StudentReview[]>(() => {
+    const saved = safeGetItem('eps_reviews');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_REVIEWS;
+      }
+    }
+    return INITIAL_REVIEWS;
+  });
+
+  const [bannerAds, setBannerAds] = useState<BannerAd[]>(() => {
+    const saved = safeGetItem('eps_banner_ads');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_BANNER_ADS;
+      }
+    }
+    return INITIAL_BANNER_ADS;
+  });
+
+  const [popupAds, setPopupAds] = useState<PopupAd[]>(() => {
+    const saved = safeGetItem('eps_popup_ads');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_POPUP_ADS;
+      }
+    }
+    return INITIAL_POPUP_ADS;
+  });
+
+  const [notificationAds, setNotificationAds] = useState<NotificationAd[]>(() => {
+    const saved = safeGetItem('eps_notification_ads');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_NOTIFICATION_ADS;
+      }
+    }
+    return INITIAL_NOTIFICATION_ADS;
+  });
+
+  const [studyResources, setStudyResources] = useState<StudyResource[]>(() => {
+    const saved = safeGetItem('eps_study_resources');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_STUDY_RESOURCES;
+      }
+    }
+    return INITIAL_STUDY_RESOURCES;
+  });
+
+  const [videoPackages, setVideoPackages] = useState<VideoPackage[]>(() => {
+    const saved = safeGetItem('eps_video_packages');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  });
+
+  const deviceIdRef = useRef<string>(getOrCreateDeviceId());
+
+  const [searchedDictWordsToday, setSearchedDictWordsToday] = useState<string[]>(() => {
+    const today = getColomboDateKey();
+    const savedWordsRaw = safeGetItem(`eps_dict_device_words_${today}`);
+    if (savedWordsRaw) {
+      try {
+        const parsed = JSON.parse(savedWordsRaw);
+        if (Array.isArray(parsed)) {
+          return parsed.map((w) => String(w).trim().toLowerCase()).filter(Boolean);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const legacyDate = safeGetItem('eps_dict_search_v2_date');
+    const legacyCount = parseInt(safeGetItem('eps_dict_search_v2_count') || '0', 10) || 0;
+    if (legacyDate === today && legacyCount > 0) {
+      return Array.from({ length: legacyCount }, (_, i) => `__legacy_${i + 1}`);
+    }
+    return [];
+  });
+  const dailyDictionarySearches = searchedDictWordsToday.length;
+
+  const [packages, setPackages] = useState<PackageConfig[]>(() => {
+    const saved = safeGetItem('eps_packages_config');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return INITIAL_PACKAGES;
+      }
+    }
+    return INITIAL_PACKAGES;
+  });
+
+  const [activeView, setActiveView] = useState<
+    'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'videos'
+  >(() => {
+    const saved = safeGetItem('eps_current_user');
+    if (saved) {
+      try {
+        const u = JSON.parse(saved);
+        if (u?.role === 'admin') return 'admin';
+        if (u?.role === 'student') return 'dashboard';
+      } catch {}
+    }
+    return 'home';
+  });
+
+  const [activeExamId, setActiveExamId] = useState<string | null>(null);
+  const [activeModal, setActiveModal] = useState<'login' | 'register' | 'checkout' | 'slip_viewer' | null>(null);
+  const [selectedCheckoutPackage, setSelectedCheckoutPackage] = useState<CheckoutPackageSelection>('premium');
+  const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
+  const [notification, setNotification] = useState<string | null>(null);
+
+  // ==================== CLEANUP EXPIRED PAYMENT SLIPS (3 DAYS AFTER ADMIN VIEW / REVIEW) ====================
+  const runExpiredSlipCleanup = useCallback(async (existingOrders?: any[]): Promise<string[]> => {
+    try {
+      const nowMs = Date.now();
+      const THREE_DAYS_MS = 3 * 86400000;
+
+      const extractStoragePath = (row: any): string | null => {
+        if (row?.slip_storage_path) return String(row.slip_storage_path);
+        const url = typeof row?.slip_url === 'string' ? row.slip_url : '';
+        const match = url.match(/\/storage\/v1\/object\/public\/payment-slips\/(.+)$/);
+        return match?.[1] ? decodeURIComponent(match[1].split('?')[0]) : null;
+      };
+
+      const isSlipExpired = (row: any): boolean => {
+        if (!row?.slip_url) return false;
+        const deleteAtMs = row.slip_delete_at ? new Date(row.slip_delete_at).getTime() : NaN;
+        if (!Number.isNaN(deleteAtMs) && deleteAtMs <= nowMs) return true;
+
+        const reviewedMs = row.reviewed_at ? new Date(row.reviewed_at).getTime() : NaN;
+        if (!Number.isNaN(reviewedMs) && reviewedMs + THREE_DAYS_MS <= nowMs) return true;
+
+        if (
+          (row.status === 'approved' || row.status === 'rejected') &&
+          Number.isNaN(deleteAtMs) &&
+          Number.isNaN(reviewedMs) &&
+          row.approved_at
+        ) {
+          const approvedMs = new Date(row.approved_at).getTime();
+          if (!Number.isNaN(approvedMs) && approvedMs + THREE_DAYS_MS <= nowMs) return true;
+        }
+        return false;
+      };
+
+      let rowsToCheck = existingOrders;
+      if (!rowsToCheck) {
+        const { data, error } = await supabase
+          .from('payment_orders')
+          .select('id, status, slip_url, slip_storage_path, reviewed_at, approved_at, slip_delete_at')
+          .not('slip_url', 'is', null);
+        if (!error && data) {
+          rowsToCheck = data;
+        }
+      }
+
+      const expiredRows = (rowsToCheck || []).filter(isSlipExpired);
+      const expiredIds = expiredRows.map((o) => String(o.id)).filter(Boolean);
+
+      if (expiredRows.length > 0) {
+        const expiredPaths = Array.from(
+          new Set(
+            expiredRows
+              .map(extractStoragePath)
+              .filter((p): p is string => Boolean(p))
+          )
+        );
+        if (expiredPaths.length > 0) {
+          await supabase.storage.from('payment-slips').remove(expiredPaths);
+        }
+
+        const { error: directDelErr } = await supabase
+          .from('payment_orders')
+          .update({ slip_url: null, slip_storage_path: null })
+          .in('id', expiredIds);
+
+        if (directDelErr) {
+          console.warn('[Supabase] Direct expired slip cleanup failed:', directDelErr.message);
+        } else {
+          setOrders((prev) =>
+            prev.map((o) =>
+              expiredIds.includes(o.id) ? { ...o, slipUrl: undefined, slipStoragePath: undefined } : o
+            )
+          );
+        }
+      }
+
+      // Also invoke DB cleanup RPC safely for any rows with slip_delete_at <= NOW()
+      await supabase.rpc('cleanup_expired_payment_slips');
+
+      return expiredIds;
+    } catch (err) {
+      console.warn('[Supabase] Expired slip cleanup check:', err);
+      return [];
+    }
+  }, []);
+
+  // ==================== FULL LIVE SYNC FROM SUPABASE ====================
+  const refreshData = useCallback(async () => {
+    setIsDbSyncing(true);
+    try {
+      // First fetch orders so we can clean up any expired slips older than 3 days
+      const preOrdersRes = await supabase
+        .from('payment_orders')
+        .select('*')
+        .order('submitted_at', { ascending: false });
+
+      if (!preOrdersRes.error && preOrdersRes.data) {
+        await runExpiredSlipCleanup(preOrdersRes.data);
+      }
+
+      const [
+        pkgRes,
+        bankRes,
+        ordersRes,
+        studentsRes,
+        questionsRes,
+        examsRes,
+        attemptsRes,
+        dictRes,
+        catsRes,
+        reviewsRes,
+        bannersRes,
+        popupsRes,
+        notifsRes,
+        videoTableRes,
+        resourceTableRes,
+      ] = await Promise.all([
+        supabase.from('package_configs').select('*'),
+        supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
+        supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
+        supabase.from('students').select('*').order('created_at', { ascending: false }),
+        supabase.from('questions').select('*'),
+        supabase.from('ubt_exams').select('*'),
+        supabase.from('exam_attempts').select('*').order('date', { ascending: false }),
+        supabase.from('dictionary_words').select('*').order('date_added', { ascending: false }),
+        supabase.from('dictionary_categories').select('*'),
+        supabase.from('student_reviews').select('*').order('date', { ascending: false }),
+        supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
+        supabase.from('popup_ads').select('*'),
+        supabase.from('notification_ads').select('*'),
+        supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
+        supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
+      ]);
+
+      if (!pkgRes.error && pkgRes.data && pkgRes.data.length > 0) {
+        const orderRank: Record<string, number> = { free: 0, silver: 1, gold: 2, premium: 3 };
+        const mapped = pkgRes.data
+          .map(mapPackageFromDb)
+          .sort((a, b) => (orderRank[a.tier] ?? 9) - (orderRank[b.tier] ?? 9));
+        setPackages(mapped);
+      }
+
+      if (!bankRes.error && bankRes.data) {
+        const mappedBank = mapBankFromDb(bankRes.data);
+        setBankSettings(mappedBank);
+
+        // If dedicated multi-bank store does not exist yet in notification_ads, seed from default bank_settings row
+        const hasStoreRow =
+          !notifsRes.error &&
+          Array.isArray(notifsRes.data) &&
+          notifsRes.data.some((r: any) => r.id === 'eps_bank_accounts_store');
+
+        if (!hasStoreRow) {
+          setBankAccounts([
+            {
+              id: 'bank_default',
+              bankName: mappedBank.bankName,
+              accountName: mappedBank.accountName,
+              accountNumber: mappedBank.accountNumber,
+              branch: mappedBank.branch,
+              logoUrl: '',
+              qrCodeUrl: mappedBank.qrCodeUrl,
+              isActive: true,
+            },
+          ]);
+        }
+      }
+
+      // IMPORTANT: Never overwrite live Supabase orders with mock orders if query succeeded!
+      if (!ordersRes.error && ordersRes.data) {
+        setOrders(ordersRes.data.map(mapOrderFromDb));
+      } else if (ordersRes.error && orders.length === 0) {
+        setOrders(INITIAL_PAYMENT_ORDERS);
+      }
+
+      // IMPORTANT: Never overwrite live Supabase students with mock students if query succeeded!
+      if (!studentsRes.error && studentsRes.data) {
+        if (studentsRes.data.length > 0 && Object.prototype.hasOwnProperty.call(studentsRes.data[0], 'video_package_active')) {
+          hasStudentsVideoColumnRef.current = true;
+        }
+        const mappedStudents = studentsRes.data.map((row) => {
+          const mapped = mapStudentFromDb(row);
+          const { user: checkedUser, expired } = checkPackageExpired(mapped);
+          if (expired) {
+            supabase
+              .from('students')
+              .update({ package_tier: 'free', package_valid_until: 'expired' })
+              .eq('id', checkedUser.id)
+              .then(() => {});
+          }
+          return checkedUser;
+        });
+
+        setUsers(mappedStudents);
+
+        // Sync currently logged-in student with live Supabase upgrades/expirations
+        setCurrentUser((prev) => {
+          if (!prev || prev.role === 'admin') return prev;
+          const updatedSelf = mappedStudents.find((s) => s.id === prev.id);
+          return updatedSelf || prev;
+        });
+      }
+
+      if (!questionsRes.error && questionsRes.data && questionsRes.data.length > 0) {
+        setQuestions(questionsRes.data.map(mapQuestionFromDb));
+      }
+
+      if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
+        setExams(examsRes.data.map(mapExamFromDb));
+      }
+
+      if (!attemptsRes.error && attemptsRes.data) {
+        setExamAttempts(attemptsRes.data.map(mapAttemptFromDb));
+      }
+
+      if (!dictRes.error && dictRes.data && dictRes.data.length > 0) {
+        setDictionaryWords(dictRes.data.map(mapDictFromDb));
+      }
+
+      if (!catsRes.error && catsRes.data && catsRes.data.length > 0) {
+        setDictionaryCategories(catsRes.data.map((c: any) => c.name));
+      }
+
+      if (!reviewsRes.error && reviewsRes.data && reviewsRes.data.length > 0) {
+        setReviews(reviewsRes.data.map(mapReviewFromDb));
+      }
+
+      if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
+        setBannerAds(bannersRes.data.map(mapBannerFromDb));
+      }
+
+      if (!popupsRes.error && popupsRes.data && popupsRes.data.length > 0) {
+        setPopupAds(popupsRes.data.map(mapPopupFromDb));
+      }
+
+      hasDedicatedVideoTableRef.current = !videoTableRes.error;
+      hasDedicatedResourceTableRef.current = !resourceTableRes.error;
+
+      let legacyResRows: any[] = [];
+      let legacyVidRows: any[] = [];
+
+      if (!notifsRes.error && notifsRes.data && notifsRes.data.length > 0) {
+        legacyResRows = notifsRes.data.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('res_'));
+        legacyVidRows = notifsRes.data.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('vid_'));
+
+        let parsedBanksFromDb: BankAccount[] = [];
+        const bankStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
+        if (bankStoreRow && typeof bankStoreRow.message === 'string') {
+          try {
+            const parsedBanks = JSON.parse(bankStoreRow.message) as BankAccount[];
+            if (Array.isArray(parsedBanks)) {
+              parsedBanksFromDb = parsedBanks;
+              setBankAccounts(parsedBanks);
+            }
+          } catch {
+            // ignore malformed bank store JSON
+          }
+        }
+
+        const qrStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
+        if (qrStoreRow && typeof qrStoreRow.message === 'string') {
+          try {
+            const parsedQrs = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
+            if (Array.isArray(parsedQrs)) {
+              setPaymentQrMethods(parsedQrs);
+            }
+          } catch {
+            // ignore malformed qr store JSON
+          }
+        } else {
+          // One-time migration fallback for any previously uploaded custom QR on bank accounts or bank_settings
+          const legacyQrs: PaymentQrMethod[] = [];
+          const seenQrUrls = new Set<string>();
+          for (const b of parsedBanksFromDb) {
+            if (b.qrCodeUrl && !seenQrUrls.has(b.qrCodeUrl)) {
+              seenQrUrls.add(b.qrCodeUrl);
+              legacyQrs.push({
+                id: `qr_migrated_${b.id}`,
+                title: `${b.bankName} QR`,
+                merchantName: b.accountName,
+                qrCodeUrl: b.qrCodeUrl,
+                isActive: b.isActive,
+                createdAt: b.createdAt,
+              });
+            }
+          }
+          const settingsQr = !bankRes.error && bankRes.data?.qr_code_url ? String(bankRes.data.qr_code_url) : '';
+          if (settingsQr && !seenQrUrls.has(settingsQr) && !settingsQr.includes('api.qrserver.com')) {
+            legacyQrs.push({
+              id: 'qr_migrated_default',
+              title: 'LankaQR Payment',
+              merchantName: (!bankRes.error && bankRes.data?.account_name) || 'EPS Sri Lanka',
+              qrCodeUrl: settingsQr,
+              isActive: true,
+            });
+          }
+          if (legacyQrs.length > 0) {
+            setPaymentQrMethods(legacyQrs);
+          }
+        }
+
+        const adRows = notifsRes.data.filter(
+          (r: any) =>
+            !(
+              typeof r.id === 'string' &&
+              (r.id.startsWith('res_') ||
+                r.id.startsWith('vid_') ||
+                r.id === 'dict_trending_counts' ||
+                r.id === 'eps_bank_accounts_store' ||
+                r.id === 'eps_payment_qr_store' ||
+                r.id === 'eps_dict_device_usage')
+            )
+        );
+
+        if (adRows.length > 0) {
+          setNotificationAds(adRows.map(mapNotifFromDb));
+        }
+      }
+
+      if (hasDedicatedResourceTableRef.current && resourceTableRes.data && resourceTableRes.data.length > 0) {
+        if (Object.prototype.hasOwnProperty.call(resourceTableRes.data[0], 'category')) {
+          hasResourceCategoryColumnRef.current = true;
+        }
+        const legacyParsed = legacyResRows
+          .map(mapStudyResourceFromDb)
+          .filter((r): r is StudyResource => r !== null);
+        const legacyMap = new Map<string, StudyResource>();
+        legacyParsed.forEach((r) => legacyMap.set(r.id, r));
+
+        const primaryList = resourceTableRes.data.map((row: any) => {
+          const parsed = mapStudyResourceFromTable(row);
+          if (!parsed.category) {
+            const fallback = legacyMap.get(parsed.id);
+            if (fallback?.category) parsed.category = fallback.category;
+          }
+          return parsed;
+        });
+
+        const seenIds = new Set(primaryList.map((r) => r.id));
+        const missingFromTable = legacyParsed.filter((r) => !seenIds.has(r.id));
+        if (missingFromTable.length > 0) {
+          // Backfill any un-migrated resources into dedicated study_resources table automatically
+          supabase
+            .from('study_resources')
+            .upsert(missingFromTable.map((r) => mapStudyResourceToTable(r, hasResourceCategoryColumnRef.current)))
+            .then(() => {});
+        }
+        setStudyResources([...primaryList, ...missingFromTable]);
+      } else if (legacyResRows.length > 0) {
+        const parsedRes = legacyResRows
+          .map(mapStudyResourceFromDb)
+          .filter((r): r is StudyResource => r !== null);
+        if (parsedRes.length > 0) {
+          setStudyResources(parsedRes);
+        }
+      }
+
+      if (hasDedicatedVideoTableRef.current && videoTableRes.data && videoTableRes.data.length > 0) {
+        setVideoPackages(videoTableRes.data.map(mapVideoPackageFromTable));
+      } else if (legacyVidRows.length > 0) {
+        const parsedVids = legacyVidRows
+          .map(mapVideoPackageFromDb)
+          .filter((v): v is VideoPackage => v !== null);
+        setVideoPackages(parsedVids);
+      } else {
+        setVideoPackages([]);
+      }
+    } catch (err) {
+      console.warn('[Supabase] Refresh error:', err);
+    } finally {
+      setIsDbSyncing(false);
+    }
+  }, [runExpiredSlipCleanup]);
+
+  // Initial load + Supabase Realtime subscription for payment_orders & students
+  useEffect(() => {
+    refreshData();
+
+    const channel = supabase
+      .channel('eps-live-db-sync')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_orders' }, () => {
+        refreshData();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, () => {
+        refreshData();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [refreshData]);
+
+  // Periodic background sweep (every 3 minutes) to auto-delete payment slips 3 days after Admin views them
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void runExpiredSlipCleanup();
+    }, 3 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [runExpiredSlipCleanup]);
+
+  // Automatically re-fetch fresh data whenever Admin opens the Admin Panel
+  useEffect(() => {
+    if (activeView === 'admin') {
+      refreshData();
+    }
+  }, [activeView, refreshData]);
+
+  // Prevent logged-in students or admins from landing on the public homepage
+  useEffect(() => {
+    if (currentUser?.role === 'student' && activeView === 'home') {
+      setActiveView('dashboard');
+    } else if (currentUser?.role === 'admin' && activeView === 'home') {
+      setActiveView('admin');
+    }
+  }, [currentUser, activeView]);
+
+  // Local cache persistence
+  useEffect(() => {
+    if (currentUser) {
+      safeSetItem('eps_current_user', JSON.stringify(currentUser));
+    } else {
+      try {
+        localStorage.removeItem('eps_current_user');
+      } catch {}
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    safeSetItem('eps_users', JSON.stringify(users));
+  }, [users]);
+
+  useEffect(() => {
+    // Keep only small URLs in localStorage cache (actual full slips live in Supabase!)
+    const sanitized = orders.map((o) => {
+      if (o.slipUrl && o.slipUrl.length > 50000) {
+        return { ...o, slipUrl: undefined };
+      }
+      return o;
+    });
+    safeSetItem('eps_orders', JSON.stringify(sanitized));
+  }, [orders]);
+
+  useEffect(() => {
+    safeSetItem('eps_dict', JSON.stringify(dictionaryWords));
+  }, [dictionaryWords]);
+
+  useEffect(() => {
+    safeSetItem('eps_questions', JSON.stringify(questions));
+  }, [questions]);
+
+  useEffect(() => {
+    safeSetItem('eps_exams', JSON.stringify(exams));
+  }, [exams]);
+
+  useEffect(() => {
+    safeSetItem('eps_exam_attempts', JSON.stringify(examAttempts));
+  }, [examAttempts]);
+
+  useEffect(() => {
+    safeSetItem('eps_bank_settings', JSON.stringify(bankSettings));
+  }, [bankSettings]);
+
+  useEffect(() => {
+    safeSetItem('eps_bank_accounts', JSON.stringify(bankAccounts));
+  }, [bankAccounts]);
+
+  useEffect(() => {
+    safeSetItem('eps_payment_qr_methods', JSON.stringify(paymentQrMethods));
+  }, [paymentQrMethods]);
+
+  useEffect(() => {
+    safeSetItem('eps_dict_categories', JSON.stringify(dictionaryCategories));
+  }, [dictionaryCategories]);
+
+  useEffect(() => {
+    safeSetItem('eps_packages_config', JSON.stringify(packages));
+  }, [packages]);
+
+  useEffect(() => {
+    safeSetItem('eps_reviews', JSON.stringify(reviews));
+  }, [reviews]);
+
+  useEffect(() => {
+    safeSetItem('eps_banner_ads', JSON.stringify(bannerAds));
+  }, [bannerAds]);
+
+  useEffect(() => {
+    safeSetItem('eps_popup_ads', JSON.stringify(popupAds));
+  }, [popupAds]);
+
+  useEffect(() => {
+    safeSetItem('eps_notification_ads', JSON.stringify(notificationAds));
+  }, [notificationAds]);
+
+  useEffect(() => {
+    safeSetItem('eps_study_resources', JSON.stringify(studyResources));
+  }, [studyResources]);
+
+  useEffect(() => {
+    safeSetItem('eps_video_packages', JSON.stringify(videoPackages));
+  }, [videoPackages]);
+
+  // Live Members counter updates every 5 minutes
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const nextCount = Math.floor(Math.random() * (850 - 150 + 1)) + 150;
+      setLiveMembersCount(nextCount);
+      safeSetItem('eps_live_members', nextCount.toString());
+    }, 5 * 60 * 1000);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  // Package Configuration update (Supabase + State)
+  const updatePackageConfig = (tier: PackageTier, updates: Partial<PackageConfig>) => {
+    setPackages((prev) => {
+      const next = prev.map((p) => (p.tier === tier ? { ...p, ...updates } : p));
+      const updated = next.find((p) => p.tier === tier);
+      if (updated) {
+        supabase
+          .from('package_configs')
+          .upsert(mapPackageToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updatePackageConfig error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification(`${tier.toUpperCase()} පැකේජ විස්තර සාර්ථකව යාවත්කාලීන කරන ලදී.`);
+  };
+
+  // Sync per-device dictionary search count from server on mount / user switch
+  useEffect(() => {
+    const devId = deviceIdRef.current;
+    if (!devId) return;
+    let cancelled = false;
+    fetch(`/api/dictionary/quota?deviceId=${encodeURIComponent(devId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.ok || !Array.isArray(data.words)) return;
+        const today = getColomboDateKey();
+        if (data.date && data.date !== today) return;
+        setSearchedDictWordsToday((prev) => {
+          const merged = Array.from(
+            new Set([
+              ...prev,
+              ...data.words.map((w: string) => String(w).trim().toLowerCase()).filter(Boolean),
+            ])
+          );
+          if (merged.length !== prev.length) {
+            safeSetItem(`eps_dict_device_words_${today}`, JSON.stringify(merged));
+          }
+          return merged;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id]);
+
+  // Dynamic Dictionary Search Limits:
+  // - Guest (not logged in): max 20 words/day per device
+  // - Free Plan (logged in): max 50 words/day per device
+  // - Silver / Gold / Premium / Admin: package-configured or Unlimited
+  const isGuestDictionaryUser = !currentUser || currentUser.role === 'guest';
+  const currentTier = currentUser?.packageTier || 'free';
+  const currentPkg = packages.find((p) => p.tier === currentTier);
+  const resolvedFreePlanLimit =
+    currentPkg?.dailyDictionarySearchesLimit && currentPkg.dailyDictionarySearchesLimit !== 10
+      ? currentPkg.dailyDictionarySearchesLimit
+      : 50;
+  const isUnlimitedDictionary =
+    !isGuestDictionaryUser &&
+    (currentUser?.role === 'admin' ||
+      (currentPkg?.dailyDictionarySearchesLimit ?? 50) >= 9999 ||
+      currentPkg?.dailyDictionarySearchesLimit === -1);
+  const maxDailyDictionarySearches = isGuestDictionaryUser
+    ? 20
+    : isUnlimitedDictionary
+    ? Infinity
+    : currentTier === 'free'
+    ? resolvedFreePlanLimit
+    : currentPkg?.dailyDictionarySearchesLimit ?? (currentTier === 'silver' ? 100 : 50);
+  const canSearchDictionary = isUnlimitedDictionary
+    ? true
+    : dailyDictionarySearches < maxDailyDictionarySearches;
+
+  const hasSearchedWordToday = (wordKey: string): boolean => {
+    const clean = wordKey.trim().toLowerCase();
+    if (!clean) return false;
+    return searchedDictWordsToday.includes(clean);
+  };
+
+  const incrementDictionarySearch = (wordKey?: string): boolean => {
+    if (isUnlimitedDictionary) return true;
+    const today = getColomboDateKey();
+    const cleanWord = (wordKey || '').trim().toLowerCase();
+
+    if (cleanWord && searchedDictWordsToday.includes(cleanWord)) {
+      return true;
+    }
+
+    if (dailyDictionarySearches >= maxDailyDictionarySearches) {
+      return false;
+    }
+
+    const token = cleanWord || `__search_${dailyDictionarySearches + 1}`;
+    const nextWords = [...searchedDictWordsToday, token];
+    setSearchedDictWordsToday(nextWords);
+    safeSetItem(`eps_dict_device_words_${today}`, JSON.stringify(nextWords));
+    safeSetItem('eps_dict_search_v2_date', today);
+    safeSetItem('eps_dict_search_v2_count', nextWords.length.toString());
+
+    fetch('/api/dictionary/quota/increment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: deviceIdRef.current,
+        word: token,
+        limit: maxDailyDictionarySearches,
+      }),
+    }).catch(() => {});
+
+    return true;
+  };
+
+  // Dynamic Question bank limits
+  const canSolveQuestionToday = () => {
+    if (currentUser?.role === 'admin') {
+      return { allowed: true, remaining: 9999, max: 9999 };
+    }
+    const userTier = currentUser?.packageTier || 'free';
+    const pkg = packages.find((p) => p.tier === userTier);
+    const max =
+      pkg?.dailyQuestionsLimit ??
+      (userTier === 'free' ? 5 : userTier === 'silver' ? 20 : userTier === 'gold' ? 50 : 9999);
+
+    if (max >= 9999 || max === -1) {
+      return { allowed: true, remaining: 9999, max: 9999 };
+    }
+
+    if (!currentUser || currentUser.role === 'guest') {
+      const today = new Date().toISOString().split('T')[0];
+      const guestDone = parseInt(safeGetItem(`eps_guest_q_${today}`) || '0', 10);
+      return { allowed: guestDone < max, remaining: Math.max(0, max - guestDone), max };
+    }
+
+    const remaining = Math.max(0, max - (currentUser.dailyQuestionsSolvedToday || 0));
+    return {
+      allowed: remaining > 0,
+      remaining,
+      max,
+    };
+  };
+
+  const recordQuestionSolved = () => {
+    if (!currentUser) {
+      const today = new Date().toISOString().split('T')[0];
+      const guestDone = parseInt(safeGetItem(`eps_guest_q_${today}`) || '0', 10);
+      safeSetItem(`eps_guest_q_${today}`, (guestDone + 1).toString());
+      return;
+    }
+    setCurrentUser((prev) => {
+      if (!prev) return null;
+      const updatedUser: User = {
+        ...prev,
+        dailyQuestionsSolvedToday: prev.dailyQuestionsSolvedToday + 1,
+        totalQuestionsSolved: prev.totalQuestionsSolved + 1,
+        lastActiveDate: new Date().toISOString().split('T')[0],
+      };
+      if (updatedUser.role === 'student') {
+        supabase
+          .from('students')
+          .update({
+            daily_questions_solved_today: updatedUser.dailyQuestionsSolvedToday,
+            total_questions_solved: updatedUser.totalQuestionsSolved,
+            last_active_date: updatedUser.lastActiveDate,
+          })
+          .eq('id', updatedUser.id)
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] recordQuestionSolved error:', error);
+          });
+      }
+      return updatedUser;
+    });
+  };
+
+  // ==================== SECURE AUTHENTICATION VIA SUPABASE RPC ====================
+  const login = async (identifier: string, password: string): Promise<LoginResult> => {
+    const cleanIdentifier = identifier.trim();
+    const cleanPassword = password;
+
+    if (!cleanIdentifier || !cleanPassword) {
+      return { success: false, error: 'කරුණාකර Username (හෝ NIC/Email) සහ Password ඇතුළත් කරන්න.' };
+    }
+
+    try {
+      // 1. Verify against hidden admin_secrets table via RPC
+      const { data: adminRes, error: adminErr } = await supabase.rpc('verify_admin_login', {
+        p_username: cleanIdentifier,
+        p_password: cleanPassword,
+      });
+
+      if (!adminErr && adminRes?.success && adminRes?.user) {
+        const adminUser: User = {
+          id: adminRes.user.id,
+          name: adminRes.user.name || 'Administrator',
+          email: '',
+          whatsapp: '',
+          role: 'admin',
+          packageTier: 'premium',
+          packageValidUntil: 'unlimited',
+          username: adminRes.user.username,
+          dailyQuestionsSolvedToday: 0,
+          totalQuestionsSolved: 0,
+          lastActiveDate: new Date().toISOString().split('T')[0],
+        };
+        setCurrentUser(adminUser);
+        setActiveView('admin');
+        setNotification(`සාදරයෙන් පිළිගනිමු, ${adminUser.name}! Admin Panel විවෘත කරන ලදී.`);
+        refreshData();
+        return { success: true };
+      }
+
+      // 2. Verify against hidden student_credentials table via RPC
+      const { data: studentRes, error: studentErr } = await supabase.rpc('verify_student_login', {
+        p_identifier: cleanIdentifier,
+        p_password: cleanPassword,
+      });
+
+      if (!studentErr && studentRes?.success && studentRes?.student) {
+        const mapped = mapStudentFromDb(studentRes.student);
+        const { user: validStudent, expired } = checkPackageExpired(mapped);
+        if (expired) {
+          await supabase
+            .from('students')
+            .update({ package_tier: 'free', package_valid_until: 'expired' })
+            .eq('id', validStudent.id);
+        }
+
+        setCurrentUser(validStudent);
+        setUsers((prev) => {
+          const exists = prev.some((u) => u.id === validStudent.id);
+          return exists ? prev.map((u) => (u.id === validStudent.id ? validStudent : u)) : [validStudent, ...prev];
+        });
+        setActiveView('dashboard');
+        setNotification(
+          expired
+            ? `සාදරයෙන් පිළිගනිමු ${validStudent.name}! ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇති බැවින් Free Plan වෙත මාරු වී ඇත.`
+            : `සාදරයෙන් පිළිගනිමු, ${validStudent.name}!`
+        );
+        return { success: true };
+      }
+
+      if (!adminErr && !studentErr) {
+        return {
+          success: false,
+          error: 'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
+        };
+      }
+
+      return {
+        success: false,
+        error: 'පිවිසීම අසාර්ථකයි. කරුණාකර නිවැරදි තොරතුරු ඇතුළත් කර නැවත උත්සාහ කරන්න.',
+      };
+    } catch (err) {
+      console.error('[Auth] Login error:', err);
+      return {
+        success: false,
+        error: 'සේවාදායකය සමඟ සම්බන්ධ වීමේ දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න.',
+      };
+    }
+  };
+
+  const registerStudent = async (payload: RegisterPayload): Promise<LoginResult> => {
+    const cleanName = payload.name.trim();
+    const cleanNic = payload.nic.trim();
+    const cleanWhatsapp = payload.whatsapp.trim();
+    const cleanEmail = payload.email?.trim() || `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
+    const cleanPassword = payload.password?.trim() || cleanWhatsapp;
+    const studentId = `user_${Date.now()}`;
+
+    if (!cleanName || !cleanNic || !cleanWhatsapp) {
+      return { success: false, error: 'කරුණාකර නම, NIC අංකය සහ WhatsApp අංකය ඇතුළත් කරන්න.' };
+    }
+
+    try {
+      const { data, error } = await supabase.rpc('register_student_account', {
+        p_id: studentId,
+        p_name: cleanName,
+        p_nic: cleanNic,
+        p_whatsapp: cleanWhatsapp,
+        p_email: cleanEmail,
+        p_password: cleanPassword,
+      });
+
+      if (!error && data?.success && data?.student) {
+        const newStudent = mapStudentFromDb(data.student);
+        setUsers((prev) => [newStudent, ...prev]);
+        setCurrentUser(newStudent);
+        setActiveView('dashboard');
+        setNotification(`සාදරයෙන් පිළිගනිමු, ${newStudent.name}! ඔබගේ ගිණුම Supabase ඩේටාබේස් එකේ සුරකින ලදී.`);
+        return { success: true };
+      }
+
+      if (!error && data?.error) {
+        return { success: false, error: data.error };
+      }
+
+      return {
+        success: false,
+        error: error?.message || 'ලියාපදිංචි වීමේදී ඩේටාබේස් දෝෂයක් ඇති විය.',
+      };
+    } catch (err) {
+      console.error('[Auth] Register error:', err);
+      return { success: false, error: 'ලියාපදිංචි වීමේ දෝෂයකි. කරුණාකර නැවත උත්සාහ කරන්න.' };
+    }
+  };
+
+  const logout = () => {
+    setCurrentUser(null);
+    setActiveView('home');
+    setNotification('ගිණුමෙන් ඉවත් විය.');
+  };
+
+  const switchUserRole = (role: 'guest' | 'student', tier: PackageTier = 'premium') => {
+    if (role === 'guest') {
+      setCurrentUser(null);
+      setActiveView('home');
+      setNotification('Guest (ලියාපදිංචි නොවූ පරිශීලක) මාදිලියට මාරු විය.');
+    } else {
+      const student = users.find((u) => u.role === 'student' && u.packageTier === tier) ||
+        users.find((u) => u.role === 'student') || {
+          ...INITIAL_USERS[0],
+          packageTier: tier,
+        };
+      setCurrentUser(student);
+      setActiveView('dashboard');
+      setNotification(`සිසුවා (${tier.toUpperCase()} පැකේජය) Dashboard පෙරදසුන විවෘත විය.`);
+    }
+  };
+
+  // ==================== PAYMENT ORDER SUBMISSION (REAL SUPABASE + STORAGE + STUDENT RECORD) ====================
+  const submitPaymentOrder = async (orderData: SubmitOrderPayload): Promise<SubmitOrderResult> => {
+    const orderId = `ord_${Date.now()}`;
+    let finalSlipUrl = orderData.slipUrl;
+    let slipStoragePath: string | undefined;
+
+    try {
+      // 1. Upload raw file to Supabase Storage bucket 'payment-slips' if provided
+      if (orderData.slipRawFile) {
+        const fileExt = orderData.slipRawFile.name.split('.').pop()?.toLowerCase() || 'jpg';
+        const storagePath = `slips/${orderId}.${fileExt}`;
+
+        const { error: uploadErr } = await supabase.storage
+          .from('payment-slips')
+          .upload(storagePath, orderData.slipRawFile, {
+            cacheControl: '3600',
+            upsert: true,
+          });
+
+        if (!uploadErr) {
+          const { data: pubData } = supabase.storage.from('payment-slips').getPublicUrl(storagePath);
+          if (pubData?.publicUrl) {
+            finalSlipUrl = pubData.publicUrl;
+            slipStoragePath = storagePath;
+          }
+        } else {
+          console.warn('[Storage] Bucket upload failed, using compressed image fallback:', uploadErr.message);
+        }
+      }
+
+      const newOrder: PaymentOrder = {
+        id: orderId,
+        fullName: orderData.fullName.trim(),
+        whatsapp: orderData.whatsapp.trim(),
+        email: orderData.email.trim(),
+        nic: orderData.nic?.trim() || undefined,
+        city: orderData.city?.trim() || undefined,
+        packageTier: orderData.packageTier,
+        amount: orderData.amount,
+        paymentMethod: orderData.paymentMethod,
+        transactionId: orderData.transactionId.trim(),
+        slipUrl: finalSlipUrl,
+        slipStoragePath,
+        status: 'pending',
+        submittedAt: new Date().toISOString(),
+      };
+
+      // 2. Insert into payment_orders in Supabase (with automatic CHECK-constraint fallback if SQL not yet run)
+      const dbOrderPayload = mapOrderToDb(newOrder);
+      let { error: orderErr } = await supabase.from('payment_orders').insert(dbOrderPayload);
+
+      const cleanWaDigits = newOrder.whatsapp.replace(/\D/g, '');
+      const existingStudent =
+        (currentUser?.role === 'student' ? currentUser : undefined) ||
+        users.find(
+          (u) =>
+            u.whatsapp.replace(/\D/g, '') === cleanWaDigits ||
+            (newOrder.nic && u.username?.toLowerCase() === newOrder.nic.toLowerCase())
+        );
+
+      if (orderErr && newOrder.packageTier === 'video_course') {
+        const fallbackTier: 'silver' | 'gold' | 'premium' =
+          existingStudent &&
+          (existingStudent.packageTier === 'silver' ||
+            existingStudent.packageTier === 'gold' ||
+            existingStudent.packageTier === 'premium')
+            ? existingStudent.packageTier
+            : 'silver';
+        const taggedNotes = `${VIDEO_ORDER_MARKER} 60-Lesson Lifetime Video Course`;
+        const retryRes = await supabase.from('payment_orders').insert({
+          ...dbOrderPayload,
+          package_tier: fallbackTier,
+          admin_notes: taggedNotes,
+        });
+        orderErr = retryRes.error;
+        if (!orderErr) {
+          newOrder.adminNotes = taggedNotes;
+        }
+      }
+
+      if (orderErr) {
+        console.error('[Supabase] submitPaymentOrder insert error:', orderErr);
+        return {
+          success: false,
+          error: `ඩේටාබේස් දෝෂයකි: ${orderErr.message}`,
+        };
+      }
+
+      // 3. Immediately save/update student record in `students` + secret credentials in `student_credentials`
+      const studentId = existingStudent?.id || `user_${Date.now()}`;
+      const assignedInitialUsername = existingStudent?.username || newOrder.nic || newOrder.whatsapp;
+      const studentToSave: User = existingStudent
+        ? {
+            ...existingStudent,
+            name: newOrder.fullName || existingStudent.name,
+            email: newOrder.email || existingStudent.email,
+            whatsapp: newOrder.whatsapp || existingStudent.whatsapp,
+            username: assignedInitialUsername,
+          }
+        : {
+            id: studentId,
+            name: newOrder.fullName,
+            email: newOrder.email,
+            whatsapp: newOrder.whatsapp,
+            role: 'student',
+            packageTier: 'free',
+            packageValidUntil: 'pending',
+            videoPackageActive: false,
+            username: assignedInitialUsername,
+            dailyQuestionsSolvedToday: 0,
+            totalQuestionsSolved: 0,
+            lastActiveDate: new Date().toISOString().split('T')[0],
+          };
+
+      const { error: studentErr } = await supabase
+        .from('students')
+        .upsert(mapStudentToDb(studentToSave, hasStudentsVideoColumnRef.current));
+      if (!studentErr && !existingStudent) {
+        await supabase.rpc('upsert_student_credentials', {
+          p_student_id: studentToSave.id,
+          p_nic: newOrder.nic || '',
+          p_whatsapp: newOrder.whatsapp,
+          p_login_username: assignedInitialUsername,
+          p_password: newOrder.whatsapp,
+        });
+      }
+
+      setOrders((prev) => [newOrder, ...prev]);
+      setUsers((prev) => {
+        const exists = prev.some((u) => u.id === studentToSave.id);
+        return exists ? prev.map((u) => (u.id === studentToSave.id ? studentToSave : u)) : [studentToSave, ...prev];
+      });
+      if (currentUser && currentUser.id === studentToSave.id) {
+        setCurrentUser(studentToSave);
+      }
+
+      return { success: true, order: newOrder };
+    } catch (err: any) {
+      console.error('[Supabase] submitPaymentOrder exception:', err);
+      return {
+        success: false,
+        error: err?.message || 'ගෙවීම් විස්තර සුරැකීමේදී දෝෂයක් ඇති විය.',
+      };
+    }
+  };
+
+  // ==================== MARK PAYMENT SLIP AS VIEWED -> START 3-DAY AUTO-DELETE COUNTDOWN ====================
+  const markPaymentSlipViewed = async (orderId: string) => {
+    const order = orders.find((o) => o.id === orderId);
+    if (!order || !order.slipUrl) return;
+    // Keep the original first-viewed countdown once started so re-opening doesn't delay deletion
+    if (order.reviewedAt && order.slipDeleteAt) return;
+
+    const nowIso = order.reviewedAt || new Date().toISOString();
+    const deleteAtIso =
+      order.slipDeleteAt || new Date(new Date(nowIso).getTime() + 3 * 86400000).toISOString();
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId ? { ...o, reviewedAt: nowIso, slipDeleteAt: deleteAtIso } : o
+      )
+    );
+
+    const { error } = await supabase
+      .from('payment_orders')
+      .update({
+        reviewed_at: nowIso,
+        slip_delete_at: deleteAtIso,
+      })
+      .eq('id', orderId);
+
+    if (error) {
+      console.error('[Supabase] markPaymentSlipViewed update error:', error);
+    }
+  };
+
+  // ==================== APPROVE ORDER -> EXACT PACKAGE DURATION + 3-DAY SLIP AUTO-DELETE ====================
+  const approvePaymentOrder = async (orderId: string, assignedUsername?: string) => {
+    const order = orders.find((o) => o.id === orderId);
+    if (!order) return;
+
+    const cleanWaDigits = order.whatsapp.replace(/\D/g, '');
+    const existingLocal = users.find(
+      (u) =>
+        u.whatsapp.replace(/\D/g, '') === cleanWaDigits ||
+        (order.email && u.email && u.email === order.email) ||
+        (order.nic && u.username?.toLowerCase() === order.nic.toLowerCase())
+    );
+
+    // Also query DB directly in case student was created from another device
+    let dbStudentRow: any = null;
+    if (!existingLocal) {
+      const { data: matchedRows } = await supabase
+        .from('students')
+        .select('*')
+        .or(`whatsapp.eq.${order.whatsapp},username.eq.${order.nic || order.whatsapp}`)
+        .limit(1);
+      if (matchedRows && matchedRows.length > 0) {
+        dbStudentRow = matchedRows[0];
+      }
+    }
+
+    const dbStudentId = existingLocal?.id || dbStudentRow?.id;
+    const isExistingStudentAccount = Boolean(existingLocal || dbStudentRow);
+    const username =
+      assignedUsername ||
+      existingLocal?.username ||
+      dbStudentRow?.username ||
+      order.nic?.trim() ||
+      `eps_${order.fullName.split(' ')[0].toLowerCase()}_${Math.floor(100 + Math.random() * 900)}`;
+
+    const isVideoCourseOrder = order.packageTier === 'video_course';
+    const targetPkg = !isVideoCourseOrder ? packages.find((p) => p.tier === order.packageTier) : undefined;
+    const durationDays = isVideoCourseOrder
+      ? -1
+      : targetPkg?.durationDays ?? (order.packageTier === 'silver' ? 30 : order.packageTier === 'gold' ? 180 : -1);
+
+    const validity =
+      durationDays <= 0 || durationDays === -1
+        ? 'unlimited'
+        : new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0];
+
+    const nowIso = new Date().toISOString();
+    const reviewedIso = order.reviewedAt || nowIso;
+    const deleteAtIso =
+      order.slipDeleteAt || new Date(new Date(reviewedIso).getTime() + 3 * 86400000).toISOString();
+
+    // 1. Update payment_orders in Supabase
+    const { error: orderErr } = await supabase
+      .from('payment_orders')
+      .update({
+        status: 'approved',
+        approved_at: nowIso,
+        reviewed_at: reviewedIso,
+        slip_delete_at: deleteAtIso,
+        assigned_username: username,
+      })
+      .eq('id', orderId);
+
+    if (orderErr) {
+      console.error('[Supabase] approvePaymentOrder update error:', orderErr);
+      setNotification(`අනුමත කිරීමේදී දෝෂයක් ඇති විය: ${orderErr.message}`);
+      return;
+    }
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: 'approved',
+              approvedAt: nowIso,
+              reviewedAt: reviewedIso,
+              slipDeleteAt: deleteAtIso,
+              assignedUsername: username,
+            }
+          : o
+      )
+    );
+
+    const studentIdToSync = dbStudentId || `user_${Date.now()}`;
+    const baseExisting = existingLocal || (dbStudentRow ? mapStudentFromDb(dbStudentRow) : null);
+    const preservedTier: PackageTier = baseExisting?.packageTier || 'free';
+    const preservedValidUntil =
+      baseExisting?.packageValidUntil && baseExisting.packageValidUntil !== 'pending'
+        ? baseExisting.packageValidUntil
+        : 'unlimited';
+
+    const syncedStudent: User = baseExisting
+      ? {
+          ...baseExisting,
+          id: studentIdToSync,
+          name: order.fullName || baseExisting.name,
+          email: order.email || baseExisting.email,
+          whatsapp: order.whatsapp || baseExisting.whatsapp,
+          // Separate Video Course purchase preserves student's existing base plan (Free/Silver/Gold/Premium)
+          packageTier: isVideoCourseOrder ? preservedTier : (order.packageTier as PackageTier),
+          username,
+          packageValidUntil: isVideoCourseOrder ? preservedValidUntil : validity,
+          videoPackageActive: isVideoCourseOrder ? true : Boolean(baseExisting.videoPackageActive),
+        }
+      : {
+          id: studentIdToSync,
+          name: order.fullName,
+          email: order.email,
+          whatsapp: order.whatsapp,
+          role: 'student',
+          packageTier: isVideoCourseOrder ? 'free' : (order.packageTier as PackageTier),
+          username,
+          packageValidUntil: isVideoCourseOrder ? 'unlimited' : validity,
+          videoPackageActive: isVideoCourseOrder,
+          dailyQuestionsSolvedToday: 0,
+          totalQuestionsSolved: 0,
+          lastActiveDate: new Date().toISOString().split('T')[0],
+        };
+
+    const { error: stuErr } = await supabase
+      .from('students')
+      .upsert(mapStudentToDb(syncedStudent, hasStudentsVideoColumnRef.current));
+    if (stuErr) {
+      console.error('[Supabase] upsert approved student error:', stuErr);
+    } else {
+      if (isVideoCourseOrder && !hasStudentsVideoColumnRef.current) {
+        // Attempt direct column update in case SQL was just applied; ignore safely if missing
+        supabase
+          .from('students')
+          .update({ video_package_active: true })
+          .eq('id', syncedStudent.id)
+          .then(({ error }) => {
+            if (!error) hasStudentsVideoColumnRef.current = true;
+          });
+      }
+      if (!isExistingStudentAccount) {
+        await supabase.rpc('upsert_student_credentials', {
+          p_student_id: syncedStudent.id,
+          p_nic: order.nic || '',
+          p_whatsapp: order.whatsapp,
+          p_login_username: username,
+          p_password: order.whatsapp,
+        });
+      }
+    }
+
+    setUsers((prev) => {
+      const exists = prev.some((u) => u.id === syncedStudent.id);
+      return exists ? prev.map((u) => (u.id === syncedStudent.id ? syncedStudent : u)) : [syncedStudent, ...prev];
+    });
+
+    if (
+      currentUser &&
+      (currentUser.whatsapp === order.whatsapp || currentUser.email === order.email || currentUser.id === studentIdToSync)
+    ) {
+      setCurrentUser(syncedStudent);
+    }
+
+    if (isVideoCourseOrder) {
+      setNotification(
+        `ගෙවීම අනුමත විය! පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Lifetime Access) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
+      );
+    } else {
+      const durationDisplay = validity === 'unlimited' ? 'සදාකාලිකව (Lifetime)' : `${validity} දක්වා (දින ${durationDays})`;
+      setNotification(
+        `ගෙවීම අනුමත විය! ${order.packageTier.toUpperCase()} පැකේජය (${durationDisplay}) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
+      );
+    }
+  };
+
+  // ==================== REJECT ORDER -> 3-DAY SLIP AUTO-DELETE ====================
+  const rejectPaymentOrder = async (orderId: string, reason?: string) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    const notes = reason || 'Slip verification declined by admin.';
+    const reviewedIso = existingOrder?.reviewedAt || new Date().toISOString();
+    const deleteAtIso =
+      existingOrder?.slipDeleteAt ||
+      new Date(new Date(reviewedIso).getTime() + 3 * 86400000).toISOString();
+
+    const { error } = await supabase
+      .from('payment_orders')
+      .update({
+        status: 'rejected',
+        admin_notes: notes,
+        reviewed_at: reviewedIso,
+        slip_delete_at: deleteAtIso,
+      })
+      .eq('id', orderId);
+
+    if (error) {
+      console.error('[Supabase] rejectPaymentOrder error:', error);
+      setNotification(`ප්‍රතික්ෂේප කිරීමේදී දෝෂයක් ඇති විය: ${error.message}`);
+      return;
+    }
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              status: 'rejected',
+              adminNotes: notes,
+              reviewedAt: reviewedIso,
+              slipDeleteAt: deleteAtIso,
+            }
+          : o
+      )
+    );
+    setNotification('ඇණවුම ප්‍රතික්ෂේප විය. ස්ලිප් පත දින 3කට පසු ස්වයංක්‍රීයව මැකේ.');
+  };
+
+  // ==================== DICTIONARY CRUD ====================
+  const addDictionaryWord = (word: Omit<DictionaryWord, 'id' | 'dateAdded'>) => {
+    const newWord: DictionaryWord = {
+      ...word,
+      id: `dict_${Date.now()}`,
+      dateAdded: new Date().toISOString().split('T')[0],
+    };
+    setDictionaryWords((prev) => [newWord, ...prev]);
+    supabase
+      .from('dictionary_words')
+      .insert(mapDictToDb(newWord))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] addDictionaryWord error:', error);
+      });
+    setNotification('නව වචනය ඩික්ෂනරියට සාර්ථකව එක් කළා.');
+  };
+
+  const mergeAutoSavedDictionaryWord = (word: DictionaryWord) => {
+    if (!word?.korean || !word?.sinhala) return;
+    const normKorean = word.korean.trim().toLowerCase();
+    setDictionaryWords((prev) => {
+      if (prev.some((w) => w.id === word.id || w.korean.trim().toLowerCase() === normKorean)) {
+        return prev;
+      }
+      return [word, ...prev];
+    });
+    if (word.category) {
+      setDictionaryCategories((prev) =>
+        prev.includes(word.category) ? prev : [...prev, word.category]
+      );
+    }
+  };
+
+  const updateDictionaryWord = (id: string, updates: Partial<DictionaryWord>) => {
+    setDictionaryWords((prev) => {
+      const next = prev.map((w) => (w.id === id ? { ...w, ...updates } : w));
+      const updated = next.find((w) => w.id === id);
+      if (updated) {
+        supabase
+          .from('dictionary_words')
+          .upsert(mapDictToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateDictionaryWord error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification('වචනය සංශෝධනය කරන ලදී.');
+  };
+
+  const deleteDictionaryWord = (id: string) => {
+    setDictionaryWords((prev) => prev.filter((w) => w.id !== id));
+    supabase
+      .from('dictionary_words')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteDictionaryWord error:', error);
+      });
+    setNotification('වචනය ඩිලීට් කරන ලදී.');
+  };
+
+  // ==================== QUESTIONS CRUD ====================
+  const addQuestion = (q: Omit<Question, 'id'>) => {
+    const newQ: Question = {
+      ...q,
+      id: `q_${Date.now()}`,
+    };
+    setQuestions((prev) => [newQ, ...prev]);
+    supabase
+      .from('questions')
+      .insert(mapQuestionToDb(newQ))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] addQuestion error:', error);
+      });
+    setNotification('නව ප්‍රශ්නය ප්‍රශ්න බැංකුවට එක් කළා.');
+  };
+
+  const updateQuestion = (id: string, updates: Partial<Question>) => {
+    setQuestions((prev) => {
+      const next = prev.map((q) => (q.id === id ? { ...q, ...updates } : q));
+      const updated = next.find((q) => q.id === id);
+      if (updated) {
+        supabase
+          .from('questions')
+          .upsert(mapQuestionToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateQuestion error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification('ප්‍රශ්නය සංශෝධනය කරන ලදී.');
+  };
+
+  const deleteQuestion = (id: string) => {
+    setQuestions((prev) => prev.filter((q) => q.id !== id));
+    supabase
+      .from('questions')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteQuestion error:', error);
+      });
+    setNotification('ප්‍රශ්නය ඩිලීට් කරන ලදී.');
+  };
+
+  // ==================== EXAMS CRUD ====================
+  const createExam = (exam: Omit<UBTExam, 'id'>) => {
+    const newExam: UBTExam = {
+      ...exam,
+      id: `exam_${Date.now()}`,
+    };
+    setExams((prev) => [newExam, ...prev]);
+    supabase
+      .from('ubt_exams')
+      .insert(mapExamToDb(newExam))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] createExam error:', error);
+      });
+    setNotification('නව UBT විභාග පත්‍රය සාර්ථකව නිර්මාණය විය.');
+  };
+
+  const updateExam = (id: string, updates: Partial<UBTExam>) => {
+    setExams((prev) => {
+      const next = prev.map((e) => (e.id === id ? { ...e, ...updates } : e));
+      const updated = next.find((e) => e.id === id);
+      if (updated) {
+        supabase
+          .from('ubt_exams')
+          .upsert(mapExamToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateExam error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification('විභාග පත්‍රය යාවත්කාලීන කරන ලදී.');
+  };
+
+  const deleteExam = (id: string) => {
+    setExams((prev) => prev.filter((e) => e.id !== id));
+    supabase
+      .from('ubt_exams')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteExam error:', error);
+      });
+    setNotification('විභාග පත්‍රය ඉවත් කරන ලදී.');
+  };
+
+  const recordExamAttempt = (attempt: Omit<ExamAttempt, 'id' | 'date'>): ExamAttempt => {
+    const newAttempt: ExamAttempt = {
+      ...attempt,
+      id: `att_${Date.now()}`,
+      date: new Date().toISOString(),
+    };
+    setExamAttempts((prev) => [newAttempt, ...prev]);
+    supabase
+      .from('exam_attempts')
+      .insert(mapAttemptToDb(newAttempt))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] recordExamAttempt error:', error);
+      });
+    return newAttempt;
+  };
+
+  const persistBankAccountsToDb = (nextAccounts: BankAccount[]) => {
+    const primary = nextAccounts.find((a) => a.isActive) || nextAccounts[0];
+    const primaryQr = paymentQrMethodsRef.current.find((q) => q.isActive) || paymentQrMethodsRef.current[0];
+    if (primary) {
+      const nextSettings: BankSettings = {
+        bankName: primary.bankName,
+        accountName: primary.accountName,
+        accountNumber: primary.accountNumber,
+        branch: primary.branch,
+        qrCodeUrl: primaryQr?.qrCodeUrl || bankSettings.qrCodeUrl || primary.qrCodeUrl || '',
+        whatsappAdminNumber: '',
+        supportPhone: '',
+      };
+      setBankSettings(nextSettings);
+      supabase
+        .from('bank_settings')
+        .upsert(mapBankToDb(nextSettings))
+        .then(({ error }) => {
+          if (error) console.error('[Supabase] bank_settings sync error:', error);
+        });
+    }
+
+    supabase
+      .from('notification_ads')
+      .upsert({
+        id: 'eps_bank_accounts_store',
+        title: 'EPS Bank Accounts Store',
+        message: JSON.stringify(nextAccounts),
+        image_url: null,
+        action_text: null,
+        action_url: null,
+        target_placement: 'home',
+        type: 'info',
+        is_active: false,
+      })
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] bank_accounts store error:', error);
+      });
+  };
+
+  const addBankAccount = (account: Omit<BankAccount, 'id' | 'createdAt'>) => {
+    const newAcc: BankAccount = {
+      ...account,
+      id: `bank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    setBankAccounts((prev) => {
+      const next = [...prev, newAcc];
+      persistBankAccountsToDb(next);
+      return next;
+    });
+    setNotification('නව බැංකු ගිණුම ඩේටාබේස් එකට සාර්ථකව එක් කළා.');
+  };
+
+  const updateBankAccount = (id: string, updates: Partial<BankAccount>) => {
+    setBankAccounts((prev) => {
+      const next = prev.map((b) => (b.id === id ? { ...b, ...updates } : b));
+      persistBankAccountsToDb(next);
+      return next;
+    });
+    setNotification('බැංකු ගිණුම් තොරතුරු යාවත්කාලීන කර ඩේටාබේස් එකේ සුරැකුණි.');
+  };
+
+  const deleteBankAccount = (id: string) => {
+    setBankAccounts((prev) => {
+      const next = prev.filter((b) => b.id !== id);
+      persistBankAccountsToDb(next);
+      return next;
+    });
+    setNotification('බැංකු ගිණුම ඉවත් කරන ලදී.');
+  };
+
+  const persistPaymentQrMethodsToDb = (nextQrs: PaymentQrMethod[]) => {
+    const primaryQr = nextQrs.find((q) => q.isActive) || nextQrs[0];
+    setBankSettings((prev) => {
+      const nextSettings: BankSettings = {
+        ...prev,
+        qrCodeUrl: primaryQr?.qrCodeUrl || '',
+        whatsappAdminNumber: '',
+        supportPhone: '',
+      };
+      supabase
+        .from('bank_settings')
+        .upsert(mapBankToDb(nextSettings))
+        .then(({ error }) => {
+          if (error) console.error('[Supabase] bank_settings qr sync error:', error);
+        });
+      return nextSettings;
+    });
+
+    supabase
+      .from('notification_ads')
+      .upsert({
+        id: 'eps_payment_qr_store',
+        title: 'EPS Payment QR Store',
+        message: JSON.stringify(nextQrs),
+        image_url: null,
+        action_text: null,
+        action_url: null,
+        target_placement: 'home',
+        type: 'info',
+        is_active: false,
+      })
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] payment_qr store error:', error);
+      });
+  };
+
+  const addPaymentQrMethod = (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => {
+    const newQr: PaymentQrMethod = {
+      ...qr,
+      id: `qr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+    };
+    setPaymentQrMethods((prev) => {
+      const next = [...prev, newQr];
+      persistPaymentQrMethodsToDb(next);
+      return next;
+    });
+    setNotification('නව QR ගෙවීම් ක්‍රමය (.png) ඩේටාබේස් එකට සාර්ථකව එක් කළා.');
+  };
+
+  const updatePaymentQrMethod = (id: string, updates: Partial<PaymentQrMethod>) => {
+    setPaymentQrMethods((prev) => {
+      const next = prev.map((q) => (q.id === id ? { ...q, ...updates } : q));
+      persistPaymentQrMethodsToDb(next);
+      return next;
+    });
+    setNotification('QR ගෙවීම් ක්‍රමය යාවත්කාලීන කර ඩේටාබේස් එකේ සුරැකුණි.');
+  };
+
+  const deletePaymentQrMethod = (id: string) => {
+    setPaymentQrMethods((prev) => {
+      const next = prev.filter((q) => q.id !== id);
+      persistPaymentQrMethodsToDb(next);
+      return next;
+    });
+    setNotification('QR ගෙවීම් ක්‍රමය ඉවත් කරන ලදී.');
+  };
+
+  const updateBankSettings = (settings: Partial<BankSettings>) => {
+    setBankSettings((prev) => {
+      const next = { ...prev, ...settings, whatsappAdminNumber: '', supportPhone: '' };
+      supabase
+        .from('bank_settings')
+        .upsert(mapBankToDb(next))
+        .then(({ error }) => {
+          if (error) console.error('[Supabase] updateBankSettings error:', error);
+        });
+      return next;
+    });
+    setNotification('බැංකු සහ ගෙවීම් සැකසුම් යාවත්කාලීන විය.');
+  };
+
+  // ==================== CATEGORY ACTIONS ====================
+  const addDictionaryCategory = (category: string) => {
+    const trimmed = category.trim();
+    if (!trimmed) return;
+    if (!dictionaryCategories.includes(trimmed)) {
+      setDictionaryCategories((prev) => [...prev, trimmed]);
+      supabase
+        .from('dictionary_categories')
+        .upsert({ name: trimmed })
+        .then(({ error }) => {
+          if (error) console.error('[Supabase] addDictionaryCategory error:', error);
+        });
+      setNotification(`'${trimmed}' නව කාණ්ඩය සාර්ථකව එක් කළා.`);
+    }
+  };
+
+  const deleteDictionaryCategory = (category: string) => {
+    setDictionaryCategories((prev) => prev.filter((c) => c !== category));
+    supabase
+      .from('dictionary_categories')
+      .delete()
+      .eq('name', category)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteDictionaryCategory error:', error);
+      });
+    setNotification(`'${category}' කාණ්ඩය ඉවත් කරන ලදී.`);
+  };
+
+  // ==================== STUDENT ACTIONS ====================
+  const updateStudentUser = (id: string, updates: Partial<User>) => {
+    setUsers((prev) => {
+      const next = prev.map((u) => (u.id === id ? { ...u, ...updates } : u));
+      const updated = next.find((u) => u.id === id);
+      if (updated) {
+        supabase
+          .from('students')
+          .upsert(mapStudentToDb(updated, hasStudentsVideoColumnRef.current))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateStudentUser error:', error);
+          });
+      }
+      return next;
+    });
+    if (currentUser?.id === id) {
+      setCurrentUser((prev) => (prev ? { ...prev, ...updates } : null));
+    }
+    setNotification('සිසුවාගේ දත්ත සාර්ථකව සංශෝධනය කරන ලදී.');
+  };
+
+  const deleteStudentUser = (id: string) => {
+    setUsers((prev) => prev.filter((u) => u.id !== id));
+    supabase
+      .from('students')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteStudentUser error:', error);
+      });
+    if (currentUser?.id === id) {
+      setCurrentUser(null);
+    }
+    setNotification('සිසුවාගේ ගිණුම ඉවත් කරන ලදී.');
+  };
+
+  const upgradeStudentPackage = (id: string, tier: PackageTier, validUntil?: string) => {
+    const targetPkg = packages.find((p) => p.tier === tier);
+    const durationDays =
+      targetPkg?.durationDays ?? (tier === 'free' ? 0 : tier === 'silver' ? 30 : tier === 'gold' ? 180 : -1);
+
+    const validity =
+      validUntil ||
+      (durationDays <= 0 || durationDays === -1
+        ? 'unlimited'
+        : new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0]);
+
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === id
+          ? {
+              ...u,
+              packageTier: tier,
+              packageValidUntil: validity,
+            }
+          : u
+      )
+    );
+    supabase
+      .from('students')
+      .update({ package_tier: tier, package_valid_until: validity })
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] upgradeStudentPackage error:', error);
+      });
+
+    if (currentUser?.id === id) {
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              packageTier: tier,
+              packageValidUntil: validity,
+            }
+          : null
+      );
+    }
+    setNotification(`සිසුවාගේ පැකේජය ${tier.toUpperCase()} දක්වා සාර්ථකව මාරු කරන ලදී.`);
+  };
+
+  // ==================== SEPARATE PAID 60-LESSON VIDEO PACKAGE ACCESS HELPERS ====================
+  const studentHasVideoAccess = useCallback(
+    (user: User | null | undefined): boolean => {
+      if (!user) return false;
+      if (user.role === 'admin') return true;
+      if (user.videoPackageActive) return true;
+      const phoneTail = (user.whatsapp || '').replace(/\D/g, '').slice(-9);
+      const email = (user.email || '').trim().toLowerCase();
+      const username = (user.username || '').trim().toLowerCase();
+      return orders.some((o) => {
+        if (o.status !== 'approved' || o.packageTier !== 'video_course') return false;
+        const oTail = (o.whatsapp || '').replace(/\D/g, '').slice(-9);
+        const oEmail = (o.email || '').trim().toLowerCase();
+        const oUsername = (o.assignedUsername || '').trim().toLowerCase();
+        const oNic = (o.nic || '').trim().toLowerCase();
+        return (
+          (phoneTail && oTail === phoneTail) ||
+          (email && oEmail === email) ||
+          (username && (oUsername === username || oNic === username))
+        );
+      });
+    },
+    [orders]
+  );
+
+  const hasVideoPackageAccess = studentHasVideoAccess(currentUser);
+
+  const canDownloadPaidContent = useMemo(() => {
+    if (!currentUser) return false;
+    if (currentUser.role === 'admin') return true;
+    if (currentUser.role !== 'student') return false;
+    if (!['silver', 'gold', 'premium'].includes(currentUser.packageTier)) return false;
+    const validUntil = currentUser.packageValidUntil;
+    if (validUntil === 'expired' || validUntil === 'pending') return false;
+    if (!validUntil || validUntil === 'unlimited') return true;
+    const expiryMs = new Date(`${validUntil}T23:59:59`).getTime();
+    if (!Number.isNaN(expiryMs) && expiryMs < Date.now()) return false;
+    return true;
+  }, [currentUser]);
+
+  const hasPendingVideoOrder = Boolean(
+    currentUser &&
+      currentUser.role === 'student' &&
+      orders.some((o) => {
+        if (o.status !== 'pending' || o.packageTier !== 'video_course') return false;
+        const phoneTail = (currentUser.whatsapp || '').replace(/\D/g, '').slice(-9);
+        const email = (currentUser.email || '').trim().toLowerCase();
+        const username = (currentUser.username || '').trim().toLowerCase();
+        const oTail = (o.whatsapp || '').replace(/\D/g, '').slice(-9);
+        const oEmail = (o.email || '').trim().toLowerCase();
+        const oUsername = (o.assignedUsername || '').trim().toLowerCase();
+        const oNic = (o.nic || '').trim().toLowerCase();
+        return (
+          (phoneTail && oTail === phoneTail) ||
+          (email && oEmail === email) ||
+          (username && (oUsername === username || oNic === username))
+        );
+      })
+  );
+
+  const grantStudentVideoAccess = async (id: string, active: boolean) => {
+    const target = users.find((u) => u.id === id);
+    if (!target) return;
+
+    setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, videoPackageActive: active } : u)));
+    if (currentUser?.id === id) {
+      setCurrentUser((prev) => (prev ? { ...prev, videoPackageActive: active } : null));
+    }
+
+    // Try updating dedicated column on students table (succeeds once SQL migration is run)
+    const { error: colErr } = await supabase
+      .from('students')
+      .update({ video_package_active: active })
+      .eq('id', id);
+
+    if (!colErr) {
+      hasStudentsVideoColumnRef.current = true;
+    }
+
+    const adminGrantOrderId = `ord_vid_admin_${id}`;
+    if (active) {
+      const tierPrice =
+        target.packageTier === 'premium'
+          ? 3000
+          : target.packageTier === 'gold'
+          ? 4000
+          : target.packageTier === 'silver'
+          ? 5000
+          : 5500;
+      const nowIso = new Date().toISOString();
+      const adminGrantOrder: PaymentOrder = {
+        id: adminGrantOrderId,
+        fullName: target.name,
+        whatsapp: target.whatsapp,
+        email: target.email || `${target.whatsapp.replace(/\D/g, '')}@epssrilanka.lk`,
+        nic: target.username,
+        packageTier: 'video_course',
+        amount: tierPrice,
+        paymentMethod: 'bank',
+        transactionId: `ADMIN-VID-${Date.now().toString().slice(-6)}`,
+        status: 'approved',
+        submittedAt: nowIso,
+        approvedAt: nowIso,
+        reviewedAt: nowIso,
+        assignedUsername: target.username || target.whatsapp,
+        adminNotes: `${VIDEO_ORDER_MARKER} Admin manual unlock`,
+      };
+      setOrders((prev) => {
+        const filtered = prev.filter((o) => o.id !== adminGrantOrderId);
+        return [adminGrantOrder, ...filtered];
+      });
+      const payload = mapOrderToDb(adminGrantOrder);
+      const { error: ordErr } = await supabase.from('payment_orders').upsert(payload);
+      if (ordErr) {
+        const fbTier =
+          target.packageTier === 'silver' || target.packageTier === 'gold' || target.packageTier === 'premium'
+            ? target.packageTier
+            : 'silver';
+        await supabase.from('payment_orders').upsert({ ...payload, package_tier: fbTier });
+      }
+      setNotification(`${target.name} හට පාඩම් 60 වීඩියෝ පැකේජය (Lifetime) සක්‍රිය කරන ලදී!`);
+    } else {
+      // Revoke manual grant & approved video orders for this student
+      const phoneTail = (target.whatsapp || '').replace(/\D/g, '').slice(-9);
+      const matchingIds = orders
+        .filter(
+          (o) =>
+            o.packageTier === 'video_course' &&
+            o.status === 'approved' &&
+            (o.id === adminGrantOrderId || (phoneTail && o.whatsapp.replace(/\D/g, '').slice(-9) === phoneTail))
+        )
+        .map((o) => o.id);
+      if (matchingIds.length > 0) {
+        setOrders((prev) =>
+          prev.map((o) => (matchingIds.includes(o.id) ? { ...o, status: 'rejected' } : o))
+        );
+        await supabase
+          .from('payment_orders')
+          .update({ status: 'rejected', admin_notes: `${VIDEO_ORDER_MARKER} Revoked by admin` })
+          .in('id', matchingIds);
+      }
+      setNotification(`${target.name} ගේ පාඩම් 60 වීඩියෝ පැකේජ ප්‍රවේශය ඉවත් කරන ලදී.`);
+    }
+  };
+
+  // ==================== REVIEWS HANDLERS ====================
+  const addReview = (rev: Omit<StudentReview, 'id' | 'date'>) => {
+    const newRev: StudentReview = {
+      ...rev,
+      id: `rev_${Date.now()}`,
+      date: new Date().toISOString().split('T')[0],
+    };
+    setReviews((prev) => [newRev, ...prev]);
+    supabase
+      .from('student_reviews')
+      .insert(mapReviewToDb(newRev))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] addReview error:', error);
+      });
+    setNotification('ඔබගේ ඇගයීම සාර්ථකව ඇතුළත් කරන ලදී. ස්තූතියි!');
+  };
+
+  const updateReview = (id: string, updates: Partial<StudentReview>) => {
+    setReviews((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, ...updates } : r));
+      const updated = next.find((r) => r.id === id);
+      if (updated) {
+        supabase
+          .from('student_reviews')
+          .upsert(mapReviewToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateReview error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification('ඇගයීම සාර්ථකව යාවත්කාලීන කරන ලදී.');
+  };
+
+  const deleteReview = (id: string) => {
+    setReviews((prev) => prev.filter((r) => r.id !== id));
+    supabase
+      .from('student_reviews')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteReview error:', error);
+      });
+    setNotification('ඇගයීම ඉවත් කරන ලදී.');
+  };
+
+  const toggleReviewVisibility = (id: string) => {
+    setReviews((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, isVisible: !r.isVisible } : r));
+      const updated = next.find((r) => r.id === id);
+      if (updated) {
+        supabase
+          .from('student_reviews')
+          .update({ is_visible: updated.isVisible })
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] toggleReviewVisibility error:', error);
+          });
+      }
+      return next;
+    });
+  };
+
+  // ==================== BANNER ADS HANDLERS ====================
+  const addBannerAd = (ad: Omit<BannerAd, 'id'>) => {
+    const newAd: BannerAd = {
+      ...ad,
+      id: `banner_${Date.now()}`,
+    };
+    setBannerAds((prev) => [...prev, newAd]);
+    supabase
+      .from('banner_ads')
+      .insert(mapBannerToDb(newAd))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] addBannerAd error:', error);
+      });
+    setNotification('බැනර් දැන්වීම සාර්ථකව එක් කරන ලදී.');
+  };
+
+  const updateBannerAd = (id: string, updates: Partial<BannerAd>) => {
+    setBannerAds((prev) => {
+      const next = prev.map((b) => (b.id === id ? { ...b, ...updates } : b));
+      const updated = next.find((b) => b.id === id);
+      if (updated) {
+        supabase
+          .from('banner_ads')
+          .upsert(mapBannerToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateBannerAd error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification('බැනර් දැන්වීම යාවත්කාලීන කරන ලදී.');
+  };
+
+  const deleteBannerAd = (id: string) => {
+    setBannerAds((prev) => prev.filter((b) => b.id !== id));
+    supabase
+      .from('banner_ads')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteBannerAd error:', error);
+      });
+    setNotification('බැනර් දැන්වීම ඉවත් කරන ලදී.');
+  };
+
+  const toggleBannerAdActive = (id: string) => {
+    setBannerAds((prev) => {
+      const next = prev.map((b) => (b.id === id ? { ...b, isActive: !b.isActive } : b));
+      const updated = next.find((b) => b.id === id);
+      if (updated) {
+        supabase
+          .from('banner_ads')
+          .update({ is_active: updated.isActive })
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] toggleBannerAdActive error:', error);
+          });
+      }
+      return next;
+    });
+  };
+
+  // ==================== POPUP ADS HANDLERS ====================
+  const addPopupAd = (ad: Omit<PopupAd, 'id'>) => {
+    const newPopup: PopupAd = {
+      ...ad,
+      id: `popup_${Date.now()}`,
+    };
+    setPopupAds((prev) => [...prev, newPopup]);
+    supabase
+      .from('popup_ads')
+      .insert(mapPopupToDb(newPopup))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] addPopupAd error:', error);
+      });
+    setNotification('Popup දැන්වීම සාර්ථකව එක් කරන ලදී.');
+  };
+
+  const updatePopupAd = (id: string, updates: Partial<PopupAd>) => {
+    setPopupAds((prev) => {
+      const next = prev.map((p) => (p.id === id ? { ...p, ...updates } : p));
+      const updated = next.find((p) => p.id === id);
+      if (updated) {
+        supabase
+          .from('popup_ads')
+          .upsert(mapPopupToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updatePopupAd error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification('Popup දැන්වීම යාවත්කාලීන කරන ලදී.');
+  };
+
+  const deletePopupAd = (id: string) => {
+    setPopupAds((prev) => prev.filter((p) => p.id !== id));
+    supabase
+      .from('popup_ads')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deletePopupAd error:', error);
+      });
+    setNotification('Popup දැන්වීම ඉවත් කරන ලදී.');
+  };
+
+  const togglePopupAdActive = (id: string) => {
+    setPopupAds((prev) => {
+      const next = prev.map((p) => (p.id === id ? { ...p, isActive: !p.isActive } : p));
+      const updated = next.find((p) => p.id === id);
+      if (updated) {
+        supabase
+          .from('popup_ads')
+          .update({ is_active: updated.isActive })
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] togglePopupAdActive error:', error);
+          });
+      }
+      return next;
+    });
+  };
+
+  // ==================== NOTIFICATION ADS HANDLERS ====================
+  const addNotificationAd = (ad: Omit<NotificationAd, 'id'>) => {
+    const newNotif: NotificationAd = {
+      ...ad,
+      id: `notif_${Date.now()}`,
+    };
+    setNotificationAds((prev) => [...prev, newNotif]);
+    supabase
+      .from('notification_ads')
+      .insert(mapNotifToDb(newNotif))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] addNotificationAd error:', error);
+      });
+    setNotification('දැනුම්දීමේ දැන්වීම සාර්ථකව එක් කරන ලදී.');
+  };
+
+  const updateNotificationAd = (id: string, updates: Partial<NotificationAd>) => {
+    setNotificationAds((prev) => {
+      const next = prev.map((n) => (n.id === id ? { ...n, ...updates } : n));
+      const updated = next.find((n) => n.id === id);
+      if (updated) {
+        supabase
+          .from('notification_ads')
+          .upsert(mapNotifToDb(updated))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateNotificationAd error:', error);
+          });
+      }
+      return next;
+    });
+    setNotification('දැනුම්දීමේ දැන්වීම යාවත්කාලීන කරන ලදී.');
+  };
+
+  const deleteNotificationAd = (id: string) => {
+    setNotificationAds((prev) => prev.filter((n) => n.id !== id));
+    supabase
+      .from('notification_ads')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteNotificationAd error:', error);
+      });
+    setNotification('දැනුම්දීමේ දැන්වීම ඉවත් කරන ලදී.');
+  };
+
+  const toggleNotificationAdActive = (id: string) => {
+    setNotificationAds((prev) => {
+      const next = prev.map((n) => (n.id === id ? { ...n, isActive: !n.isActive } : n));
+      const updated = next.find((n) => n.id === id);
+      if (updated) {
+        supabase
+          .from('notification_ads')
+          .update({ is_active: updated.isActive })
+          .eq('id', id)
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] toggleNotificationAdActive error:', error);
+          });
+      }
+      return next;
+    });
+  };
+
+  // ==================== STUDY RESOURCES (PDF + AUDIO + ACCESS TIERS) HANDLERS ====================
+  const syncStudyResourceUpsert = (item: StudyResource) => {
+    if (hasDedicatedResourceTableRef.current) {
+      supabase
+        .from('study_resources')
+        .upsert(mapStudyResourceToTable(item, hasResourceCategoryColumnRef.current))
+        .then(({ error }) => {
+          if (error) {
+            if (hasResourceCategoryColumnRef.current && String(error.message || '').includes('category')) {
+              hasResourceCategoryColumnRef.current = false;
+              supabase
+                .from('study_resources')
+                .upsert(mapStudyResourceToTable(item, false))
+                .then(() => {});
+            } else {
+              console.error('[Supabase] study_resources upsert error:', error);
+            }
+          }
+        });
+    }
+    supabase
+      .from('notification_ads')
+      .upsert(mapStudyResourceToDb(item))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] studyResource sync error:', error);
+      });
+  };
+
+  const addStudyResource = (res: Omit<StudyResource, 'id' | 'dateAdded'>) => {
+    const newRes: StudyResource = {
+      ...res,
+      id: `res_${Date.now()}`,
+      dateAdded: new Date().toISOString().split('T')[0],
+    };
+    setStudyResources((prev) => [newRes, ...prev]);
+    syncStudyResourceUpsert(newRes);
+    setNotification('PDF සහ ශබ්ද පට සම්පත සාර්ථකව එක් කරන ලදී.');
+  };
+
+  const updateStudyResource = (id: string, updates: Partial<StudyResource>) => {
+    setStudyResources((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, ...updates } : r));
+      const updated = next.find((r) => r.id === id);
+      if (updated) syncStudyResourceUpsert(updated);
+      return next;
+    });
+    setNotification('PDF සහ ශබ්ද පට සම්පත යාවත්කාලීන කරන ලදී.');
+  };
+
+  const deleteStudyResource = (id: string) => {
+    setStudyResources((prev) => prev.filter((r) => r.id !== id));
+    if (hasDedicatedResourceTableRef.current) {
+      supabase.from('study_resources').delete().eq('id', id).then(() => {});
+    }
+    supabase
+      .from('notification_ads')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteStudyResource error:', error);
+      });
+    setNotification('PDF සහ ශබ්ද පට සම්පත ඉවත් කරන ලදී.');
+  };
+
+  const toggleStudyResourceActive = (id: string) => {
+    setStudyResources((prev) => {
+      const next = prev.map((r) => (r.id === id ? { ...r, isActive: !r.isActive } : r));
+      const updated = next.find((r) => r.id === id);
+      if (updated) syncStudyResourceUpsert(updated);
+      return next;
+    });
+  };
+
+  // ==================== 60-LESSON VIDEO PACKAGES (GOOGLE DRIVE + TIER ACCESS) HANDLERS ====================
+  const syncVideoPackageUpsert = (item: VideoPackage) => {
+    if (hasDedicatedVideoTableRef.current) {
+      supabase
+        .from('video_packages')
+        .upsert(mapVideoPackageToTable(item))
+        .then(({ error }) => {
+          if (error) console.error('[Supabase] video_packages upsert error:', error);
+        });
+    }
+    supabase
+      .from('notification_ads')
+      .upsert(mapVideoPackageToDb(item))
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] videoPackage sync error:', error);
+      });
+  };
+
+  const addVideoPackage = (pkg: Omit<VideoPackage, 'id' | 'dateAdded'>) => {
+    const newPkg: VideoPackage = {
+      ...pkg,
+      id: `vid_${Date.now()}`,
+      dateAdded: new Date().toISOString().split('T')[0],
+    };
+    setVideoPackages((prev) => [newPkg, ...prev]);
+    syncVideoPackageUpsert(newPkg);
+    setNotification('වීඩියෝ පැකේජය සාර්ථකව එක් කරන ලදී.');
+  };
+
+  const updateVideoPackage = (id: string, updates: Partial<VideoPackage>) => {
+    setVideoPackages((prev) => {
+      const next = prev.map((v) => (v.id === id ? { ...v, ...updates } : v));
+      const updated = next.find((v) => v.id === id);
+      if (updated) syncVideoPackageUpsert(updated);
+      return next;
+    });
+    setNotification('වීඩියෝ පැකේජය යාවත්කාලීන කරන ලදී.');
+  };
+
+  const deleteVideoPackage = (id: string) => {
+    setVideoPackages((prev) => prev.filter((v) => v.id !== id));
+    if (hasDedicatedVideoTableRef.current) {
+      supabase.from('video_packages').delete().eq('id', id).then(() => {});
+    }
+    supabase
+      .from('notification_ads')
+      .delete()
+      .eq('id', id)
+      .then(({ error }) => {
+        if (error) console.error('[Supabase] deleteVideoPackage error:', error);
+      });
+    setNotification('වීඩියෝ පැකේජය ඉවත් කරන ලදී.');
+  };
+
+  const toggleVideoPackageActive = (id: string) => {
+    setVideoPackages((prev) => {
+      const next = prev.map((v) => (v.id === id ? { ...v, isActive: !v.isActive } : v));
+      const updated = next.find((v) => v.id === id);
+      if (updated) syncVideoPackageUpsert(updated);
+      return next;
+    });
+  };
+
+  return (
+    <AppContext.Provider
+      value={{
+        currentUser,
+        users,
+        orders,
+        dictionaryWords,
+        questions,
+        exams,
+        examAttempts,
+        bankSettings,
+        bankAccounts,
+        addBankAccount,
+        updateBankAccount,
+        deleteBankAccount,
+        paymentQrMethods,
+        addPaymentQrMethod,
+        updatePaymentQrMethod,
+        deletePaymentQrMethod,
+        packages,
+        updatePackageConfig,
+        liveMembersCount,
+        reviews,
+        addReview,
+        updateReview,
+        deleteReview,
+        toggleReviewVisibility,
+        bannerAds,
+        addBannerAd,
+        updateBannerAd,
+        deleteBannerAd,
+        toggleBannerAdActive,
+        popupAds,
+        addPopupAd,
+        updatePopupAd,
+        deletePopupAd,
+        togglePopupAdActive,
+        notificationAds,
+        addNotificationAd,
+        updateNotificationAd,
+        deleteNotificationAd,
+        toggleNotificationAdActive,
+        studyResources,
+        addStudyResource,
+        updateStudyResource,
+        deleteStudyResource,
+        toggleStudyResourceActive,
+        videoPackages,
+        addVideoPackage,
+        updateVideoPackage,
+        deleteVideoPackage,
+        toggleVideoPackageActive,
+        activeView,
+        setActiveView,
+        activeExamId,
+        setActiveExamId,
+        activeModal,
+        setActiveModal,
+        selectedCheckoutPackage,
+        setSelectedCheckoutPackage,
+        viewingSlipUrl,
+        setViewingSlipUrl,
+        hasVideoPackageAccess,
+        hasPendingVideoOrder,
+        studentHasVideoAccess,
+        canDownloadPaidContent,
+        dailyDictionarySearches,
+        maxDailyDictionarySearches,
+        incrementDictionarySearch,
+        hasSearchedWordToday,
+        canSearchDictionary,
+        canSolveQuestionToday,
+        recordQuestionSolved,
+        login,
+        registerStudent,
+        logout,
+        switchUserRole,
+        submitPaymentOrder,
+        markPaymentSlipViewed,
+        approvePaymentOrder,
+        rejectPaymentOrder,
+        refreshData,
+        addDictionaryWord,
+        mergeAutoSavedDictionaryWord,
+        updateDictionaryWord,
+        deleteDictionaryWord,
+        addQuestion,
+        updateQuestion,
+        deleteQuestion,
+        createExam,
+        updateExam,
+        deleteExam,
+        recordExamAttempt,
+        updateBankSettings,
+        dictionaryCategories,
+        addDictionaryCategory,
+        deleteDictionaryCategory,
+        updateStudentUser,
+        deleteStudentUser,
+        upgradeStudentPackage,
+        grantStudentVideoAccess,
+        notification,
+        setNotification,
+        isDbSyncing,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+export const useApp = () => {
+  const context = useContext(AppContext);
+  if (!context) {
+    throw new Error('useApp must be used within an AppProvider');
+  }
+  return context;
+};
