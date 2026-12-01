@@ -39,24 +39,26 @@ export const PackagesSection: React.FC = () => {
             return (
               <div
                 key={pkg.tier}
-                className={`relative rounded-2xl p-6 flex flex-col justify-between transition-all ${
+                className={`relative rounded-2xl p-4 sm:p-6 flex flex-col justify-between transition-all ${
+                  pkg.isPopular ? 'mt-3 md:mt-0' : ''
+                } ${
                   isPremium
-                    ? 'bg-gradient-to-b from-[#092B63] to-[#0A1E3F] text-white shadow-xl ring-2 ring-[#C51D3A] ring-offset-2 scale-102'
+                    ? 'bg-[#092B63] bg-gradient-to-b from-[#092B63] to-[#0A1E3F] text-white shadow-xl ring-2 ring-[#C51D3A] ring-offset-2 lg:scale-[1.02]'
                     : isFree
-                    ? 'bg-slate-50/70 border border-slate-200 text-slate-900 hover:border-slate-300'
+                    ? 'bg-slate-50 border border-slate-200 text-slate-900 hover:border-slate-300'
                     : 'bg-white border border-slate-200 text-slate-900 hover:border-blue-300 hover:shadow-md'
                 }`}
               >
                 {/* Popular / Best Value Ribbon */}
                 {pkg.isPopular && (
-                  <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-[#C51D3A] text-white text-[11px] font-black uppercase tracking-wider px-3.5 py-1 rounded-full shadow-md flex items-center gap-1">
-                    <Flame className="w-3.5 h-3.5 text-amber-300" />
-                    <span>වැඩිම වාසිය • BEST VALUE</span>
+                  <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-[#C51D3A] text-white text-[10px] sm:text-[11px] font-black uppercase tracking-wider px-3 sm:px-3.5 py-1 rounded-full shadow-md flex items-center gap-1 whitespace-nowrap max-w-[92%]">
+                    <Flame className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                    <span className="truncate">වැඩිම වාසිය • BEST VALUE</span>
                   </div>
                 )}
 
                 <div>
-                  <div className="flex items-center justify-between mb-3 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-3 pt-1">
                     <span
                       className={`text-xs font-bold uppercase tracking-wider ${
                         isPremium ? 'text-amber-300' : 'text-slate-500'
@@ -94,7 +96,7 @@ export const PackagesSection: React.FC = () => {
                   <div className="mb-6">
                     {hasDiscount && (
                       <div className="flex items-center gap-2 mb-0.5">
-                        <span className={`text-xs line-through ${isPremium ? 'text-slate-400' : 'text-slate-400'}`}>
+                        <span className={`text-xs line-through ${isPremium ? 'text-slate-200' : 'text-slate-500'}`}>
                           රු. {pkg.regularPrice.toLocaleString()}
                         </span>
                         {pkg.discountPercentage ? (
@@ -123,22 +125,22 @@ export const PackagesSection: React.FC = () => {
                   </div>
 
                   {/* Limits Badge Card */}
-                  <div className={`p-3 rounded-xl mb-4 text-[11px] space-y-1 ${
+                  <div className={`p-3 rounded-xl mb-4 text-[11px] space-y-1.5 ${
                     isPremium ? 'bg-white/10 text-blue-100' : 'bg-slate-100 text-slate-700'
                   }`}>
-                    <div className="flex justify-between">
+                    <div className="flex flex-wrap justify-between gap-1.5">
                       <span>දිනකට ප්‍රශ්න:</span>
                       <strong className="font-bold">
                         {pkg.dailyQuestionsLimit >= 9999 ? 'Unlimited' : `${pkg.dailyQuestionsLimit} බැගින්`}
                       </strong>
                     </div>
-                    <div className="flex justify-between">
+                    <div className="flex flex-wrap justify-between gap-1.5">
                       <span>UBT විභාග:</span>
                       <strong className="font-bold">
                         {pkg.dailyUbtExamsLimit >= 9999 ? 'Unlimited' : `${pkg.dailyUbtExamsLimit}ක් / දිනකට`}
                       </strong>
                     </div>
-                    <div className="flex justify-between">
+                    <div className="flex flex-wrap justify-between gap-1.5">
                       <span>Dictionary සෙවුම්:</span>
                       <strong className="font-bold">
                         {pkg.dailyDictionarySearchesLimit >= 9999 ? 'Unlimited' : `${pkg.dailyDictionarySearchesLimit}ක්`}
@@ -186,7 +188,7 @@ export const PackagesSection: React.FC = () => {
                 ) : (
                   <button
                     onClick={() => handleSelectPackage(pkg.tier as 'silver' | 'gold')}
-                    className="mt-8 w-full py-2.5 px-4 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50/70 border border-blue-200 hover:bg-blue-100 transition-colors shadow-2xs cursor-pointer"
+                    className="mt-8 w-full py-2.5 px-4 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors shadow-2xs cursor-pointer"
                   >
                     {pkg.name} ලබාගන්න →
                   </button>
@@ -197,9 +199,9 @@ export const PackagesSection: React.FC = () => {
         </div>
 
         {/* Dedicated Separate Paid Lifetime Package: 60-Lesson Video Course */}
-        <div className="mt-10 rounded-3xl bg-linear-to-r from-[#092B63] via-[#0f387d] to-[#0A1E3F] text-white p-6 sm:p-8 shadow-xl border border-blue-900/60">
+        <div className="mt-10 rounded-3xl bg-[#092B63] bg-linear-to-r from-[#092B63] via-[#0f387d] to-[#0A1E3F] text-white p-4 sm:p-8 shadow-xl border border-blue-900/60">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-            <div className="space-y-3 flex-1">
+            <div className="space-y-3 flex-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black uppercase tracking-wider">
                   <Film className="w-3.5 h-3.5" />
@@ -210,7 +212,7 @@ export const PackagesSection: React.FC = () => {
                 </span>
               </div>
 
-              <h3 className="text-2xl sm:text-3xl font-black tracking-tight">
+              <h3 className="text-xl sm:text-3xl font-black tracking-tight">
                 පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය —{' '}
                 <span className="text-amber-300">Life Time රු. {VIDEO_COURSE_PRICES.premium.toLocaleString()}ක් පමණයි!</span>
               </h3>
@@ -227,32 +229,32 @@ export const PackagesSection: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
                 <div className="rounded-xl bg-white/10 border border-white/15 p-3">
                   <div className="text-[11px] text-blue-200 font-bold">නොමිලේ (Free) සිසුන්ට</div>
-                  <div className="text-lg font-black text-white tabular-nums">
+                  <div className="text-base sm:text-lg font-black text-white tabular-nums">
                     රු. {VIDEO_COURSE_PRICES.free.toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-xl bg-white/10 border border-white/15 p-3">
                   <div className="text-[11px] text-blue-200 font-bold">Silver සිසුන්ට</div>
-                  <div className="text-lg font-black text-white tabular-nums">
+                  <div className="text-base sm:text-lg font-black text-white tabular-nums">
                     රු. {VIDEO_COURSE_PRICES.silver.toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-xl bg-white/10 border border-white/15 p-3">
                   <div className="text-[11px] text-blue-200 font-bold">Gold සිසුන්ට</div>
-                  <div className="text-lg font-black text-white tabular-nums">
+                  <div className="text-base sm:text-lg font-black text-white tabular-nums">
                     රු. {VIDEO_COURSE_PRICES.gold.toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-xl bg-amber-400/20 border border-amber-300/60 p-3">
                   <div className="text-[11px] text-amber-200 font-extrabold">Premium සිසුන්ට</div>
-                  <div className="text-lg font-black text-amber-300 tabular-nums">
+                  <div className="text-base sm:text-lg font-black text-amber-300 tabular-nums">
                     රු. {VIDEO_COURSE_PRICES.premium.toLocaleString()}
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="lg:w-72 shrink-0 bg-white/10 border border-white/15 rounded-2xl p-5 space-y-4">
+            <div className="w-full lg:w-72 shrink-0 bg-white/10 border border-white/15 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="space-y-1.5 text-xs text-blue-100">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />

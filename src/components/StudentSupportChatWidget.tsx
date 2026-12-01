@@ -469,13 +469,13 @@ export const StudentSupportChatWidget: React.FC = () => {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-40 flex flex-col items-end gap-3">
+    <div className="fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-40 flex flex-col items-end gap-2.5 sm:gap-3 max-w-[calc(100vw-1.5rem)]">
       {/* Floating Live Support Chat Window */}
       {isOpen && (
         <div
           role="dialog"
           aria-label="Live Support Chat"
-          className="w-[360px] sm:w-[400px] max-w-[calc(100vw-2rem)] h-[530px] max-h-[calc(100vh-6rem)] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          className="w-[calc(100vw-1.5rem)] sm:w-[400px] max-w-[400px] h-[min(530px,calc(100dvh-5.5rem))] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
         >
           {/* Chat Header */}
           <div className="bg-[#092B63] text-white px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
@@ -654,7 +654,7 @@ export const StudentSupportChatWidget: React.FC = () => {
               <div className="flex-1 overflow-y-auto px-4 py-3 bg-slate-50 space-y-3">
                 {/* Session Started Meta */}
                 {session && (
-                  <div className="text-center text-[11px] text-slate-400 font-medium tabular-nums py-1">
+                  <div className="text-center text-[11px] text-slate-600 font-medium tabular-nums py-1">
                     නව සෙෂන් එක ආරම්භ කළේ · {formatChatTime(session.startedAt)}
                     {!isConnected && ' · Reconnecting...'}
                   </div>
@@ -692,7 +692,7 @@ export const StudentSupportChatWidget: React.FC = () => {
                           <div>{m.message}</div>
                           <div
                             className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${
-                              isMine ? 'text-blue-200' : 'text-slate-400'
+                              isMine ? 'text-blue-100' : 'text-slate-600'
                             }`}
                           >
                             <span>{formatChatTime(m.createdAt)}</span>
@@ -745,7 +745,7 @@ export const StudentSupportChatWidget: React.FC = () => {
                   onBlur={() => emitTyping(false)}
                   placeholder="ඔබගේ පණිවිඩය ටයිප් කරන්න..."
                   maxLength={1500}
-                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#092B63]"
+                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-[#092B63]"
                 />
                 <button
                   type="submit"
@@ -766,7 +766,7 @@ export const StudentSupportChatWidget: React.FC = () => {
         type="button"
         onClick={handleToggleChat}
         aria-label="සජීවී චැට් සහය"
-        className="h-12 px-4 rounded-full bg-[#092B63] hover:bg-[#164B9B] text-white shadow-xl border border-blue-800 flex items-center gap-2.5 text-xs font-extrabold transition-transform active:scale-95 cursor-pointer whitespace-nowrap"
+        className="h-11 sm:h-12 px-3.5 sm:px-4 rounded-full bg-[#092B63] hover:bg-[#164B9B] text-white shadow-xl border border-blue-800 flex items-center gap-2 sm:gap-2.5 text-xs font-extrabold transition-transform active:scale-95 cursor-pointer whitespace-nowrap max-w-full"
       >
         <Headphones className="w-4 h-4 text-amber-300 shrink-0" />
         <span>සජීවී සහය (Live Chat)</span>

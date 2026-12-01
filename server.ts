@@ -216,6 +216,60 @@ function getMediaMimeType(ext: string): string {
   }
 }
 
+function sniffMediaMimeFromHead(
+  headBytes: Buffer,
+  contentType: string,
+  filename: string,
+  kind: 'audio' | 'video'
+): string {
+  const ext = (path.posix.extname(filename || '').replace('.', '') || '').toLowerCase();
+  if (ext) {
+    const byExt = getMediaMimeType(ext);
+    if (byExt !== 'application/octet-stream') return byExt;
+  }
+
+  const ct = (contentType || '').split(';')[0].trim().toLowerCase();
+  if (ct.startsWith('audio/') || ct.startsWith('video/')) {
+    return ct;
+  }
+
+  if (headBytes && headBytes.length >= 12) {
+    if (
+      (headBytes[0] === 0x49 && headBytes[1] === 0x44 && headBytes[2] === 0x33) ||
+      (headBytes[0] === 0xff && (headBytes[1] & 0xe0) === 0xe0)
+    ) {
+      return 'audio/mpeg';
+    }
+    if (headBytes.toString('ascii', 0, 4) === 'OggS') {
+      return 'audio/ogg';
+    }
+    if (
+      headBytes.toString('ascii', 0, 4) === 'RIFF' &&
+      headBytes.toString('ascii', 8, 12) === 'WAVE'
+    ) {
+      return 'audio/wav';
+    }
+    if (headBytes.toString('ascii', 0, 4) === 'fLaC') {
+      return 'audio/flac';
+    }
+    if (headBytes.toString('ascii', 4, 8) === 'ftyp') {
+      const brand = headBytes.toString('ascii', 8, 12).toLowerCase();
+      if (kind === 'audio' || brand.startsWith('m4a')) return 'audio/mp4';
+      return 'video/mp4';
+    }
+    if (
+      headBytes[0] === 0x1a &&
+      headBytes[1] === 0x45 &&
+      headBytes[2] === 0xdf &&
+      headBytes[3] === 0xa3
+    ) {
+      return 'video/webm';
+    }
+  }
+
+  return kind === 'audio' ? 'audio/mpeg' : 'video/mp4';
+}
+
 function isSafeExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
@@ -456,6 +510,10 @@ async function resolveRemoteMetaUncached(
         continue;
       }
       if (attempt === 0 && driveId && currentUrl.includes('drive.usercontent.google.com')) {
+        currentUrl = `https://drive.google.com/uc?export=download&confirm=t&id=${driveId}`;
+        continue;
+      }
+      if (attempt === 1 && driveId && currentUrl.includes('confirm=t')) {
         currentUrl = `https://drive.google.com/uc?export=download&id=${driveId}`;
         continue;
       }
@@ -1171,6 +1229,89 @@ async function inspectDriveFolderVideos(
   return { files: collected, isPrivate: false };
 }
 
+/**
+ * Inspects a public Google Drive folder (and up to 1 level of subfolders) for Audio files.
+ */
+async function inspectDriveFolderAudio(
+  folderId: string,
+  folderLabel = '',
+  depth = 0
+): Promise<{
+  files: { name: string; folder: string; fileId: string; ext: string }[];
+  isPrivate: boolean;
+}> {
+  const url = `https://drive.google.com/embeddedfolderview?id=${folderId}#list`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  let html = '';
+  let finalUrl = '';
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    finalUrl = res.url || '';
+    html = await res.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (
+    finalUrl.includes('accounts.google.com') ||
+    /accounts\.google\.com\/ServiceLogin|request access|sign in/i.test(html)
+  ) {
+    return { files: [], isPrivate: true };
+  }
+
+  const collected: { name: string; folder: string; fileId: string; ext: string }[] = [];
+  const subfolders: { id: string; name: string }[] = [];
+
+  const entryRegex =
+    /id=["']entry-([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']entry-|<footer>|<\/body>|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = entryRegex.exec(html)) !== null) {
+    const entryId = match[1];
+    const block = match[2];
+    const titleMatch = block.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([^<]+)</i);
+    const rawName = titleMatch ? decodeHtmlEntities(titleMatch[1].trim()) : `Audio_${entryId}`;
+    const isFolder = /\/folders\/|folderview/i.test(block);
+
+    if (isFolder) {
+      if (depth === 0 && subfolders.length < 10) {
+        subfolders.push({ id: entryId, name: rawName });
+      }
+      continue;
+    }
+
+    const isNonAudio = /\.(pdf|zip|rar|7z|doc|docx|txt|xls|xlsx|ppt|pptx|jpg|jpeg|png|gif|mp4|mov|mkv|avi)$/i.test(
+      rawName
+    );
+    if (isNonAudio) continue;
+
+    const extMatch = rawName.match(AUDIO_EXT_REGEX);
+    collected.push({
+      name: rawName,
+      folder: folderLabel,
+      fileId: entryId,
+      ext: extMatch ? extMatch[1].toLowerCase() : 'mp3',
+    });
+  }
+
+  if (depth === 0 && subfolders.length > 0) {
+    const subResults = await Promise.all(
+      subfolders.map((sf) =>
+        inspectDriveFolderAudio(sf.id, sf.name, 1).catch(() => ({ files: [], isPrivate: false }))
+      )
+    );
+    for (const sr of subResults) {
+      collected.push(...sr.files);
+    }
+  }
+
+  return { files: collected, isPrivate: false };
+}
+
 async function getOrInspectVideoPack(rawUrl: string): Promise<CachedVideoPack> {
   const cacheKey = getCanonicalCacheKey(rawUrl, 'video');
   const existing = videoPackCache.get(cacheKey);
@@ -1335,7 +1476,7 @@ async function createApp() {
     res.json({ ok: true });
   });
 
-  // 1. Inspect Google Drive or direct ZIP archive via HTTP Range (Audio Clips)
+  // 1. Inspect Google Drive ZIP, Drive Folder, or direct ZIP archive via HTTP Range (Audio Clips)
   app.get('/api/zip-tracks', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     const forceRefresh = req.query.refresh === '1';
@@ -1349,6 +1490,40 @@ async function createApp() {
     }
 
     try {
+      const folderId = extractDriveFolderId(rawUrl);
+      if (folderId) {
+        const { files, isPrivate } = await inspectDriveFolderAudio(folderId);
+        if (isPrivate) {
+          res.json({
+            isZip: false,
+            errorCode: 'DRIVE_PRIVATE_OR_HTML',
+            message: 'මෙම Google Drive Folder එක "Anyone with the link" ලෙස Public Share කර නොමැත.',
+          });
+          return;
+        }
+        files.sort((a, b) => naturalCollator.compare(`${a.folder}/${a.name}`, `${b.folder}/${b.name}`));
+        const tracks: ZipTrackMeta[] = files.map((f, idx) => {
+          const fileUrl = `https://drive.google.com/file/d/${f.fileId}/view`;
+          return {
+            index: idx + 1,
+            name: repairMojibakeTrackLabel(f.name),
+            folder: repairMojibakeTrackLabel(f.folder),
+            path: f.fileId,
+            ext: f.ext,
+            size: 0,
+            streamUrl: `/api/audio-proxy?url=${encodeURIComponent(fileUrl)}`,
+          };
+        });
+        res.json({
+          isZip: tracks.length > 0,
+          sourceType: 'drive_folder',
+          archiveName: 'Google Drive Audio Folder',
+          totalTracks: tracks.length,
+          tracks,
+        });
+        return;
+      }
+
       const inspected = await getOrInspectArchive(rawUrl, 'audio', forceRefresh);
       res.json({
         isZip: inspected.isZip,
@@ -1455,9 +1630,10 @@ async function createApp() {
     }
   });
 
-  // 2b. Single Audio File HTTP Range Proxy (for non-ZIP single Google Drive MP3/WAV/M4A files)
+  // 2b. Single Audio File HTTP Range Proxy (with iOS Safari 206 Range probe support & ?download=1)
   app.all('/api/audio-proxy', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const forceDownload = req.query.download === '1';
     if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
       res.status(400).send('Invalid Audio URL');
       return;
@@ -1466,8 +1642,13 @@ async function createApp() {
     try {
       const rangeHeader = req.headers.range;
       let meta = await resolveRemoteMeta(rawUrl, req.query.refresh === '1');
-      const ext = (path.posix.extname(meta.filename || '').replace('.', '') || 'mp3').toLowerCase();
-      const mimeType = getMediaMimeType(ext);
+      const mimeType = sniffMediaMimeFromHead(
+        meta.headBytes,
+        meta.contentType,
+        meta.filename,
+        'audio'
+      );
+      const safeName = meta.filename || 'EPS_Listening_Audio.mp3';
 
       const fetchAudioUpstream = (m: ResolvedRemoteMeta) =>
         fetch(m.directUrl, {
@@ -1497,10 +1678,47 @@ async function createApp() {
 
       const upstreamLen = upstream.headers.get('content-length');
       const upstreamRange = upstream.headers.get('content-range');
+
+      // iOS Safari REQUIRES HTTP 206 when sending Range: bytes=0-1
+      if (rangeHeader && upstream.status === 200 && upstream.body && req.method !== 'HEAD') {
+        const rm = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        const start = rm ? parseInt(rm[1], 10) : 0;
+        const reqEnd = rm && rm[2] ? parseInt(rm[2], 10) : start;
+        if (start === 0 && reqEnd <= 65536) {
+          const reader = upstream.body.getReader();
+          const chunks: Buffer[] = [];
+          let got = 0;
+          const targetLen = reqEnd + 1;
+          while (got < targetLen) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            chunks.push(Buffer.from(value));
+            got += value.length;
+          }
+          await reader.cancel().catch(() => {});
+          const slice = Buffer.concat(chunks).subarray(0, targetLen);
+          const totalLabel = upstreamLen || (meta.totalSize > 0 ? String(meta.totalSize) : '*');
+          res.status(206);
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Range', `bytes 0-${Math.max(0, slice.length - 1)}/${totalLabel}`);
+          res.setHeader('Content-Length', slice.length);
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.end(slice);
+          return;
+        }
+      }
+
       res.status(upstream.status);
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Accept-Ranges', 'bytes');
       res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (forceDownload) {
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename*=UTF-8''${encodeURIComponent(safeName)}`
+        );
+      }
       if (upstreamLen) res.setHeader('Content-Length', upstreamLen);
       if (upstreamRange) res.setHeader('Content-Range', upstreamRange);
 
@@ -2081,8 +2299,12 @@ async function createApp() {
     try {
       const rangeHeader = req.headers.range;
       let meta = await resolveRemoteMeta(rawUrl);
-      const ext = (path.posix.extname(meta.filename || '').replace('.', '') || 'mp4').toLowerCase();
-      const mimeType = getMediaMimeType(ext);
+      const mimeType = sniffMediaMimeFromHead(
+        meta.headBytes,
+        meta.contentType,
+        meta.filename,
+        'video'
+      );
 
       // Inspect & repair only genuinely bit-flipped MP4 moov entries in memory
       const moovEntry = await getOrSanitizeMp4Moov(rawUrl, meta);
@@ -2214,6 +2436,36 @@ async function createApp() {
 
       const upstreamLen = upstream.headers.get('content-length');
       const upstreamRange = upstream.headers.get('content-range');
+
+      // iOS Safari REQUIRES 206 Partial Content for its initial Range: bytes=0-1 probe
+      if (rangeHeader && upstream.status === 200 && upstream.body && req.method !== 'HEAD') {
+        const rm = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        const start = rm ? parseInt(rm[1], 10) : 0;
+        const reqEnd = rm && rm[2] ? parseInt(rm[2], 10) : start;
+        if (start === 0 && reqEnd <= 65536) {
+          const reader = upstream.body.getReader();
+          const chunks: Buffer[] = [];
+          let got = 0;
+          const targetLen = reqEnd + 1;
+          while (got < targetLen) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            chunks.push(Buffer.from(value));
+            got += value.length;
+          }
+          await reader.cancel().catch(() => {});
+          const slice = Buffer.concat(chunks).subarray(0, targetLen);
+          const totalLabel = upstreamLen || (meta.totalSize > 0 ? String(meta.totalSize) : '*');
+          res.status(206);
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Range', `bytes 0-${Math.max(0, slice.length - 1)}/${totalLabel}`);
+          res.setHeader('Content-Length', slice.length);
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.end(slice);
+          return;
+        }
+      }
 
       res.status(upstream.status);
       res.setHeader('Content-Type', mimeType);

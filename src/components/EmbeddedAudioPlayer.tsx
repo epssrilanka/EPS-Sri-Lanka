@@ -26,13 +26,104 @@ export interface ZipTrackItem {
   streamUrl: string;
 }
 
-interface ZipProbeResult {
+export interface ZipProbeResult {
   isZip: boolean;
+  sourceType?: 'zip' | 'drive_folder';
   archiveName?: string;
   totalTracks?: number;
   tracks?: ZipTrackItem[];
   errorCode?: string;
   message?: string;
+}
+
+const clientAudioProbeCache = new Map<string, ZipProbeResult>();
+const clientAudioProbeInflight = new Map<string, Promise<ZipProbeResult>>();
+
+export async function probeAudioTracksCached(
+  cleanUrl: string,
+  forceRefresh = false
+): Promise<ZipProbeResult> {
+  if (!cleanUrl) {
+    return { isZip: false, tracks: [], errorCode: 'INVALID_URL' };
+  }
+  if (!forceRefresh) {
+    const cached = clientAudioProbeCache.get(cleanUrl);
+    if (cached && !cached.errorCode) return cached;
+    const inflight = clientAudioProbeInflight.get(cleanUrl);
+    if (inflight) return inflight;
+  } else {
+    clientAudioProbeCache.delete(cleanUrl);
+  }
+
+  const job = (async (): Promise<ZipProbeResult> => {
+    const maxAttempts = 3;
+    let lastResult: ZipProbeResult | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 16000);
+      try {
+        const refreshParam = forceRefresh ? '&refresh=1' : '';
+        const res = await fetch(
+          `/api/zip-tracks?url=${encodeURIComponent(cleanUrl)}${refreshParam}`,
+          { signal: controller.signal }
+        );
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) {
+          throw new Error(`HTTP_${res.status}`);
+        }
+        const data: ZipProbeResult = await res.json();
+        lastResult = data;
+
+        if (data.isZip) {
+          clientAudioProbeCache.set(cleanUrl, data);
+          return data;
+        }
+
+        if (data.errorCode === 'ARCHIVE_FETCH_RETRY' || data.errorCode === 'FETCH_FAILED') {
+          if (attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 700 * attempt));
+            continue;
+          }
+        }
+
+        if (!data.errorCode) {
+          clientAudioProbeCache.set(cleanUrl, data);
+        }
+        return data;
+      } catch {
+        if (attempt < maxAttempts) {
+          await new Promise((r) => setTimeout(r, 700 * attempt));
+          continue;
+        }
+        return (
+          lastResult || {
+            isZip: false,
+            errorCode: 'FETCH_FAILED',
+            message:
+              'ශබ්ද ක්ලිප් (Audio Clips) පූරණය කිරීමේදී තාවකාලික දෝෂයක් ඇතිවිය. කරුණාකර "නැවත උත්සාහ" ඔබන්න.',
+          }
+        );
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    }
+
+    return (
+      lastResult || {
+        isZip: false,
+        errorCode: 'FETCH_FAILED',
+        message: 'ශබ්ද ක්ලිප් පූරණය කිරීමට නොහැකි විය.',
+      }
+    );
+  })();
+
+  clientAudioProbeInflight.set(cleanUrl, job);
+  try {
+    return await job;
+  } finally {
+    clientAudioProbeInflight.delete(cleanUrl);
+  }
 }
 
 interface EmbeddedAudioPlayerProps {
@@ -143,8 +234,9 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
     a.click();
   };
 
-  const [isProbingZip, setIsProbingZip] = useState(shouldProbe);
-  const [zipResult, setZipResult] = useState<ZipProbeResult | null>(null);
+  const initialCached = shouldProbe && cleanUrl ? clientAudioProbeCache.get(cleanUrl) || null : null;
+  const [isProbingZip, setIsProbingZip] = useState(shouldProbe && !initialCached);
+  const [zipResult, setZipResult] = useState<ZipProbeResult | null>(initialCached);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [autoPlayNext, setAutoPlayNext] = useState(false);
   const [localSearchQuery, setLocalSearchQuery] = useState('');
@@ -154,19 +246,31 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
   const [trackErrorMsg, setTrackErrorMsg] = useState<string | null>(null);
   const [trackRetryCount, setTrackRetryCount] = useState(0);
   const [retryCounter, setRetryCounter] = useState(0);
+  const [singleAudioStage, setSingleAudioStage] = useState<'proxy' | 'embed'>('proxy');
+  const [showErrorFallbackEmbed, setShowErrorFallbackEmbed] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const autoPlayPendingRef = useRef(false);
+  const lastAutoQueryRef = useRef<string>('');
+  const onTracksLoadedRef = useRef(onTracksLoaded);
+  onTracksLoadedRef.current = onTracksLoaded;
 
   useEffect(() => {
     if (!shouldProbe || !cleanUrl) {
       setZipResult(null);
       setIsProbingZip(false);
-      onTracksLoaded?.([]);
+      onTracksLoadedRef.current?.([]);
       return;
     }
 
-    const controller = new AbortController();
     let cancelled = false;
+    const cachedHit = retryCounter === 0 ? clientAudioProbeCache.get(cleanUrl) : undefined;
+    if (cachedHit) {
+      setZipResult(cachedHit);
+      setIsProbingZip(false);
+      onTracksLoadedRef.current?.(cachedHit.tracks || []);
+      return;
+    }
+
     setIsProbingZip(true);
     setZipResult(null);
     setSelectedIndex(0);
@@ -176,91 +280,18 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
     autoPlayPendingRef.current = false;
     setTrackErrorMsg(null);
     setTrackRetryCount(0);
+    setSingleAudioStage('proxy');
+    setShowErrorFallbackEmbed(false);
 
-    const probeWithRetry = async () => {
-      const maxAttempts = 3;
-      let lastResult: ZipProbeResult | null = null;
-
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (cancelled) return;
-        const attemptController = new AbortController();
-        const abortFromParent = () => attemptController.abort();
-        controller.signal.addEventListener('abort', abortFromParent, { once: true });
-        const attemptTimeout = window.setTimeout(() => attemptController.abort(), 16000);
-
-        try {
-          const refreshParam = retryCounter > 0 ? '&refresh=1' : '';
-          const res = await fetch(
-            `/api/zip-tracks?url=${encodeURIComponent(cleanUrl)}${refreshParam}`,
-            {
-              signal: attemptController.signal,
-            }
-          );
-          const ct = res.headers.get('content-type') || '';
-          if (!res.ok || !ct.includes('application/json')) {
-            throw new Error(`HTTP_${res.status}`);
-          }
-          const data: ZipProbeResult = await res.json();
-          lastResult = data;
-
-          if (data.isZip) {
-            if (!cancelled) {
-              setZipResult(data);
-              setIsProbingZip(false);
-              onTracksLoaded?.(data.tracks || []);
-            }
-            return;
-          }
-
-          // Retry transient server/Drive archive fetch errors automatically
-          if (data.errorCode === 'ARCHIVE_FETCH_RETRY' || data.errorCode === 'FETCH_FAILED') {
-            if (attempt < maxAttempts) {
-              await new Promise((r) => setTimeout(r, 900 * attempt));
-              continue;
-            }
-          }
-
-          if (!cancelled) {
-            setZipResult(data);
-            setIsProbingZip(false);
-            onTracksLoaded?.([]);
-          }
-          return;
-        } catch (err) {
-          if (cancelled || controller.signal.aborted) return;
-          if (err instanceof Error && err.name === 'AbortError' && attempt < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 600 * attempt));
-            continue;
-          }
-          if (attempt < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 900 * attempt));
-            continue;
-          }
-          if (!cancelled) {
-            setZipResult(
-              lastResult || {
-                isZip: false,
-                errorCode: 'FETCH_FAILED',
-                message:
-                  'ශබ්ද ක්ලිප් (Audio Clips) පූරණය කිරීමේදී තාවකාලික දෝෂයක් ඇතිවිය. කරුණාකර "නැවත උත්සාහ" ඔබන්න.',
-              }
-            );
-            setIsProbingZip(false);
-            onTracksLoaded?.([]);
-          }
-          return;
-        } finally {
-          window.clearTimeout(attemptTimeout);
-          controller.signal.removeEventListener('abort', abortFromParent);
-        }
-      }
-    };
-
-    probeWithRetry();
+    probeAudioTracksCached(cleanUrl, retryCounter > 0).then((data) => {
+      if (cancelled) return;
+      setZipResult(data);
+      setIsProbingZip(false);
+      onTracksLoadedRef.current?.(data.isZip ? data.tracks || [] : []);
+    });
 
     return () => {
       cancelled = true;
-      controller.abort();
     };
   }, [shouldProbe, cleanUrl, retryCounter]);
 
@@ -274,9 +305,18 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
     [tracks, effectiveQuery]
   );
 
-  // When searching, immediately load the best matching audio clip right into the inline player!
+  // Auto-select top match ONLY when search query changes or active track is out of range (never snap back on manual click!)
   useEffect(() => {
-    if (effectiveQuery && filteredTracks.length > 0) {
+    if (!effectiveQuery) {
+      lastAutoQueryRef.current = '';
+      return;
+    }
+    if (filteredTracks.length === 0) return;
+
+    const queryChanged = effectiveQuery !== lastAutoQueryRef.current;
+    const isCurrentInFiltered = filteredTracks.some((t) => t.index - 1 === selectedIndex);
+    if (queryChanged || !isCurrentInFiltered) {
+      lastAutoQueryRef.current = effectiveQuery;
       const topMatchIdx = filteredTracks[0].index - 1;
       if (topMatchIdx >= 0 && topMatchIdx < tracks.length && topMatchIdx !== selectedIndex) {
         setSelectedIndex(topMatchIdx);
@@ -293,6 +333,14 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
     const refreshSuffix = trackRetryCount >= 2 ? '&refresh=1' : '';
     return `${activeTrack.streamUrl}${refreshSuffix}&retry=${trackRetryCount}`;
   }, [activeTrack, trackRetryCount]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    el.setAttribute('playsinline', 'true');
+    el.setAttribute('webkit-playsinline', 'true');
+    el.setAttribute('x-webkit-airplay', 'allow');
+  }, [activeTrack]);
 
   useEffect(() => {
     if (autoPlayNext && activeTrack && audioRef.current) {
@@ -325,6 +373,8 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
   const isYouTube = /youtube\.com\/embed/i.test(src);
 
   const handleSelectTrack = (globalIndex: number) => {
+    const targetTrack = tracks[globalIndex];
+    if (!targetTrack) return;
     setHasPlaybackIntent(true);
     if (globalIndex === selectedIndex && audioRef.current) {
       if (trackErrorMsg) {
@@ -332,6 +382,8 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
         setIsTrackBuffering(true);
         setTrackRetryCount((c) => c + 1);
         autoPlayPendingRef.current = true;
+        audioRef.current.load();
+        audioRef.current.play().catch(() => {});
         return;
       }
       if (audioRef.current.paused) {
@@ -352,6 +404,13 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
     setSelectedIndex(globalIndex);
     setAutoPlayNext(true);
     autoPlayPendingRef.current = true;
+
+    // Trigger playback synchronously inside user tap gesture for iOS Safari & Android Chrome
+    if (audioRef.current) {
+      audioRef.current.src = targetTrack.streamUrl;
+      audioRef.current.load();
+      audioRef.current.play().catch(() => {});
+    }
   };
 
   const handleAudioTrackError = () => {
@@ -375,7 +434,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
       } space-y-3`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
             {zipResult?.isZip ? (
@@ -431,13 +490,13 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                   value={localSearchQuery}
                   onChange={(e) => setLocalSearchQuery(e.target.value)}
                   placeholder="අදාළ පාඩම හෝ Listening Track අංකය සොයන්න (උදා: 15, 015, Track 180)..."
-                  className="w-full pl-8 pr-8 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  className="w-full pl-8 pr-8 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-medium text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
                 {localSearchQuery && (
                   <button
                     type="button"
                     onClick={() => setLocalSearchQuery('')}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-900 cursor-pointer"
                     title="Clear search"
                   >
                     <X className="w-3.5 h-3.5" />
@@ -454,7 +513,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                       : 'border-indigo-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className={`px-2 py-0.5 rounded text-white text-[10px] font-black tabular-nums shrink-0 ${
@@ -497,7 +556,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
 
                   <audio
                     ref={audioRef}
-                    key={activeStreamSrc}
+                    playsInline
                     controls
                     controlsList={!canDownloadPaidContent ? 'nodownload' : undefined}
                     onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
@@ -554,7 +613,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                   />
 
                   {trackErrorMsg && (
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
                       <span className="truncate">{trackErrorMsg}</span>
                       <button
                         type="button"
@@ -640,7 +699,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                             e.stopPropagation();
                             handleRestrictedDownload(`${track.streamUrl}&download=1`, track.name);
                           }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-700 hover:bg-indigo-100/70 transition-colors shrink-0 cursor-pointer"
+                          className="p-1.5 rounded-lg text-slate-600 hover:text-indigo-700 hover:bg-indigo-100/70 transition-colors shrink-0 cursor-pointer"
                           title={`${track.name} බාගත කරන්න`}
                         >
                           <Download className="w-3.5 h-3.5" />
@@ -655,36 +714,59 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
         </div>
       )}
 
-      {/* State 3: Error when probing Drive ZIP (e.g. private file or transient error with Retry) */}
+      {/* State 3: Error when probing Drive ZIP/Folder (with Retry + Cloud Player fallback) */}
       {!isProbingZip && !zipResult?.isZip && zipResult?.errorCode && (
-        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
-          <div className="flex items-start justify-between gap-2">
+        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2.5">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold">
               <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
               <span>{zipResult.message}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setRetryCounter((c) => c + 1)}
-              className="px-2 py-1 rounded bg-white border border-amber-300 hover:bg-amber-100 text-[11px] font-bold text-amber-900 flex items-center gap-1 shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="w-3 h-3" />
-              <span>නැවත උත්සාහ</span>
-            </button>
-          </div>
-          {downloadUrl && (
-            <div className="text-[11px] text-amber-800">
-              Google Drive ගොනුව "Anyone with the link" ලෙස Share කර ඇත්දැයි බලන්න, නැතහොත් "Listening Download" බොත්තම භාවිතා කරන්න.
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {mode === 'iframe_embed' && src && (
+                <button
+                  type="button"
+                  onClick={() => setShowErrorFallbackEmbed((v) => !v)}
+                  className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-[11px] font-bold text-white cursor-pointer"
+                >
+                  {showErrorFallbackEmbed ? 'Hide Cloud Player' : 'Cloud Player වෙතින් අහන්න'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setRetryCounter((c) => c + 1)}
+                className="px-2 py-1 rounded bg-white border border-amber-300 hover:bg-amber-100 text-[11px] font-bold text-amber-900 flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>නැවත උත්සාහ</span>
+              </button>
             </div>
-          )}
+          </div>
+
+          {showErrorFallbackEmbed && mode === 'iframe_embed' && src ? (
+            <div className="w-full h-36 overflow-hidden rounded-lg border border-indigo-200 bg-white">
+              <iframe
+                src={src}
+                title={title || 'Cloud Audio Player'}
+                allow="autoplay; encrypted-media"
+                className="w-full h-full border-0"
+                referrerPolicy="no-referrer"
+              />
+            </div>
+          ) : downloadUrl ? (
+            <div className="text-[11px] text-amber-800">
+              Google Drive ගොනුව "Anyone with the link" ලෙස Share කර ඇත්දැයි බලන්න, නැතහොත් Cloud Player හෝ Download භාවිතා කරන්න.
+            </div>
+          ) : null}
         </div>
       )}
 
       {/* State 4: Fallback for normal single Audio / Audio Proxy / YouTube / SoundCloud */}
       {(!shouldProbe || zipResult !== null) && !isProbingZip && !zipResult?.isZip && !zipResult?.errorCode && (
-        <>
-          {mode === 'native_audio' || (shouldProbe && cleanUrl) ? (
+        <div className="space-y-2">
+          {(mode === 'native_audio' || (shouldProbe && cleanUrl)) && singleAudioStage === 'proxy' ? (
             <audio
+              playsInline
               controls
               controlsList={!canDownloadPaidContent ? 'nodownload' : undefined}
               onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
@@ -694,12 +776,17 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                   ? src
                   : `/api/audio-proxy?url=${encodeURIComponent(cleanUrl || src)}`
               }
+              onError={() => {
+                if (mode === 'iframe_embed' && src) {
+                  setSingleAudioStage('embed');
+                }
+              }}
               className="w-full h-10 rounded-lg"
             />
           ) : (
             <div
               className={`w-full overflow-hidden rounded-lg border border-indigo-200 bg-white ${
-                isYouTube ? 'h-48' : 'h-[76px]'
+                isYouTube ? 'h-48' : 'h-[84px]'
               }`}
             >
               <iframe
@@ -712,7 +799,21 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
               />
             </div>
           )}
-        </>
+
+          {mode === 'iframe_embed' && shouldProbe && cleanUrl && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSingleAudioStage((s) => (s === 'proxy' ? 'embed' : 'proxy'))}
+                className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+              >
+                {singleAudioStage === 'proxy'
+                  ? 'ශබ්දය ඇසීමට අපහසු නම් Drive Cloud Player වෙත මාරු වන්න'
+                  : 'Smart Audio Player වෙත ආපසු යන්න'}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   );

@@ -342,7 +342,7 @@ export const PackagePurchaseModal: React.FC = () => {
   const renderPaymentDetailsAndSlipForm = (showBackToStep2: boolean) => (
     <>
       {/* Payment Method Switcher */}
-      <div className="grid grid-cols-2 gap-3 text-xs font-bold">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-xs font-bold">
         <button
           type="button"
           onClick={() => setPaymentMethod('bank')}
@@ -407,15 +407,15 @@ export const PackagePurchaseModal: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="flex justify-between items-center border-b border-slate-200/70 pb-2">
+                <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-200/70 pb-2">
                   <span className="text-slate-500">ගිණුමේ නම:</span>
-                  <span className="font-bold text-slate-900 text-right">{acc.accountName}</span>
+                  <span className="font-bold text-slate-900 text-right break-words">{acc.accountName}</span>
                 </div>
 
-                <div className="flex justify-between items-center">
+                <div className="flex flex-wrap justify-between items-center gap-2">
                   <span className="text-slate-500">ගිණුම් අංකය:</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-black text-slate-900 text-sm tabular-nums">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono font-black text-slate-900 text-xs sm:text-sm tabular-nums break-all">
                       {acc.accountNumber}
                     </span>
                     <button
@@ -460,7 +460,7 @@ export const PackagePurchaseModal: React.FC = () => {
                       <img
                         src={qr.qrCodeUrl}
                         alt={`${qr.title} QR Code`}
-                        className="w-40 h-40 object-contain mx-auto"
+                        className="w-36 h-36 sm:w-40 sm:h-40 max-w-full object-contain mx-auto"
                       />
                     </div>
                   </div>
@@ -508,11 +508,11 @@ export const PackagePurchaseModal: React.FC = () => {
               id="slip-upload-input"
             />
             <label htmlFor="slip-upload-input" className="cursor-pointer block">
-              <Upload className="w-6 h-6 text-slate-400 mx-auto mb-1.5" />
+              <Upload className="w-6 h-6 text-slate-600 mx-auto mb-1.5" />
               <span className="font-bold text-[#092B63] hover:underline">
                 {slipFile ? 'ස්ලිප් පත වෙනස් කරන්න' : 'ස්ලිප් පත තෝරන්න (Select Slip Image / PDF)'}
               </span>
-              <p className="text-[10px] text-slate-400 mt-1">JPG, PNG, PDF උපරිම 10MB</p>
+              <p className="text-[10px] text-slate-600 mt-1">JPG, PNG, PDF උපරිම 10MB</p>
             </label>
           </div>
 
@@ -557,7 +557,7 @@ export const PackagePurchaseModal: React.FC = () => {
         </div>
       </div>
 
-      <div className={`pt-3 flex items-center ${showBackToStep2 ? 'justify-between' : 'justify-end'} gap-3`}>
+      <div className={`pt-3 flex flex-wrap items-center ${showBackToStep2 ? 'justify-between' : 'justify-end'} gap-2.5 sm:gap-3`}>
         {showBackToStep2 && (
           <button
             type="button"
@@ -571,29 +571,29 @@ export const PackagePurchaseModal: React.FC = () => {
         <button
           type="submit"
           disabled={isSubmitting}
-          className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-70 shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+          className="w-full sm:w-auto justify-center px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-70 shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
         >
           <span>{isSubmitting ? 'සුරකිමින් පවතී...' : 'ගෙවීම් ස්ලිප්පත Submit කරන්න'}</span>
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
         </button>
       </div>
     </>
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
-      <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs overflow-y-auto">
+      <div className="relative w-full max-w-xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden my-4 sm:my-8">
         {/* Modal Header */}
-        <div className="bg-[#092B63] text-white p-5 flex items-center justify-between">
+        <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-white/10 flex items-center justify-center font-black text-amber-300">
+            <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center font-black text-amber-300">
               EPS
             </div>
             <div>
-              <h3 className="font-extrabold text-base">
+              <h3 className="font-extrabold text-base text-white">
                 {isLoggedInStudent ? 'පැකේජය Upgrade / වෙනස් කිරීම' : 'පැකේජ ලියාපදිංචිය හා ගෙවීම්'}
               </h3>
-              <p className="text-xs text-blue-200">
+              <p className="text-xs text-blue-100">
                 {isLoggedInStudent
                   ? `ගිණුම: ${currentUser.name} (${currentUser.username || currentUser.whatsapp})`
                   : accountMode === 'existing' && step === 1
@@ -603,8 +603,9 @@ export const PackagePurchaseModal: React.FC = () => {
             </div>
           </div>
           <button
+            type="button"
             onClick={resetAndClose}
-            className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center text-white transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -616,14 +617,14 @@ export const PackagePurchaseModal: React.FC = () => {
             <div className="grid grid-cols-2 border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-center">
               <div
                 className={`py-2.5 border-r border-slate-200 ${
-                  !upgradeDone ? 'text-[#092B63] bg-blue-50/70' : 'text-emerald-700 bg-emerald-50/60'
+                  !upgradeDone ? 'text-[#092B63] bg-blue-50' : 'text-emerald-700 bg-emerald-50'
                 }`}
               >
                 1. පැකේජය තෝරා ස්ලිප් පත Upload කරන්න
               </div>
               <div
                 className={`py-2.5 ${
-                  upgradeDone ? 'text-emerald-700 bg-emerald-50' : 'text-slate-400'
+                  upgradeDone ? 'text-emerald-700 bg-emerald-50' : 'text-slate-600'
                 }`}
               >
                 2. තහවුරු කිරීම (Submitted)
@@ -631,7 +632,7 @@ export const PackagePurchaseModal: React.FC = () => {
             </div>
 
             {!upgradeDone ? (
-              <form onSubmit={handleSubmitOrder} className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+              <form onSubmit={handleSubmitOrder} className="p-4 sm:p-6 space-y-5 max-h-[78dvh] overflow-y-auto">
                 {/* Current Package vs Target Package Banner */}
                 <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
@@ -718,7 +719,7 @@ export const PackagePurchaseModal: React.FC = () => {
                 {renderPaymentDetailsAndSlipForm(false)}
               </form>
             ) : (
-              <div className="p-8 text-center space-y-5">
+              <div className="p-5 sm:p-8 text-center space-y-5">
                 <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
                   <CheckCircle2 className="w-10 h-10" />
                 </div>
@@ -764,31 +765,31 @@ export const PackagePurchaseModal: React.FC = () => {
           <>
             {/* Step Progress Indicators (shown for new student registration checkout) */}
             {accountMode === 'new' && (
-              <div className="grid grid-cols-4 border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-center">
+              <div className="grid grid-cols-2 sm:grid-cols-4 border-b border-slate-200 bg-slate-50 text-[10px] sm:text-[11px] font-bold text-center">
                 <div
-                  className={`py-2 border-r border-slate-200 ${
-                    step >= 1 ? 'text-[#092B63] bg-blue-50/70' : 'text-slate-400'
+                  className={`py-2 px-1 border-r border-b sm:border-b-0 border-slate-200 ${
+                    step >= 1 ? 'text-[#092B63] bg-blue-50' : 'text-slate-600'
                   }`}
                 >
                   1. විස්තර
                 </div>
                 <div
-                  className={`py-2 border-r border-slate-200 ${
-                    step >= 2 ? 'text-[#092B63] bg-blue-50/70' : 'text-slate-400'
+                  className={`py-2 px-1 sm:border-r border-b sm:border-b-0 border-slate-200 ${
+                    step >= 2 ? 'text-[#092B63] bg-blue-50' : 'text-slate-600'
                   }`}
                 >
                   2. පැකේජය
                 </div>
                 <div
-                  className={`py-2 border-r border-slate-200 ${
-                    step >= 3 ? 'text-[#092B63] bg-blue-50/70' : 'text-slate-400'
+                  className={`py-2 px-1 border-r border-slate-200 ${
+                    step >= 3 ? 'text-[#092B63] bg-blue-50' : 'text-slate-600'
                   }`}
                 >
                   3. ගෙවීම
                 </div>
                 <div
-                  className={`py-2 ${
-                    step === 4 ? 'text-emerald-700 bg-emerald-50' : 'text-slate-400'
+                  className={`py-2 px-1 ${
+                    step === 4 ? 'text-emerald-700 bg-emerald-50' : 'text-slate-600'
                   }`}
                 >
                   4. තහවුරු කිරීම
@@ -798,9 +799,9 @@ export const PackagePurchaseModal: React.FC = () => {
 
             {/* Step 1: Account Mode Toggle (Existing Student Login vs New Student Registration) */}
             {step === 1 && (
-              <div className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+              <div className="p-4 sm:p-6 space-y-5 max-h-[78dvh] overflow-y-auto">
                 {/* Mode Toggle Banner */}
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl text-xs font-bold">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 sm:gap-2 p-1 bg-slate-100 rounded-xl text-xs font-bold">
                   <button
                     type="button"
                     onClick={() => {
@@ -975,10 +976,10 @@ export const PackagePurchaseModal: React.FC = () => {
                     <div className="pt-2 flex justify-end">
                       <button
                         type="submit"
-                        className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="w-full sm:w-auto justify-center px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <span>මීළඟ පියවර (පැකේජය තහවුරු කරන්න)</span>
-                        <ArrowRight className="w-4 h-4" />
+                        <ArrowRight className="w-4 h-4 shrink-0" />
                       </button>
                     </div>
                   </form>
@@ -988,7 +989,7 @@ export const PackagePurchaseModal: React.FC = () => {
 
             {/* Step 2: Package Confirmation & Upsell (New Student Checkout) */}
             {step === 2 && (
-              <div className="p-6 space-y-5">
+              <div className="p-4 sm:p-6 space-y-5">
                 <div className="space-y-1">
                   <h4 className="font-bold text-slate-900 text-sm">
                     පියවර 2: තෝරාගත් පැකේජය සමාලෝචනය කරන්න
@@ -998,7 +999,7 @@ export const PackagePurchaseModal: React.FC = () => {
                   </p>
                 </div>
 
-                <div className="bg-slate-50 border-2 border-[#092B63] rounded-xl p-4 flex items-center justify-between">
+                <div className="bg-slate-50 border-2 border-[#092B63] rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <span className="text-[10px] font-bold uppercase tracking-wider text-blue-900 bg-blue-100 px-2 py-0.5 rounded">
                       තෝරාගත් පැකේජය
@@ -1073,7 +1074,7 @@ export const PackagePurchaseModal: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="pt-4 flex justify-between items-center">
+                <div className="pt-4 flex flex-wrap justify-between items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => setStep(1)}
@@ -1084,10 +1085,10 @@ export const PackagePurchaseModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setStep(3)}
-                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                    className="w-full sm:w-auto justify-center px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <span>මීළඟ පියවර (ගෙවීම් ක්‍රමය තෝරන්න)</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4 shrink-0" />
                   </button>
                 </div>
               </div>
@@ -1095,7 +1096,7 @@ export const PackagePurchaseModal: React.FC = () => {
 
             {/* Step 3: Payment Method & Slip Upload (New Student Checkout) */}
             {step === 3 && (
-              <form onSubmit={handleSubmitOrder} className="p-6 space-y-5 max-h-[78vh] overflow-y-auto">
+              <form onSubmit={handleSubmitOrder} className="p-4 sm:p-6 space-y-5 max-h-[78dvh] overflow-y-auto">
                 <div className="space-y-1">
                   <h4 className="font-bold text-slate-900 text-sm">
                     පියවර 3: ගෙවීම් ක්‍රමය සහ Slip පත Upload කරන්න
@@ -1114,7 +1115,7 @@ export const PackagePurchaseModal: React.FC = () => {
 
             {/* Step 4: Submission Confirmation (New Student Checkout) */}
             {step === 4 && (
-              <div className="p-8 text-center space-y-6">
+              <div className="p-5 sm:p-8 text-center space-y-6">
                 <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center">
                   <CheckCircle2 className="w-10 h-10" />
                 </div>

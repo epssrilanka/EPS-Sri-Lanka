@@ -134,6 +134,13 @@ export const StudentDashboard: React.FC = () => {
   }, [userAttempts]);
 
   const userTier: PackageTier = currentUser?.packageTier || 'free';
+  const hasPaidExamResultAccess = Boolean(
+    currentUser &&
+      (currentUser.role === 'admin' ||
+        (userTier !== 'free' &&
+          currentUser.packageValidUntil !== 'expired' &&
+          currentUser.packageValidUntil !== 'pending'))
+  );
   const currentPkg = packages.find((p) => p.tier === userTier);
   const questionQuota = canSolveQuestionToday();
   const dailyLimitDisplay = questionQuota.max >= 9999 ? '∞' : questionQuota.max;
@@ -375,7 +382,7 @@ export const StudentDashboard: React.FC = () => {
 
   return (
     <section className="bg-slate-50 min-h-[calc(100vh-7rem)] py-6 sm:py-8">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8">
         <div className="flex flex-col lg:flex-row gap-6 items-start">
           {/* Desktop Left Category Menu Sidebar */}
           <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-white border border-slate-200 rounded-2xl p-4 sticky top-32 space-y-6">
@@ -460,15 +467,15 @@ export const StudentDashboard: React.FC = () => {
                 </button>
               </div>
 
-              {/* Quick Horizontal Scrollable Category Strip on Mobile */}
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {/* Quick Wrap Category Strip on Mobile & Tablet (zero clipping) */}
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pb-0.5">
                 {categories.map((cat) => {
                   const isActive = activeCategory === cat.id;
                   return (
                     <button
                       key={cat.id}
                       onClick={() => handleSelectCategory(cat.id)}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold sm:whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
                         isActive
                           ? 'bg-[#092B63] text-white'
                           : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -490,7 +497,7 @@ export const StudentDashboard: React.FC = () => {
             </div>
 
             {/* Contextual Breadcrumb & Status Header */}
-            <div className="bg-white border border-slate-200 rounded-2xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-white border border-slate-200 rounded-2xl px-4 sm:px-5 py-3.5 sm:py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-1.5 text-xs text-slate-500 font-semibold">
                   <button
@@ -534,7 +541,7 @@ export const StudentDashboard: React.FC = () => {
             {activeCategory === 'overview' && (
               <div className="space-y-6">
                 {/* Welcome Summary Strip */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5">
                   <div className="space-y-1">
                     <h1 className="text-xl sm:text-2xl font-black text-slate-900">
                       ආයුබෝවන්, {currentUser?.name || 'සිසුවා'}!
@@ -563,16 +570,16 @@ export const StudentDashboard: React.FC = () => {
                         setSelectedCheckoutPackage('premium');
                         setActiveModal('checkout');
                       }}
-                      className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+                      className="w-full md:w-auto px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors sm:whitespace-nowrap shrink-0 flex items-center justify-center gap-1.5 cursor-pointer"
                     >
-                      <Sparkles className="w-4 h-4" />
+                      <Sparkles className="w-4 h-4 shrink-0" />
                       <span>Premium වෙත Upgrade කරන්න</span>
                     </button>
                   )}
                 </div>
 
                 {/* 60-Lesson Paid Lifetime Video Course Card (Visible to ALL Students) */}
-                <div className="bg-gradient-to-br from-[#092B63] via-[#0F397D] to-[#164B9B] text-white rounded-2xl p-5 sm:p-6 shadow-md border border-blue-900/40">
+                <div className="bg-[#092B63] bg-gradient-to-br from-[#092B63] via-[#0F397D] to-[#164B9B] text-white rounded-2xl p-4 sm:p-6 shadow-md border border-blue-900/40">
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                     <div className="space-y-2.5 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -634,7 +641,7 @@ export const StudentDashboard: React.FC = () => {
                         </div>
                         <div className="text-2xl font-black text-amber-300 tabular-nums">
                           රු. {VIDEO_COURSE_PRICES[userTier].toLocaleString()}{' '}
-                          <span className="text-xs font-bold text-white/80">/ Life Time</span>
+                          <span className="text-xs font-bold text-white">/ Life Time</span>
                         </div>
                       </div>
 
@@ -661,14 +668,14 @@ export const StudentDashboard: React.FC = () => {
                               setSelectedCheckoutPackage('video_course');
                               setActiveModal('checkout');
                             }}
-                            className="px-5 py-3 rounded-xl text-xs font-black text-slate-900 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                            className="w-full sm:w-auto px-4 sm:px-5 py-3 rounded-xl text-xs font-black text-slate-900 bg-amber-400 hover:bg-amber-300 transition-colors flex items-center justify-center text-center gap-2 cursor-pointer"
                           >
-                            <Film className="w-4 h-4" />
+                            <Film className="w-4 h-4 shrink-0" />
                             <span>දැන්ම ලබාගන්න (රු. {VIDEO_COURSE_PRICES[userTier].toLocaleString()}) →</span>
                           </button>
                           <button
                             onClick={() => handleSelectCategory('videos')}
-                            className="px-4 py-3 rounded-xl text-xs font-bold text-white bg-white/15 hover:bg-white/25 transition-colors cursor-pointer"
+                            className="w-full sm:w-auto px-4 py-3 rounded-xl text-xs font-bold text-white bg-white/15 hover:bg-white/25 transition-colors cursor-pointer text-center"
                           >
                             විස්තර බලන්න
                           </button>
@@ -680,7 +687,7 @@ export const StudentDashboard: React.FC = () => {
 
                 {/* Quick-Access Study Categories Grid */}
                 <div>
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <h2 className="text-sm font-black text-slate-900">ඉගෙනුම් කැටගරි (Quick Categories)</h2>
                     <span className="text-xs text-slate-500">කැටගරියක් මත ක්ලික් කර කෙලින්ම පිවිසෙන්න</span>
                   </div>
@@ -833,13 +840,26 @@ export const StudentDashboard: React.FC = () => {
                       <span className="text-xs font-bold text-slate-500">සාමාන්‍ය UBT ලකුණු</span>
                       <GraduationCap className="w-4 h-4 text-purple-700" />
                     </div>
-                    <div className="text-3xl font-black text-purple-900 tabular-nums">
-                      {avgScore}{' '}
-                      <span className="text-xs font-semibold text-slate-500">/ 200</span>
-                    </div>
-                    <p className="text-[11px] text-slate-500 tabular-nums">
-                      ඉහළම ලකුණු: <strong className="text-slate-800">{highestScore}/200</strong>
-                    </p>
+                    {hasPaidExamResultAccess ? (
+                      <>
+                        <div className="text-3xl font-black text-purple-900 tabular-nums">
+                          {avgScore}{' '}
+                          <span className="text-xs font-semibold text-slate-500">/ 200</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          ඉහළම ලකුණු: <strong className="text-slate-800">{highestScore}/200</strong>
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="text-xl font-black text-amber-700 flex items-center gap-1.5 pt-1">
+                          <span>🔒 Locked</span>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          Silver, Gold හෝ Premium සිසුන් සඳහා පමණි
+                        </p>
+                      </>
+                    )}
                   </div>
 
                   <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
@@ -848,29 +868,30 @@ export const StudentDashboard: React.FC = () => {
                       <TrendingUp className="w-4 h-4 text-amber-600" />
                     </div>
                     <div className="text-3xl font-black text-amber-600 tabular-nums">
-                      {userAttempts.length > 0
-                        ? Math.min(98, Math.round((avgScore / 200) * 100))
-                        : 0}
-                      %
+                      {hasPaidExamResultAccess
+                        ? `${userAttempts.length > 0 ? Math.min(98, Math.round((avgScore / 200) * 100)) : 0}%`
+                        : '🔒'}
                     </div>
                     <p className="text-[11px] text-slate-500 tabular-nums">
-                      සම්පූර්ණ කළ UBT විභාග: {userAttempts.length}
+                      සම්පූර්ණ කළ විභාග: {userAttempts.length}
                     </p>
                   </div>
                 </div>
 
                 {/* Progress Analytics & Skill Breakdown */}
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                  <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                  <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                       <div>
                         <h3 className="text-sm font-black text-slate-900">
                           UBT විභාග ලකුණු ප්‍රගතිය
                         </h3>
                         <p className="text-xs text-slate-500">
-                          {userAttempts.length > 0
-                            ? 'ඔබගේ මෑතකාලීන UBT විභාග ලකුණු සටහන'
-                            : 'පළමු UBT විභාගය කළ පසු ඔබගේ ලකුණු ප්‍රස්ථාරය මෙහි දිස්වේ'}
+                          {hasPaidExamResultAccess
+                            ? userAttempts.length > 0
+                              ? 'ඔබගේ මෑතකාලීන UBT විභාග ලකුණු සටහන'
+                              : 'පළමු UBT විභාගය කළ පසු ඔබගේ ලකුණු ප්‍රස්ථාරය මෙහි දිස්වේ'
+                            : 'විභාග ලකුණු ප්‍රස්ථාරය Silver, Gold සහ Premium සිසුන්ට පමණක් විවෘත වේ'}
                         </p>
                       </div>
                       <span className="text-xs font-bold text-[#092B63] tabular-nums">
@@ -878,39 +899,57 @@ export const StudentDashboard: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="h-48 w-full relative flex items-end justify-between gap-4 px-2 pt-6">
-                      <div className="absolute inset-x-0 top-6 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
-                        <span className="bg-white pr-1">200 (උපරිම)</span>
-                      </div>
-                      <div className="absolute inset-x-0 top-24 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
-                        <span className="bg-white pr-1">110 (සමත් සීමාව)</span>
-                      </div>
-
-                      {chartBars.map((bar, idx) => (
-                        <div
-                          key={idx}
-                          className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end relative z-10"
-                        >
-                          <span className="text-[11px] font-bold text-[#092B63] tabular-nums">
-                            {bar.score > 0 ? bar.score : '—'}
-                          </span>
-                          <div
-                            className={`w-full max-w-[40px] rounded-t-lg transition-all duration-300 ${
-                              bar.score > 0
-                                ? 'bg-gradient-to-t from-[#092B63] to-[#164B9B]'
-                                : 'bg-slate-200'
-                            }`}
-                            style={{ height: bar.height }}
-                          />
-                          <span className="text-[10px] font-semibold text-slate-500 truncate max-w-full">
-                            {bar.label}
-                          </span>
+                    {hasPaidExamResultAccess ? (
+                      <div className="h-48 w-full relative flex items-end justify-between gap-2 sm:gap-4 px-1 sm:px-2 pt-6">
+                        <div className="absolute inset-x-0 top-6 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
+                          <span className="bg-white pr-1">200 (උපරිම)</span>
                         </div>
-                      ))}
-                    </div>
+                        <div className="absolute inset-x-0 top-24 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
+                          <span className="bg-white pr-1">110 (සමත් සීමාව)</span>
+                        </div>
+
+                        {chartBars.map((bar, idx) => (
+                          <div
+                            key={idx}
+                            className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end relative z-10"
+                          >
+                            <span className="text-[11px] font-bold text-[#092B63] tabular-nums">
+                              {bar.score > 0 ? bar.score : '—'}
+                            </span>
+                            <div
+                              className={`w-full max-w-[40px] rounded-t-lg transition-all duration-300 ${
+                                bar.score > 0
+                                  ? 'bg-[#092B63] bg-gradient-to-t from-[#092B63] to-[#164B9B]'
+                                  : 'bg-slate-200'
+                              }`}
+                              style={{ height: bar.height }}
+                            />
+                            <span className="text-[10px] font-semibold text-slate-500 truncate max-w-full">
+                              {bar.label}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="h-48 rounded-xl bg-amber-50/70 border border-dashed border-amber-300 p-4 flex flex-col items-center justify-center text-center gap-3">
+                        <p className="text-xs font-bold text-amber-900 max-w-md">
+                          🔒 UBT/OMR විභාග ලකුණු සහ ප්‍රගති විශ්ලේෂණය බැලීමට Silver, Gold හෝ Premium පැකේජයක් මිලදී ගන්න.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCheckoutPackage('silver');
+                            setActiveModal('checkout');
+                          }}
+                          className="px-4 py-2 rounded-xl text-xs font-black text-white bg-[#092B63] hover:bg-[#164B9B] cursor-pointer"
+                        >
+                          පැකේජයක් මිලදී ගන්න →
+                        </button>
+                      </div>
+                    )}
                   </div>
 
-                  <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between gap-5">
+                  <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 flex flex-col justify-between gap-5">
                     <div>
                       <h3 className="text-sm font-black text-slate-900 mb-1">කුසලතා විශ්ලේෂණය</h3>
                       <p className="text-xs text-slate-500 mb-5">Reading & Listening සාමාන්‍යය</p>
@@ -919,12 +958,14 @@ export const StudentDashboard: React.FC = () => {
                         <div>
                           <div className="flex justify-between font-bold mb-1">
                             <span className="text-slate-700">කියවීම (Reading)</span>
-                            <span className="text-[#092B63] tabular-nums">{avgReadingPct}%</span>
+                            <span className="text-[#092B63] tabular-nums">
+                              {hasPaidExamResultAccess ? `${avgReadingPct}%` : '🔒'}
+                            </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-[#092B63] rounded-full"
-                              style={{ width: `${avgReadingPct}%` }}
+                              style={{ width: `${hasPaidExamResultAccess ? avgReadingPct : 0}%` }}
                             />
                           </div>
                         </div>
@@ -932,12 +973,14 @@ export const StudentDashboard: React.FC = () => {
                         <div>
                           <div className="flex justify-between font-bold mb-1">
                             <span className="text-slate-700">ඇසීම (Listening)</span>
-                            <span className="text-[#164B9B] tabular-nums">{avgListeningPct}%</span>
+                            <span className="text-[#164B9B] tabular-nums">
+                              {hasPaidExamResultAccess ? `${avgListeningPct}%` : '🔒'}
+                            </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-[#164B9B] rounded-full"
-                              style={{ width: `${avgListeningPct}%` }}
+                              style={{ width: `${hasPaidExamResultAccess ? avgListeningPct : 0}%` }}
                             />
                           </div>
                         </div>
@@ -974,8 +1017,8 @@ export const StudentDashboard: React.FC = () => {
                 </div>
 
                 {/* Recent Exam Attempts */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-                  <div className="flex items-center justify-between">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-black text-slate-900">මෑතකදී කළ UBT විභාග ලැයිස්තුව</h3>
                       <p className="text-xs text-slate-500">ඔබගේ විභාග ප්‍රතිඵල සහ ලකුණු විස්තර</p>
@@ -1003,12 +1046,7 @@ export const StudentDashboard: React.FC = () => {
                   ) : (
                     <div className="space-y-3">
                       {userAttempts.map((att) => {
-                        const attemptExam = exams.find((e) => e.id === att.examId);
-                        const isLockedOmrAttempt =
-                          attemptExam?.examMode === 'omr' &&
-                          (userTier === 'free' ||
-                            currentUser?.packageValidUntil === 'expired' ||
-                            currentUser?.packageValidUntil === 'pending');
+                        const isLockedOmrAttempt = !hasPaidExamResultAccess;
 
                         return (
                           <div
@@ -1037,7 +1075,7 @@ export const StudentDashboard: React.FC = () => {
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-4">
+                            <div className="flex flex-wrap items-center justify-between sm:justify-end gap-3 sm:gap-4">
                               {isLockedOmrAttempt ? (
                                 <button
                                   type="button"
@@ -1114,7 +1152,7 @@ export const StudentDashboard: React.FC = () => {
             {activeCategory === 'package' && (
               <div className="space-y-6">
                 {/* Active Package Details */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-5">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                     <div>
                       <div className="text-xs font-bold text-slate-600 uppercase tracking-wider">
@@ -1187,7 +1225,7 @@ export const StudentDashboard: React.FC = () => {
                 </div>
 
                 {/* Upgrade Options */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
                   <div>
                     <h3 className="text-sm font-black text-slate-900">ලබාගත හැකි පැකේජ (Packages)</h3>
                     <p className="text-xs text-slate-500">
@@ -1271,12 +1309,12 @@ export const StudentDashboard: React.FC = () => {
                     {hasVideoPackageAccess ? (
                       <button
                         onClick={() => handleSelectCategory('videos')}
-                        className="px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="w-full lg:w-auto px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
                       >
                         Lifetime Active ✓ · වීඩියෝ නරඹන්න →
                       </button>
                     ) : hasPendingVideoOrder ? (
-                      <span className="px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 whitespace-nowrap shrink-0">
+                      <span className="w-full lg:w-auto px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 sm:whitespace-nowrap text-center shrink-0">
                         අනුමැතිය බලාපොරොත්තුවෙන් (Pending)
                       </span>
                     ) : (
@@ -1285,7 +1323,7 @@ export const StudentDashboard: React.FC = () => {
                           setSelectedCheckoutPackage('video_course');
                           setActiveModal('checkout');
                         }}
-                        className="px-5 py-2.5 rounded-xl text-xs font-bold bg-[#092B63] hover:bg-[#164B9B] text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        className="w-full lg:w-auto px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold bg-[#092B63] hover:bg-[#164B9B] text-white transition-colors sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
                       >
                         පාඩම් 60 වීඩියෝ පැකේජය ගන්න →
                       </button>
@@ -1294,7 +1332,7 @@ export const StudentDashboard: React.FC = () => {
                 </div>
 
                 {/* Student Payment Slip History */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="text-sm font-black text-slate-900">

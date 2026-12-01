@@ -75,19 +75,19 @@ export const AuthModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-      <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+      <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92dvh] overflow-y-auto">
         {/* Header */}
-        <div className="bg-[#092B63] text-white p-5 flex items-center justify-between">
+        <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-white/10 flex items-center justify-center font-black text-amber-300">
+            <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center font-black text-amber-300">
               EPS
             </div>
             <div>
-              <h3 className="font-extrabold text-base">
+              <h3 className="font-extrabold text-base text-white">
                 {currentTab === 'login' ? 'ගිණුමට පිවිසෙන්න' : 'නව ගිණුමක් සාදන්න'}
               </h3>
-              <p className="text-xs text-blue-200">
+              <p className="text-xs text-blue-100">
                 {currentTab === 'login'
                   ? 'ඔබගේ Username / NIC සහ මුරපදය ඇතුළත් කරන්න'
                   : 'EPS Sri Lanka නොමිලේ ගිණුම සාදන්න'}
@@ -115,10 +115,10 @@ export const AuthModal: React.FC = () => {
               setActiveTab('login');
               setActiveModal('login');
             }}
-            className={`flex-1 py-3 text-center transition-colors ${
+            className={`flex-1 py-3 text-center transition-colors cursor-pointer ${
               currentTab === 'login'
-                ? 'border-b-2 border-[#092B63] text-[#092B63] bg-blue-50/50'
-                : 'text-slate-500 hover:text-slate-900'
+                ? 'border-b-2 border-[#092B63] text-[#092B63] bg-blue-50'
+                : 'bg-white text-slate-600 hover:text-slate-900'
             }`}
           >
             Login (ඇතුළු වන්න)
@@ -130,10 +130,10 @@ export const AuthModal: React.FC = () => {
               setActiveTab('register');
               setActiveModal('register');
             }}
-            className={`flex-1 py-3 text-center transition-colors ${
+            className={`flex-1 py-3 text-center transition-colors cursor-pointer ${
               currentTab === 'register'
-                ? 'border-b-2 border-[#092B63] text-[#092B63] bg-blue-50/50'
-                : 'text-slate-500 hover:text-slate-900'
+                ? 'border-b-2 border-[#092B63] text-[#092B63] bg-blue-50'
+                : 'bg-white text-slate-600 hover:text-slate-900'
             }`}
           >
             Register (ලියාපදිංචි වන්න)
@@ -142,7 +142,7 @@ export const AuthModal: React.FC = () => {
 
         {/* Error Alert */}
         {errorMsg && (
-          <div className="mx-6 mt-5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2">
+          <div className="mx-4 sm:mx-6 mt-4 sm:mt-5 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
             <span>{errorMsg}</span>
           </div>
@@ -150,7 +150,7 @@ export const AuthModal: React.FC = () => {
 
         {/* Form Body */}
         {currentTab === 'login' ? (
-          <form onSubmit={handleLoginSubmit} className="p-6 space-y-4">
+          <form onSubmit={handleLoginSubmit} className="p-4 sm:p-6 space-y-4">
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
@@ -184,7 +184,7 @@ export const AuthModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-1"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer"
                     tabIndex={-1}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -215,7 +215,7 @@ export const AuthModal: React.FC = () => {
             </button>
           </form>
         ) : (
-          <form onSubmit={handleRegisterSubmit} className="p-6 space-y-4">
+          <form onSubmit={handleRegisterSubmit} className="p-4 sm:p-6 space-y-4">
             <div className="space-y-3 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>

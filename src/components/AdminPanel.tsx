@@ -102,6 +102,7 @@ export const AdminPanel: React.FC = () => {
     addQuestion,
     updateQuestion,
     deleteQuestion,
+    syncUbtQuestionsToBank,
     exams,
     createExam,
     updateExam,
@@ -1546,17 +1547,17 @@ export const AdminPanel: React.FC = () => {
 
   return (
     <section className="py-10 bg-slate-50 min-h-[850px]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 space-y-6 sm:space-y-8">
         
         {/* Admin Header */}
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-[#092B63] text-amber-300 flex items-center justify-center shadow-md">
-              <Shield className="w-8 h-8" />
+        <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-8 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-[#092B63] text-amber-300 flex items-center justify-center shadow-md shrink-0">
+              <Shield className="w-7 h-7 sm:w-8 sm:h-8" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-2xl font-black text-slate-900">EPS Sri Lanka Admin Portal</h2>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900">EPS Sri Lanka Admin Portal</h2>
                 <span className="text-[10px] font-extrabold uppercase tracking-wider bg-blue-100 text-[#092B63] px-2.5 py-0.5 rounded-full">
                   Master Control
                 </span>
@@ -1614,7 +1615,7 @@ export const AdminPanel: React.FC = () => {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
             {/* Main Category 1: Finance & Packages */}
             <button
               type="button"
@@ -1799,7 +1800,7 @@ export const AdminPanel: React.FC = () => {
           </div>
 
           {/* Tier 2 - Contextual Sub-Categories for Selected Main Category */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-2 sm:p-2.5 shadow-xs flex items-center gap-2 overflow-x-auto scrollbar-none text-xs font-bold">
+          <div className="bg-white rounded-2xl border border-slate-200 p-2 sm:p-2.5 shadow-xs flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs font-bold">
             <span className="text-[11px] uppercase tracking-wider font-extrabold text-slate-600 px-2 shrink-0">
               උප කාණ්ඩ:
             </span>
@@ -1994,10 +1995,10 @@ export const AdminPanel: React.FC = () => {
         {/* TAB 1: ORDERS & APPROVALS */}
         {activeTab === 'orders' && (
           <div className="space-y-6">
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-4 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
-                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex flex-wrap items-center gap-2">
                     <CreditCard className="w-5 h-5 text-blue-700" />
                     <span>පේන්ඩින් ගෙවීම් සහ ස්ලිප් පත් (Pending Slips)</span>
                     <span className="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-bold">
@@ -2011,7 +2012,7 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               {pendingOrders.length === 0 ? (
-                <div className="text-center py-12 text-slate-400 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                <div className="text-center py-12 text-slate-600 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                   <CheckCheck className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-60" />
                   මෙම අවස්ථාවේ අනුමත කිරීමට කිසිදු පේන්ඩින් ගෙවීමක් නොමැත. සියලුම ගිණුම් සක්‍රියයි.
                 </div>
@@ -2031,9 +2032,9 @@ export const AdminPanel: React.FC = () => {
                     return (
                       <div
                         key={ord.id}
-                        className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-5 hover:border-blue-300 transition-colors"
+                        className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5 hover:border-blue-300 transition-colors min-w-0"
                       >
-                        <div className="space-y-2 flex-1">
+                        <div className="space-y-2 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-extrabold text-slate-900 text-sm">{ord.fullName}</span>
                             <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded">
@@ -2055,7 +2056,7 @@ export const AdminPanel: React.FC = () => {
                             <span>ක්‍රමය: {ord.paymentMethod === 'bank' ? 'Bank Transfer' : 'LankaQR'}</span>
                           </div>
 
-                          <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-3">
+                          <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-3">
                             <span>දිනය: {new Date(ord.submittedAt).toLocaleString()}</span>
                             {ord.reviewedAt && (
                               <span className="text-amber-700 font-semibold">
@@ -2081,7 +2082,7 @@ export const AdminPanel: React.FC = () => {
                             </button>
                           ) : (
                             !ord.reviewedAt && (
-                              <span className="text-[11px] text-slate-400 italic px-2">ස්ලිප් පතක් නැත</span>
+                              <span className="text-[11px] text-slate-500 italic px-2">ස්ලිප් පතක් නැත</span>
                             )
                           )}
 
@@ -2215,9 +2216,9 @@ export const AdminPanel: React.FC = () => {
 
             {/* Rejected Orders History (with 3-day slip auto-deletion status) */}
             {rejectedOrders.length > 0 && (
-              <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+              <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-4 shadow-sm">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
                     <XCircle className="w-5 h-5 text-red-600" />
                     <span>ප්‍රතික්ෂේප කළ ගෙවීම් (Rejected History - {rejectedOrders.length})</span>
                   </h3>
@@ -2275,10 +2276,10 @@ export const AdminPanel: React.FC = () => {
         {/* TAB: PACKAGES & LIMITS CONFIGURATION */}
         {activeTab === 'packages' && (
           <div className="space-y-6">
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-4 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
-                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
                     <Package className="w-5 h-5 text-amber-500" />
                     <span>පැකේජ සහ දෛනික සීමාවන් කළමනාකරණය (Packages & Daily Limits)</span>
                   </h3>
@@ -2300,7 +2301,7 @@ export const AdminPanel: React.FC = () => {
                     }`}
                   >
                     {pkg.badge && (
-                      <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-400 text-slate-900 text-[10px] font-black uppercase px-3 py-0.5 rounded-full shadow-xs tracking-wider">
+                      <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-400 text-slate-900 text-[10px] font-black uppercase px-3 py-0.5 rounded-full shadow-xs tracking-wider whitespace-nowrap max-w-[92%] truncate">
                         {pkg.badge}
                       </div>
                     )}
@@ -2308,7 +2309,7 @@ export const AdminPanel: React.FC = () => {
                     <div className="space-y-4">
                       {/* Title & Tier */}
                       <div className="border-b border-slate-100 pb-3">
-                        <span className="text-[10px] font-mono uppercase font-black text-slate-400 tracking-wider">
+                        <span className="text-[10px] font-mono uppercase font-black text-slate-500 tracking-wider">
                           TIER: {pkg.tier}
                         </span>
                         <h4 className="text-lg font-black text-slate-900 mt-0.5">{pkg.name}</h4>
@@ -2324,7 +2325,7 @@ export const AdminPanel: React.FC = () => {
                         </div>
                         {pkg.regularPrice > pkg.discountedPrice && (
                           <div className="flex items-center gap-2 mt-1">
-                            <span className="text-xs text-slate-400 line-through">
+                            <span className="text-xs text-slate-500 line-through">
                               රු. {pkg.regularPrice.toLocaleString()}
                             </span>
                             <span className="text-[10px] font-bold text-rose-600 bg-rose-50 px-1.5 py-0.5 rounded">
@@ -2332,8 +2333,8 @@ export const AdminPanel: React.FC = () => {
                             </span>
                           </div>
                         )}
-                        <div className="text-[11px] font-semibold text-slate-500 mt-1 flex items-center gap-1">
-                          <Clock className="w-3.5 h-3.5 text-slate-400" />
+                        <div className="text-[11px] font-semibold text-slate-600 mt-1 flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-slate-500" />
                           <span>කාලසීමාව: {pkg.durationText} ({pkg.durationDays} දින)</span>
                         </div>
                       </div>
@@ -2390,7 +2391,7 @@ export const AdminPanel: React.FC = () => {
                             </li>
                           ))}
                           {pkg.features.length > 4 && (
-                            <li className="text-[10px] text-slate-400 pl-5">
+                            <li className="text-[10px] text-slate-500 pl-5">
                               + තවත් විශේෂාංග {pkg.features.length - 4} ක්...
                             </li>
                           )}
@@ -2462,83 +2463,106 @@ export const AdminPanel: React.FC = () => {
 
         {/* TAB 2: QUESTION BANK MANAGEMENT */}
         {activeTab === 'questions' && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
-                <h3 className="text-lg font-black text-slate-900">ප්‍රශ්න බැංකුව කළමනාකරණය (2,000+ Questions)</h3>
-                <p className="text-xs text-slate-500">නව ප්‍රශ්න එකතු කිරීම, සංශෝධනය කිරීම හෝ ඉවත් කිරීම</p>
+                <h3 className="text-base sm:text-lg font-black text-slate-900">ප්‍රශ්න බැංකුව කළමනාකරණය ({questions.length} Questions)</h3>
+                <p className="text-xs text-slate-500">
+                  UBT විභාගවල ඇති ප්‍රශ්න, නිවැරදි පිළිතුරු සහ ඡායාරූප ස්වයංක්‍රීයව මෙම ප්‍රශ්න බැංකුවට එක් වේ.
+                </p>
               </div>
-              <button
-                onClick={handleOpenAddQuestion}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors flex items-center gap-1.5 shadow-2xs"
-              >
-                <Plus className="w-4 h-4" />
-                <span>නව ප්‍රශ්නයක් ඇතුළත් කරන්න</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => syncUbtQuestionsToBank(true)}
+                  className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>UBT ප්‍රශ්න Sync කරන්න</span>
+                </button>
+                <button
+                  onClick={handleOpenAddQuestion}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>නව ප්‍රශ්නයක් ඇතුළත් කරන්න</span>
+                </button>
+              </div>
             </div>
 
             <div className="space-y-3">
-              {questions.map((q, idx) => (
-                <div
-                  key={q.id}
-                  className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-4 hover:border-slate-300 transition-colors text-xs"
-                >
-                  <div className="space-y-1.5 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-black bg-slate-100 px-2 py-0.5 rounded text-slate-800">
-                        #{idx + 1}
-                      </span>
-                      <span className="font-bold text-blue-900 uppercase">
-                        {q.type} · Chapter {q.chapter}
-                      </span>
-                      <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-600 capitalize">
-                        {q.difficulty}
-                      </span>
-                      {q.imageUrl && (
-                        <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-bold">
-                          📷 Image Linked
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-bold text-slate-900 text-sm whitespace-pre-line">
-                      {q.questionKorean}
-                    </div>
-                    {q.questionSinhala && (
-                      <div className="text-slate-600">{q.questionSinhala}</div>
-                    )}
-                    <div className="text-emerald-700 font-semibold text-[11px]">
-                      නිවැරදි පිළිතුර: විකල්ප {q.correctAnswer} - {q.options[q.correctAnswer - 1]?.text}
-                    </div>
-                  </div>
+              {questions.map((q, idx) => {
+                const hasAnyImage =
+                  Boolean(q.imageUrl) ||
+                  (Array.isArray(q.options) && q.options.some((opt) => Boolean(opt.imageUrl)));
+                const correctOpt = q.options?.[q.correctAnswer - 1];
+                const correctText =
+                  correctOpt?.text ||
+                  (correctOpt?.imageUrl ? '(පින්තූර විකල්පය / Option Photo)' : '');
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => handleOpenEditQuestion(q)}
-                      className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
-                      title="Edit Question"
-                    >
-                      <Edit className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => deleteQuestion(q.id)}
-                      className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
-                      title="Delete Question"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                return (
+                  <div
+                    key={q.id}
+                    className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-4 hover:border-slate-300 transition-colors text-xs"
+                  >
+                    <div className="space-y-1.5 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-black bg-slate-100 px-2 py-0.5 rounded text-slate-800">
+                          #{idx + 1}
+                        </span>
+                        <span className="font-bold text-blue-900 uppercase">
+                          {q.type} · Chapter {q.chapter}
+                        </span>
+                        <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-600 capitalize">
+                          {q.difficulty}
+                        </span>
+                        {hasAnyImage && (
+                          <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-bold">
+                            📷 Image Linked
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-bold text-slate-900 text-sm whitespace-pre-line">
+                        {q.questionKorean}
+                      </div>
+                      {q.questionSinhala && (
+                        <div className="text-slate-600">{q.questionSinhala}</div>
+                      )}
+                      <div className="text-emerald-700 font-semibold text-[11px]">
+                        නිවැරදි පිළිතුර: විකල්ප {q.correctAnswer}
+                        {correctText ? ` - ${correctText}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => handleOpenEditQuestion(q)}
+                        className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                        title="Edit Question"
+                      >
+                        <Edit className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => deleteQuestion(q.id)}
+                        className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                        title="Delete Question"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
 
         {/* TAB 3: UBT & OMR EXAM PAPERS BUILDER */}
         {activeTab === 'exams' && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
-                <h3 className="text-lg font-black text-slate-900">
+                <h3 className="text-base sm:text-lg font-black text-slate-900">
                   UBT & OMR විභාග පත්‍ර කළමනාකරණය (Exams Manager)
                 </h3>
                 <p className="text-xs text-slate-500">
@@ -2684,7 +2708,7 @@ export const AdminPanel: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => deleteExam(ex.id)}
-                            className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                            className="p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
                             title="Delete Exam"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -2711,10 +2735,10 @@ export const AdminPanel: React.FC = () => {
           <div className="space-y-6">
             
             {/* Category Management Sub-Section */}
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-4 shadow-sm">
               <div className="border-b border-slate-100 pb-3">
-                <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                  <Tag className="w-5 h-5 text-amber-600" />
+                <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                  <Tag className="w-5 h-5 text-amber-600 shrink-0" />
                   <span>ඩික්ෂනරි කාණ්ඩ කළමනාකරණය (Categories Management)</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
@@ -2723,14 +2747,14 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               {/* Add Category Form */}
-              <form onSubmit={handleAddCategorySubmit} className="flex gap-2 max-w-md">
+              <form onSubmit={handleAddCategorySubmit} className="flex flex-col sm:flex-row gap-2 max-w-md">
                 <input
                   type="text"
                   required
                   value={newCategoryName}
                   onChange={(e) => setNewCategoryName(e.target.value)}
                   placeholder="උදා: ඉලෙක්ට්‍රොනික්ස් (Electronics)"
-                  className="flex-1 px-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20"
+                  className="w-full flex-1 px-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20"
                 />
                 <button
                   type="submit"
@@ -2751,7 +2775,7 @@ export const AdminPanel: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => deleteDictionaryCategory(cat)}
-                      className="text-slate-400 hover:text-red-600 p-0.5 rounded"
+                      className="text-slate-500 hover:text-red-600 p-0.5 rounded cursor-pointer"
                       title="කාණ්ඩය ඉවත් කරන්න"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -2762,10 +2786,10 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             {/* Dictionary Words List */}
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
-                  <h3 className="text-lg font-black text-slate-900">ඩික්ෂනරිය කළමනාකරණය (Korean – Sinhala – English)</h3>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900">ඩික්ෂනරිය කළමනාකරණය (Korean – Sinhala – English)</h3>
                   <p className="text-xs text-slate-500">නව වචන ඇතුළත් කිරීම, සිංහල හා ඉංග්‍රීසි තේරුම් සංශෝධනය කිරීම හෝ ඉවත් කිරීම</p>
                 </div>
                 <button
@@ -2792,20 +2816,22 @@ export const AdminPanel: React.FC = () => {
                           En: {w.english}
                         </div>
                       )}
-                      <div className="text-[10px] text-slate-400">{w.category}</div>
+                      <div className="text-[10px] text-slate-500">{w.category}</div>
                     </div>
 
                     <div className="flex items-center gap-1">
                       <button
+                        type="button"
                         onClick={() => handleOpenEditDict(w)}
-                        className="p-1.5 text-slate-400 hover:text-blue-700"
+                        className="p-1.5 text-slate-500 hover:text-blue-700 cursor-pointer"
                         title="Edit"
                       >
                         <Edit className="w-3.5 h-3.5" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => deleteDictionaryWord(w.id)}
-                        className="p-1.5 text-slate-400 hover:text-red-700"
+                        className="p-1.5 text-slate-500 hover:text-red-700 cursor-pointer"
                         title="Delete"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -2821,10 +2847,10 @@ export const AdminPanel: React.FC = () => {
 
         {/* TAB 4B: STUDY RESOURCES (PDF + EMBEDDED AUDIO + SECTION ACCESS CHECKBOXES) */}
         {activeTab === 'resources' && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
-                <h3 className="text-lg font-black text-slate-900">
+                <h3 className="text-base sm:text-lg font-black text-slate-900">
                   PDF පොත් සහ ශබ්ද පට කළමනාකරණය ({studyResources.length})
                 </h3>
                 <p className="text-xs text-slate-500">
@@ -2834,7 +2860,7 @@ export const AdminPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={handleOpenAddResource}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="w-full sm:w-auto justify-center px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 <span>නව PDF සහ ශබ්ද පටයක් එක් කරන්න</span>
@@ -2845,7 +2871,7 @@ export const AdminPanel: React.FC = () => {
               {studyResources.map((res) => (
                 <div
                   key={res.id}
-                  className={`p-5 rounded-2xl border transition-colors space-y-4 ${
+                  className={`p-4 sm:p-5 rounded-2xl border transition-colors space-y-4 min-w-0 ${
                     res.isActive
                       ? 'bg-slate-50/60 border-slate-200'
                       : 'bg-slate-100/70 border-slate-200 opacity-75'
@@ -2954,10 +2980,10 @@ export const AdminPanel: React.FC = () => {
 
         {/* TAB 4C: 60-LESSON VIDEO PACKAGES MANAGER */}
         {activeTab === 'videos' && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
-                <h3 className="text-lg font-black text-slate-900">
+                <h3 className="text-base sm:text-lg font-black text-slate-900">
                   පාඩම් 60 වීඩියෝ පැකේජ කළමනාකරණය ({videoPackages.length})
                 </h3>
                 <p className="text-xs text-slate-500">
@@ -2967,7 +2993,7 @@ export const AdminPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={handleOpenAddVideoPackage}
-                className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="w-full sm:w-auto justify-center px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
               >
                 <Plus className="w-4 h-4" />
                 <span>නව වීඩියෝ පැකේජයක් එක් කරන්න</span>
@@ -2976,7 +3002,7 @@ export const AdminPanel: React.FC = () => {
 
             {videoPackages.length === 0 ? (
               <div className="p-8 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center space-y-2">
-                <Video className="w-8 h-8 text-slate-400 mx-auto" />
+                <Video className="w-8 h-8 text-slate-500 mx-auto" />
                 <div className="text-xs font-bold text-slate-600">
                   තවමත් වීඩියෝ පැකේජ කිසිවක් එක් කර නොමැත. ඉහත බොත්තමෙන් Google Drive වීඩියෝ ලින්ක් එක එක් කරන්න.
                 </div>
@@ -2986,7 +3012,7 @@ export const AdminPanel: React.FC = () => {
                 {videoPackages.map((vp) => (
                   <div
                     key={vp.id}
-                    className={`p-5 rounded-2xl border transition-colors space-y-4 ${
+                    className={`p-4 sm:p-5 rounded-2xl border transition-colors space-y-4 min-w-0 ${
                       vp.isActive
                         ? 'bg-slate-50/60 border-slate-200'
                         : 'bg-slate-100/70 border-slate-200 opacity-75'
@@ -3071,10 +3097,10 @@ export const AdminPanel: React.FC = () => {
 
         {/* TAB 5: REGISTERED STUDENTS MANAGEMENT */}
         {activeTab === 'students' && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
-                <h3 className="text-lg font-black text-slate-900">ලියාපදිංචි සිසුන් කළමනාකරණය ({users.length})</h3>
+                <h3 className="text-base sm:text-lg font-black text-slate-900">ලියාපදිංචි සිසුන් කළමනාකරණය ({users.length})</h3>
                 <p className="text-xs text-slate-500">
                   සිසුන්ගේ දත්ත Edit කිරීම, Delete කිරීම සහ Admin විසින් Manual Package Upgrade කිරීම
                 </p>
@@ -3087,9 +3113,9 @@ export const AdminPanel: React.FC = () => {
                 return (
                 <div
                   key={u.id}
-                  className="p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs"
+                  className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs min-w-0"
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-extrabold text-slate-900 text-sm">{u.name}</span>
                       <span className="text-[10px] uppercase font-bold bg-slate-200 text-slate-800 px-2 py-0.5 rounded">
@@ -3115,9 +3141,9 @@ export const AdminPanel: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="text-slate-600 flex flex-wrap gap-4 mt-1">
+                    <div className="text-slate-600 flex flex-wrap gap-x-4 gap-y-1 mt-1">
                       <span>WhatsApp: <strong>{u.whatsapp}</strong></span>
-                      <span>Email: {u.email}</span>
+                      <span className="break-all">Email: {u.email}</span>
                       <span>Username: <strong className="font-mono text-blue-900">{u.username || 'N/A'}</strong></span>
                       <span>
                         වලංගු කාලය:{' '}
@@ -3133,7 +3159,7 @@ export const AdminPanel: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-slate-500">
                       අද විසඳූ ප්‍රශ්න: {u.dailyQuestionsSolvedToday} · මෙතෙක් කළ මුළු ප්‍රශ්න: {u.totalQuestionsSolved}
                     </div>
                   </div>
@@ -3211,11 +3237,11 @@ export const AdminPanel: React.FC = () => {
         {/* TAB 6: SEPARATE BANK ACCOUNTS (OPTION 1) & PNG QR PAYMENT METHOD (OPTION 2) */}
         {activeTab === 'bank' && (
           <div className="space-y-6">
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 shadow-sm space-y-6">
               {/* Top Title */}
               <div className="border-b border-slate-100 pb-4">
-                <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                  <Building className="w-5 h-5 text-[#092B63]" />
+                <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                  <Building className="w-5 h-5 text-[#092B63] shrink-0" />
                   <span>බැංකු ගිණුම්, ලෝගෝ සහ QR කෝඩ් කළමනාකරණය</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
@@ -3330,7 +3356,7 @@ export const AdminPanel: React.FC = () => {
                             setBankFormOpen(false);
                             setEditingBankId(null);
                           }}
-                          className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          className="p-1 text-slate-600 hover:text-slate-800 cursor-pointer"
                         >
                           <X className="w-4 h-4" />
                         </button>
@@ -3403,7 +3429,7 @@ export const AdminPanel: React.FC = () => {
                           )}
                         </div>
 
-                        <div className="flex items-center gap-4">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4">
                           <div className="w-16 h-16 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
                             {bLogoUrl ? (
                               <img src={bLogoUrl} alt="Bank Logo" className="w-full h-full object-contain p-1" />
@@ -3481,15 +3507,15 @@ export const AdminPanel: React.FC = () => {
                       {bankAccounts.map((acc) => (
                         <div
                           key={acc.id}
-                          className={`rounded-2xl border p-5 space-y-4 transition-all ${
+                          className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-all min-w-0 ${
                             acc.isActive
                               ? 'bg-white border-slate-200 shadow-2xs'
                               : 'bg-slate-50 border-slate-200 opacity-75'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-14 h-14 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
+                            <div className="flex items-center gap-3 min-w-0 flex-1">
+                              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
                                 {acc.logoUrl ? (
                                   <img
                                     src={acc.logoUrl}
@@ -3500,13 +3526,13 @@ export const AdminPanel: React.FC = () => {
                                   <Building className="w-6 h-6 text-[#092B63]" />
                                 )}
                               </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
                                   <h4 className="font-black text-slate-900 text-sm truncate">
                                     {acc.bankName}
                                   </h4>
                                   <span
-                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
                                       acc.isActive
                                         ? 'bg-emerald-100 text-emerald-800'
                                         : 'bg-slate-200 text-slate-600'
@@ -3518,7 +3544,7 @@ export const AdminPanel: React.FC = () => {
                                 <p className="text-xs text-slate-600 font-semibold truncate mt-0.5">
                                   {acc.accountName}
                                 </p>
-                                <p className="text-xs font-mono font-black text-[#092B63] mt-0.5">
+                                <p className="text-xs font-mono font-black text-[#092B63] mt-0.5 break-all">
                                   {acc.accountNumber}
                                 </p>
                                 {acc.branch && (
@@ -3604,7 +3630,7 @@ export const AdminPanel: React.FC = () => {
                             setQrFormOpen(false);
                             setEditingQrId(null);
                           }}
-                          className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                          className="p-1 text-slate-600 hover:text-slate-800 cursor-pointer"
                         >
                           <X className="w-4 h-4" />
                         </button>
@@ -3742,7 +3768,7 @@ export const AdminPanel: React.FC = () => {
                       <p className="text-xs font-bold text-slate-600">
                         තවම QR කෝඩ් (.PNG) ගෙවීම් ක්‍රමයක් Upload කර නොමැත.
                       </p>
-                      <p className="text-[11px] text-slate-400">
+                      <p className="text-[11px] text-slate-500">
                         ඉහත "නව QR කෝඩ් (.PNG) එක් කරන්න" බොත්තම ක්ලික් කර Upload කරන්න.
                       </p>
                     </div>
@@ -3751,7 +3777,7 @@ export const AdminPanel: React.FC = () => {
                       {paymentQrMethods.map((qr) => (
                         <div
                           key={qr.id}
-                          className={`rounded-2xl border p-5 space-y-4 transition-all ${
+                          className={`rounded-2xl border p-4 sm:p-5 space-y-4 transition-all min-w-0 ${
                             qr.isActive
                               ? 'bg-white border-emerald-200 shadow-2xs'
                               : 'bg-slate-50 border-slate-200 opacity-75'
@@ -3774,7 +3800,7 @@ export const AdminPanel: React.FC = () => {
                             <img
                               src={qr.qrCodeUrl}
                               alt={qr.title}
-                              className="w-36 h-36 object-contain bg-white rounded-lg p-1 border border-slate-100"
+                              className="w-32 h-32 sm:w-36 sm:h-36 max-w-full object-contain bg-white rounded-lg p-1 border border-slate-100"
                             />
                           </div>
 
@@ -3825,10 +3851,10 @@ export const AdminPanel: React.FC = () => {
         {/* TAB 7: REVIEWS & RATINGS MANAGEMENT */}
         {activeTab === 'reviews' && (
           <div className="space-y-6">
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
-                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
                     <Star className="w-5 h-5 text-amber-500 fill-amber-500" />
                     <span>සිසුන්ගේ රේටින් සහ කමෙන්ට් කළමනාකරණය ({reviews.length})</span>
                   </h3>
@@ -3969,11 +3995,11 @@ export const AdminPanel: React.FC = () => {
         {/* TAB 8: ADS & PROMOTIONS MANAGEMENT */}
         {activeTab === 'ads' && (
           <div className="space-y-6">
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-6 shadow-sm">
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
-                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                    <Megaphone className="w-5 h-5 text-rose-500" />
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                    <Megaphone className="w-5 h-5 text-rose-500 shrink-0" />
                     <span>වෙළඳ දැන්වීම් & බැනර් කළමනාකරණය (Ads Control Center)</span>
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
@@ -3982,7 +4008,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
 
                 {/* Sub-tab Navigation */}
-                <div className="flex items-center gap-1.5 bg-slate-100 p-1.5 rounded-2xl text-xs font-bold">
+                <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1.5 rounded-2xl text-xs font-bold">
                   <button
                     onClick={() => setAdsSubTab('banners')}
                     className={`px-3 py-1.5 rounded-xl transition-all ${
@@ -4019,7 +4045,7 @@ export const AdminPanel: React.FC = () => {
               {/* --- SUBTAB 1: BANNER ADS --- */}
               {adsSubTab === 'banners' && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between bg-blue-50/70 border border-blue-200 p-4 rounded-2xl">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-blue-50/70 border border-blue-200 p-4 rounded-2xl">
                     <div className="flex items-center gap-3">
                       <ImageIcon className="w-5 h-5 text-blue-600 shrink-0" />
                       <div>
@@ -4033,7 +4059,7 @@ export const AdminPanel: React.FC = () => {
                     </div>
                     <button
                       onClick={handleOpenAddBanner}
-                      className="px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
+                      className="w-full sm:w-auto justify-center px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
                     >
                       <Plus className="w-4 h-4 text-amber-300" />
                       <span>නව බැනරයක් එක් කරන්න</span>
@@ -4050,7 +4076,7 @@ export const AdminPanel: React.FC = () => {
                           <img
                             src={formatGoogleDriveUrl(b.imageUrl)}
                             alt={b.title}
-                            className="w-full h-full object-cover"
+                            className="w-full h-full object-contain sm:object-cover"
                           />
                           <div className="absolute top-2 left-2">
                             <span className="bg-black/60 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
@@ -4072,7 +4098,7 @@ export const AdminPanel: React.FC = () => {
                             {b.subtitle && (
                               <p className="text-slate-500 text-xs mt-1 line-clamp-2">{b.subtitle}</p>
                             )}
-                            <div className="text-[10px] font-mono text-slate-400 mt-2 truncate">
+                            <div className="text-[10px] font-mono text-slate-500 mt-2 truncate">
                               Link: {b.targetUrl || 'None'}
                             </div>
                           </div>
@@ -4114,7 +4140,7 @@ export const AdminPanel: React.FC = () => {
               {/* --- SUBTAB 2: POPUP ADS --- */}
               {adsSubTab === 'popups' && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between bg-amber-50/70 border border-amber-200 p-4 rounded-2xl">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50/70 border border-amber-200 p-4 rounded-2xl">
                     <div className="flex items-center gap-3">
                       <Sparkles className="w-5 h-5 text-amber-600 shrink-0" />
                       <div>
@@ -4128,7 +4154,7 @@ export const AdminPanel: React.FC = () => {
                     </div>
                     <button
                       onClick={handleOpenAddPopup}
-                      className="px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
+                      className="w-full sm:w-auto justify-center px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
                     >
                       <Plus className="w-4 h-4 text-amber-300" />
                       <span>නව Popup ඇඩ් එකක් සාදන්න</span>
@@ -4139,17 +4165,17 @@ export const AdminPanel: React.FC = () => {
                     {popupAds.map((p) => (
                       <div
                         key={p.id}
-                        className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md transition-all space-y-3"
+                        className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs hover:shadow-md transition-all space-y-3"
                       >
                         <div className="flex items-start justify-between gap-3">
-                          <div className="flex items-center gap-2">
-                            <span className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 font-bold flex items-center justify-center text-xs">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 font-bold flex items-center justify-center text-xs shrink-0">
                               {p.delaySeconds}s
                             </span>
-                            <div>
-                              <h4 className="font-bold text-slate-900 text-sm">{p.title}</h4>
-                              <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
-                                <Clock className="w-3 h-3 text-slate-400" />
+                            <div className="min-w-0">
+                              <h4 className="font-bold text-slate-900 text-sm truncate">{p.title}</h4>
+                              <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                                <Clock className="w-3 h-3 text-slate-500" />
                                 <span>ප්‍රමාදය: තත්පර {p.delaySeconds}</span>
                                 <span>•</span>
                                 <span className="font-semibold text-blue-700 uppercase">
@@ -4165,7 +4191,7 @@ export const AdminPanel: React.FC = () => {
 
                           <button
                             onClick={() => togglePopupAdActive(p.id)}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 ${
                               p.isActive
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-slate-100 text-slate-600'
@@ -4180,7 +4206,7 @@ export const AdminPanel: React.FC = () => {
                             <img
                               src={formatGoogleDriveUrl(p.imageUrl)}
                               alt="Popup Preview"
-                              className="w-full h-full object-cover"
+                              className="w-full h-full object-contain sm:object-cover"
                             />
                           </div>
                         )}
@@ -4218,7 +4244,7 @@ export const AdminPanel: React.FC = () => {
               {/* --- SUBTAB 3: NOTIFICATION ADS --- */}
               {adsSubTab === 'notifications' && (
                 <div className="space-y-4">
-                  <div className="flex items-center justify-between bg-indigo-50/70 border border-indigo-200 p-4 rounded-2xl">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-indigo-50/70 border border-indigo-200 p-4 rounded-2xl">
                     <div className="flex items-center gap-3">
                       <Bell className="w-5 h-5 text-indigo-600 shrink-0" />
                       <div>
@@ -4232,7 +4258,7 @@ export const AdminPanel: React.FC = () => {
                     </div>
                     <button
                       onClick={handleOpenAddNotif}
-                      className="px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
+                      className="w-full sm:w-auto justify-center px-4 py-2 bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0"
                     >
                       <Plus className="w-4 h-4 text-amber-300" />
                       <span>නව Notification ඇඩ් එකක් සාදන්න</span>
@@ -4243,9 +4269,9 @@ export const AdminPanel: React.FC = () => {
                     {notificationAds.map((n) => (
                       <div
                         key={n.id}
-                        className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4"
+                        className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 min-w-0"
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <div className="flex items-center gap-3 min-w-0 w-full sm:w-auto">
                           <div
                             className={`w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0 font-bold ${
                               n.type === 'urgent'
@@ -4260,12 +4286,12 @@ export const AdminPanel: React.FC = () => {
                             <Bell className="w-4 h-4" />
                           </div>
 
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
                               <h4 className="font-bold text-slate-900 text-xs sm:text-sm truncate">
                                 {n.title}
                               </h4>
-                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 shrink-0">
                                 {n.targetPlacement === 'home'
                                   ? 'Home Only'
                                   : n.targetPlacement === 'dashboard'
@@ -4323,9 +4349,9 @@ export const AdminPanel: React.FC = () => {
 
       {/* 1. SLIP VIEWER MODAL (Images & PDFs) */}
       {selectedSlip && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs">
-          <div className="relative max-w-2xl w-full bg-white rounded-2xl p-4 space-y-3 shadow-2xl">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-2.5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/70 backdrop-blur-xs">
+          <div className="relative max-w-2xl w-full bg-white rounded-2xl p-3 sm:p-4 space-y-3 shadow-2xl max-h-[92dvh] overflow-y-auto">
+            <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-2.5">
               <div className="flex items-center gap-2">
                 <FileText className="w-4 h-4 text-[#092B63]" />
                 <h4 className="font-bold text-sm text-slate-900">Payment Slip පෙරදසුන</h4>
@@ -4371,8 +4397,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 2. QUESTION BANK ADD/EDIT MODAL (Prompt: "සිංහල විවරණය" field removed) */}
       {questionModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-xl w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-xl w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm">
                 {editingQuestionId ? 'ප්‍රශ්නය සංශෝධනය කරන්න' : 'නව ප්‍රශ්නයක් ඇතුළත් කරන්න'}
@@ -4383,7 +4409,7 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             <form onSubmit={handleSaveQuestion} className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700">වර්ගය (Type)</label>
                   <select
@@ -4472,7 +4498,7 @@ export const AdminPanel: React.FC = () => {
                 ))}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700">නිවැරදි පිළිතුර (1-4)</label>
                   <select
@@ -4522,8 +4548,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 3. UBT EXAM BUILDER & EDITOR MODAL */}
       {examModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-3xl w-full bg-white rounded-2xl p-6 sm:p-8 space-y-5 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-3xl w-full bg-white rounded-2xl p-4 sm:p-6 lg:p-8 space-y-5 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <div>
                 <h4 className="font-black text-slate-900 text-base">
@@ -4545,7 +4571,7 @@ export const AdminPanel: React.FC = () => {
                   resetInExamQuestionForm();
                 }}
               >
-                <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
+                <X className="w-5 h-5 text-slate-600 hover:text-slate-800" />
               </button>
             </div>
 
@@ -4671,7 +4697,7 @@ export const AdminPanel: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => handleRemoveQuestionFromExam(idx)}
-                        className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                        className="p-1 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded cursor-pointer"
                         title="ප්‍රශ්නය ඉවත් කරන්න"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -4865,10 +4891,10 @@ export const AdminPanel: React.FC = () => {
 
       {/* 3B. OMR PDF EXAM CREATOR & EDITOR MODAL */}
       {omrModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
           <form
             onSubmit={handlePublishOmrExam}
-            className="relative max-w-4xl w-full bg-white rounded-2xl p-6 sm:p-8 space-y-5 max-h-[92vh] overflow-y-auto"
+            className="relative max-w-4xl w-full bg-white rounded-2xl p-4 sm:p-6 lg:p-8 space-y-5 max-h-[92dvh] overflow-y-auto"
           >
             <div className="flex justify-between items-center border-b pb-3">
               <div>
@@ -4888,7 +4914,7 @@ export const AdminPanel: React.FC = () => {
                   setEditingOmrId(null);
                 }}
               >
-                <X className="w-5 h-5 text-slate-400 hover:text-slate-700" />
+                <X className="w-5 h-5 text-slate-600 hover:text-slate-800" />
               </button>
             </div>
 
@@ -5165,8 +5191,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 4. DICTIONARY WORD ADD/EDIT MODAL (Prompt: Korean *, Pronunciation *, Sinhala *, English, Category dynamic from section, Examples optional) */}
       {dictModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-md w-full bg-white rounded-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-md w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm">
                 {editingDictId ? 'වචනය සංශෝධනය කරන්න' : 'නව වචනයක් ඇතුළත් කරන්න'}
@@ -5233,7 +5259,7 @@ export const AdminPanel: React.FC = () => {
                     </option>
                   ))}
                 </select>
-                <span className="text-[10px] text-slate-400 mt-0.5 block">
+                <span className="text-[10px] text-slate-500 mt-0.5 block">
                   * Admin panel එකේ කාණ්ඩ කළමනාකරණයෙන් ඇතුළත් කළ කාණ්ඩ මෙහි පෙන්වයි.
                 </span>
               </div>
@@ -5278,8 +5304,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 5. STUDENT EDIT MODAL */}
       {studentEditModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-md w-full bg-white rounded-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-md w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm">සිසුවාගේ දත්ත සංශෝධනය (Edit Student)</h4>
               <button onClick={() => setStudentEditModalOpen(false)}>
@@ -5363,8 +5389,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 6. MANUAL PACKAGE UPGRADE MODAL */}
       {upgradeModalOpen && upgradingStudent && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-md w-full bg-white rounded-2xl p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-md w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-amber-500" />
@@ -5433,8 +5459,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 7. REVIEW ADD / EDIT MODAL */}
       {reviewAdminModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
                 <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
@@ -5458,7 +5484,7 @@ export const AdminPanel: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">දිස්ත්‍රික්කය</label>
                   <input
@@ -5558,8 +5584,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 8. BANNER AD ADD / EDIT MODAL */}
       {bannerModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
                 <ImageIcon className="w-4 h-4 text-blue-600" />
@@ -5615,14 +5641,14 @@ export const AdminPanel: React.FC = () => {
                     <img
                       src={formatGoogleDriveUrl(bImageUrl)}
                       alt="Banner Preview"
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain sm:object-cover"
                       onError={(e) => (e.currentTarget.style.display = 'none')}
                     />
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">ක්ලික් කළ විට යා යුතු Link</label>
                   <input
@@ -5645,7 +5671,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 items-center pt-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center pt-1">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">ප්‍රදර්ශනය වන අනුපිළිවෙල (Order)</label>
                   <input
@@ -5691,8 +5717,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 9. POPUP AD ADD / EDIT MODAL */}
       {popupModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
                 <Sparkles className="w-4 h-4 text-amber-500" />
@@ -5744,14 +5770,14 @@ export const AdminPanel: React.FC = () => {
                     <img
                       src={formatGoogleDriveUrl(pImageUrl)}
                       alt="Popup Preview"
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-contain sm:object-cover"
                       onError={(e) => (e.currentTarget.style.display = 'none')}
                     />
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">බටන් පෙළ (Button Label)</label>
                   <input
@@ -5775,7 +5801,7 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               {/* Requirement: Delay in seconds & Placement selector */}
-              <div className="grid grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200">
                 <div>
                   <label className="font-bold text-slate-800 block mb-1">
                     පෙන්විය යුතු කාල ප්‍රමාදය (තත්පර වලින්) *
@@ -5847,8 +5873,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 10. NOTIFICATION AD ADD / EDIT MODAL */}
       {notifModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-lg w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <h4 className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
                 <Bell className="w-4 h-4 text-indigo-600" />
@@ -5884,7 +5910,7 @@ export const AdminPanel: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">වර්ගය (Type / Color)</label>
                   <select
@@ -5914,7 +5940,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-bold text-slate-700 block mb-1">බටන් පෙළ (Button Label - Optional)</label>
                   <input
@@ -5982,8 +6008,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* 10. PACKAGE EDIT MODAL */}
       {packageModalOpen && editingPkg && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-xl w-full bg-white rounded-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-xl w-full bg-white rounded-2xl p-4 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-lg bg-blue-50 text-[#092B63] flex items-center justify-center font-bold">
@@ -5999,7 +6025,7 @@ export const AdminPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPackageModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="text-slate-600 hover:text-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -6235,8 +6261,8 @@ export const AdminPanel: React.FC = () => {
 
       {/* STUDY RESOURCE (PDF + EMBEDDED AUDIO + ACCESS CHECKBOXES) MODAL */}
       {resourceModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative max-w-2xl w-full bg-white rounded-2xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative max-w-2xl w-full bg-white rounded-2xl p-4 sm:p-6 space-y-5 max-h-[92dvh] overflow-y-auto">
             <div className="flex justify-between items-center border-b pb-3">
               <div>
                 <h4 className="font-black text-slate-900 text-base">
@@ -6251,7 +6277,7 @@ export const AdminPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setResourceModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1 text-slate-600 hover:text-slate-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -6497,10 +6523,10 @@ export const AdminPanel: React.FC = () => {
 
       {/* ADD / EDIT 60-LESSON VIDEO PACKAGE MODAL */}
       {videoModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92vh] flex flex-col">
-            <div className="bg-[#092B63] text-white p-5 flex items-center justify-between">
-              <h3 className="font-extrabold text-base">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[92dvh] flex flex-col">
+            <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-2">
+              <h3 className="font-extrabold text-sm sm:text-base">
                 {editingVideoPkgId
                   ? 'වීඩියෝ පැකේජය සංශෝධනය කරන්න'
                   : 'නව පාඩම් 60 වීඩියෝ පැකේජයක් එක් කරන්න'}
@@ -6508,13 +6534,13 @@ export const AdminPanel: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setVideoModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveVideoPackage} className="p-6 overflow-y-auto space-y-4 text-xs">
+            <form onSubmit={handleSaveVideoPackage} className="p-4 sm:p-6 overflow-y-auto space-y-4 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="sm:col-span-2">
                   <label className="font-bold text-slate-700 block mb-1">

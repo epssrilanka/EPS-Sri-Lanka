@@ -63,8 +63,8 @@ export const ProtectedQuestionImage: React.FC<ProtectedQuestionImageProps> = ({
     resolvedSize === 'option'
       ? 'w-full max-w-[260px] my-1.5 bg-slate-50 border border-slate-200 rounded-xl p-1.5 relative overflow-hidden select-none'
       : resolvedSize === 'compact'
-      ? 'max-w-xs mx-auto my-3 bg-slate-50 border border-slate-200 rounded-xl p-2 relative overflow-hidden select-none'
-      : 'max-w-md mx-auto my-3 bg-slate-50 border border-slate-200 rounded-xl p-2 relative overflow-hidden select-none';
+      ? 'w-full max-w-xs mx-auto my-3 bg-slate-50 border border-slate-200 rounded-xl p-2 relative overflow-hidden select-none'
+      : 'w-full max-w-md mx-auto my-3 bg-slate-50 border border-slate-200 rounded-xl p-2 relative overflow-hidden select-none';
 
   const imgHeightClass =
     resolvedSize === 'option'
@@ -112,9 +112,9 @@ export const ProtectedQuestionImage: React.FC<ProtectedQuestionImageProps> = ({
 
       {failedAll ? (
         <div
-          className={`${errorHeightClass} w-full rounded-lg bg-white flex flex-col items-center justify-center text-slate-400 text-[11px] gap-1.5 pointer-events-none select-none px-2 text-center`}
+          className={`${errorHeightClass} w-full rounded-lg bg-white flex flex-col items-center justify-center text-slate-600 text-[11px] gap-1.5 pointer-events-none select-none px-2 text-center`}
         >
-          <ImageOff className="w-4 h-4 text-slate-300" />
+          <ImageOff className="w-4 h-4 text-slate-500" />
           <span>පින්තූරය පූරණය කළ නොහැක</span>
         </div>
       ) : useIframeFallback && driveIframeUrl ? (
@@ -137,7 +137,7 @@ export const ProtectedQuestionImage: React.FC<ProtectedQuestionImageProps> = ({
           draggable={false}
           referrerPolicy="no-referrer"
           onError={handleImgError}
-          className={`w-full ${imgHeightClass} object-contain rounded-lg bg-white pointer-events-none select-none`}
+          className={`w-full max-w-full ${imgHeightClass} object-contain rounded-lg bg-white pointer-events-none select-none`}
           style={{
             WebkitUserSelect: 'none',
             userSelect: 'none',

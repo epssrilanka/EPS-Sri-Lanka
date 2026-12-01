@@ -14,6 +14,9 @@ import {
   PackageConfig,
   StudyResource,
 } from '../types';
+import { PDF_CURRICULUM_QUESTIONS } from './pdfCurriculumQuestions';
+
+export { PDF_CURRICULUM_QUESTIONS };
 
 
 export const INITIAL_BANK_SETTINGS: BankSettings = {
@@ -278,7 +281,7 @@ export const INITIAL_DICTIONARY_WORDS: DictionaryWord[] = [
   },
 ];
 
-export const INITIAL_QUESTIONS: Question[] = [
+export const LEGACY_INITIAL_QUESTIONS: Question[] = [
   {
     id: 'q_1',
     type: 'reading',
@@ -445,6 +448,11 @@ export const INITIAL_QUESTIONS: Question[] = [
   },
 ];
 
+export const INITIAL_QUESTIONS: Question[] = [
+  ...PDF_CURRICULUM_QUESTIONS,
+  ...LEGACY_INITIAL_QUESTIONS,
+];
+
 export const INITIAL_EXAMS: UBTExam[] = [
   {
     id: 'exam_free_01',
@@ -456,7 +464,7 @@ export const INITIAL_EXAMS: UBTExam[] = [
     packageTier: 'free',
     isFreeOnHomepage: true,
     category: 'Full Mock',
-    questions: INITIAL_QUESTIONS,
+    questions: LEGACY_INITIAL_QUESTIONS,
   },
   {
     id: 'exam_silver_01',
@@ -468,7 +476,7 @@ export const INITIAL_EXAMS: UBTExam[] = [
     packageTier: 'silver',
     isFreeOnHomepage: false,
     category: 'Full Mock',
-    questions: INITIAL_QUESTIONS,
+    questions: LEGACY_INITIAL_QUESTIONS,
   },
   {
     id: 'exam_gold_01',
@@ -480,7 +488,7 @@ export const INITIAL_EXAMS: UBTExam[] = [
     packageTier: 'gold',
     isFreeOnHomepage: false,
     category: 'Reading Special',
-    questions: INITIAL_QUESTIONS,
+    questions: LEGACY_INITIAL_QUESTIONS,
   },
   {
     id: 'exam_premium_master_01',
@@ -492,7 +500,7 @@ export const INITIAL_EXAMS: UBTExam[] = [
     packageTier: 'premium',
     isFreeOnHomepage: false,
     category: 'Full Mock',
-    questions: INITIAL_QUESTIONS,
+    questions: LEGACY_INITIAL_QUESTIONS,
   },
   {
     id: 'exam_free_02',
@@ -504,7 +512,7 @@ export const INITIAL_EXAMS: UBTExam[] = [
     packageTier: 'free',
     isFreeOnHomepage: true,
     category: 'Listening Special',
-    questions: INITIAL_QUESTIONS.filter((q) => q.type === 'listening' || q.id === 'q_1' || q.id === 'q_2'),
+    questions: LEGACY_INITIAL_QUESTIONS.filter((q) => q.type === 'listening' || q.id === 'q_1' || q.id === 'q_2'),
   },
 ];
 

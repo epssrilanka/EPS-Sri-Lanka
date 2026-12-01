@@ -35,9 +35,10 @@ export const Header: React.FC = () => {
     <>
       {/* Main Navigation - Strict 3-Zone Contract */}
       <header className="sticky top-0 z-40 bg-white lg:bg-white/95 lg:backdrop-blur-md border-b border-slate-200 shadow-xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-24 sm:h-28 flex items-center justify-between gap-6">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-16 sm:h-24 md:h-28 flex items-center justify-between gap-2 sm:gap-4">
           {/* Zone 1: Full High-Resolution Official PNG Logo */}
           <button
+            type="button"
             onClick={() =>
               handleNav(
                 currentUser?.role === 'student'
@@ -47,7 +48,7 @@ export const Header: React.FC = () => {
                   : 'home'
               )
             }
-            className="flex items-center text-left group focus:outline-none transition-transform hover:opacity-95 shrink-0 cursor-pointer"
+            className="flex items-center text-left group bg-transparent focus:outline-none transition-transform hover:opacity-95 shrink-0 min-w-0 cursor-pointer"
             title="EPS Sri Lanka - Your Korean Dream, Our Support"
           >
             <img
@@ -55,12 +56,12 @@ export const Header: React.FC = () => {
               alt="EPS Sri Lanka - Your Korean Dream, Our Support"
               decoding="async"
               fetchPriority="high"
-              className="h-[72px] sm:h-[88px] md:h-[96px] w-auto max-w-[260px] sm:max-w-[340px] object-contain"
+              className="h-12 sm:h-[84px] md:h-[92px] w-auto max-w-[130px] sm:max-w-[260px] xl:max-w-[320px] object-contain"
             />
           </button>
 
           {/* Zone 2: Navigation Links (Single-line, clear Sinhala labels) */}
-          <nav className="hidden lg:flex items-center gap-7 text-sm font-semibold text-slate-700">
+          <nav className="hidden xl:flex items-center gap-5 2xl:gap-7 text-sm font-semibold text-slate-700">
             {currentUser?.role === 'student' ? (
               <>
                 <button
@@ -176,32 +177,34 @@ export const Header: React.FC = () => {
           </nav>
 
           {/* Zone 3: Actions & Account controls */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {currentUser ? (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 {currentUser.role === 'admin' ? (
                   <button
                     onClick={() => handleNav('admin')}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 ${
+                    className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1 sm:gap-1.5 cursor-pointer ${
                       activeView === 'admin'
                         ? 'bg-[#092B63] text-white shadow-sm'
                         : 'bg-blue-50 text-[#092B63] hover:bg-blue-100 border border-blue-200'
                     }`}
                   >
-                    <ShieldCheck className="w-4 h-4 text-amber-500" />
-                    <span>Admin Panel</span>
+                    <ShieldCheck className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span className="sm:hidden">Admin</span>
+                    <span className="hidden sm:inline">Admin Panel</span>
                   </button>
                 ) : (
                   <button
                     onClick={() => handleNav('dashboard')}
-                    className={`px-3.5 py-2 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1.5 ${
+                    className={`px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-colors flex items-center gap-1 sm:gap-1.5 cursor-pointer ${
                       activeView === 'dashboard'
                         ? 'bg-[#092B63] text-white shadow-sm'
                         : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
                     }`}
                   >
-                    <LayoutDashboard className="w-4 h-4" />
-                    <span>මගේ Dashboard</span>
+                    <LayoutDashboard className="w-4 h-4 shrink-0" />
+                    <span className="sm:hidden">Dashboard</span>
+                    <span className="hidden sm:inline">මගේ Dashboard</span>
                   </button>
                 )}
 
@@ -223,41 +226,45 @@ export const Header: React.FC = () => {
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
+                  type="button"
                   onClick={() => setActiveModal('login')}
-                  className="px-3.5 py-2 text-xs font-bold text-[#092B63] hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1"
+                  className="px-2.5 sm:px-3.5 py-2 text-xs font-bold text-[#092B63] bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5" />
                   <span>Login</span>
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setSelectedCheckoutPackage('premium');
                     setActiveModal('checkout');
                   }}
-                  className="px-4 py-2 text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] rounded-lg transition-colors whitespace-nowrap shrink-0 shadow-xs flex items-center gap-1.5"
+                  className="px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] rounded-lg transition-colors whitespace-nowrap shrink-0 shadow-xs flex items-center gap-1 sm:gap-1.5 cursor-pointer"
                 >
                   <UserCheck className="w-3.5 h-3.5 text-amber-300" />
-                  <span>පැකේජ ලබාගන්න</span>
+                  <span>පැකේජ</span>
+                  <span className="hidden sm:inline">ලබාගන්න</span>
                 </button>
               </div>
             )}
 
             {/* Mobile menu hamburger */}
             <button
+              type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="lg:hidden p-2 text-slate-700 hover:bg-slate-100 rounded-lg"
+              className="xl:hidden p-2 text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer shrink-0"
               aria-label="Toggle Menu"
             >
-              {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+              {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
           </div>
         </div>
 
         {/* Mobile Nav Drawer */}
         {mobileMenuOpen && (
-          <div className="lg:hidden border-t border-slate-200 bg-white px-4 pt-3 pb-6 space-y-2">
+          <div className="xl:hidden border-t border-slate-200 bg-white px-4 pt-3 pb-6 space-y-2 max-h-[calc(100dvh-4.5rem)] overflow-y-auto shadow-lg">
             {currentUser?.role !== 'student' && (
               <button
                 onClick={() => handleNav('home')}

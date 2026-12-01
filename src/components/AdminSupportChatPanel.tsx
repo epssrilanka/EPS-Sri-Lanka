@@ -676,11 +676,11 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Sub-mode switcher */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl max-w-full">
             <button
               type="button"
               onClick={() => setSubMode('chats')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors sm:whitespace-nowrap cursor-pointer ${
                 subMode === 'chats'
                   ? 'bg-white text-[#092B63] shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -691,7 +691,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
             <button
               type="button"
               onClick={() => setSubMode('feedback')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors sm:whitespace-nowrap cursor-pointer ${
                 subMode === 'feedback'
                   ? 'bg-white text-[#092B63] shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -705,7 +705,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
             <button
               type="button"
               onClick={requestNotifications}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+              className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 transition-colors sm:whitespace-nowrap max-w-full cursor-pointer ${
                 notifPerm === 'granted'
                   ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                   : 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100'
@@ -737,7 +737,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                   {avgRating}
                 </span>
                 <Star className="w-6 h-6 fill-amber-400 text-amber-400" />
-                <span className="text-xs text-slate-400">/ 5.0</span>
+                <span className="text-xs text-slate-600">/ 5.0</span>
               </div>
             </div>
             <div className="bg-white rounded-2xl border border-slate-200 p-5">
@@ -755,7 +755,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="px-4 sm:px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-sm font-black text-slate-900">
                 සෙෂන් අවසානයේ සිසුන් ලබා දුන් රේටින් සහ ප්‍රතිචාර
               </h4>
@@ -780,16 +780,16 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                         <span className="font-extrabold text-slate-900 text-sm">
                           {fb.studentName}
                         </span>
-                        <span className="text-slate-400">·</span>
+                        <span className="text-slate-500">·</span>
                         <span className="font-mono text-slate-600">@{fb.studentUsername}</span>
-                        <span className="text-slate-400">·</span>
+                        <span className="text-slate-500">·</span>
                         <span className="font-bold uppercase text-[#092B63]">
                           {fb.studentPackageTier}
                         </span>
                       </div>
 
                       {fb.skipped ? (
-                        <div className="text-xs italic text-slate-400">
+                        <div className="text-xs italic text-slate-500">
                           සිසුවා ඇගයීම මගහැරියේය (Skipped feedback)
                         </div>
                       ) : (
@@ -818,7 +818,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                       )}
                     </div>
 
-                    <div className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                    <div className="text-[11px] text-slate-500 tabular-nums shrink-0">
                       {formatDateTime(fb.createdAt)}
                     </div>
                   </div>
@@ -829,9 +829,9 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
         </div>
       ) : (
         /* ==================== 3-COLUMN LIVE CHAT CONSOLE ==================== */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-h-[600px]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch lg:min-h-[600px]">
           {/* Column 1: Live Support Session Requests Queue */}
-          <div className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 flex flex-col overflow-hidden">
+          <div className="lg:col-span-3 min-w-0 bg-white rounded-2xl border border-slate-200 flex flex-col overflow-hidden">
             <div className="p-3.5 border-b border-slate-100 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-black text-slate-900">
@@ -839,20 +839,20 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                 </span>
               </div>
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="නම හෝ Username සොයන්න..."
-                  className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs focus:outline-none focus:bg-white focus:border-[#092B63]"
+                  className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:bg-white focus:border-[#092B63]"
                 />
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
               {filteredSessions.length === 0 ? (
-                <div className="p-6 text-center text-xs text-slate-400 space-y-2">
+                <div className="p-6 text-center text-xs text-slate-500 space-y-2">
                   <MessageSquare className="w-7 h-7 mx-auto opacity-40" />
                   <p>දැනට සජීවී සහය ඉල්ලීම් නොමැත. සිසුවෙකු චැට් ඇරඹූ වහාම මෙහි දිස්වේ.</p>
                 </div>
@@ -898,7 +898,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                         </div>
 
                         <div className="flex flex-col items-end gap-1 shrink-0">
-                          <span className="text-[10px] text-slate-400 tabular-nums">
+                          <span className="text-[10px] text-slate-500 tabular-nums">
                             {formatChatTime(sess.lastMessageAt || sess.startedAt)}
                           </span>
                           {sess.unreadForAdmin > 0 && (
@@ -917,19 +917,19 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                         ) : sess.lastMessageText ? (
                           <span className="text-slate-600">{sess.lastMessageText}</span>
                         ) : (
-                          <span className="text-slate-400 italic">නව සෙෂන් ඉල්ලීමක්</span>
+                          <span className="text-slate-500 italic">නව සෙෂන් ඉල්ලීමක්</span>
                         )}
                       </div>
 
                       <div className="text-[10px] flex items-center gap-1.5 tabular-nums">
                         <span
                           className={`w-1.5 h-1.5 rounded-full ${
-                            pres.isOnline ? 'bg-emerald-500' : 'bg-slate-300'
+                            pres.isOnline ? 'bg-emerald-500' : 'bg-slate-400'
                           }`}
                         />
                         <span
                           className={
-                            pres.isOnline ? 'text-emerald-700 font-bold' : 'text-slate-400'
+                            pres.isOnline ? 'text-emerald-700 font-bold' : 'text-slate-500'
                           }
                         >
                           {pres.isOnline
@@ -948,10 +948,10 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
           <div
             className={`${
               showProfilePane ? 'lg:col-span-6' : 'lg:col-span-9'
-            } bg-white rounded-2xl border border-slate-200 flex flex-col overflow-hidden min-h-[540px] max-h-[680px]`}
+            } min-w-0 bg-white rounded-2xl border border-slate-200 flex flex-col overflow-hidden min-h-[460px] sm:min-h-[540px] max-h-[680px]`}
           >
             {!selectedSession ? (
-              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-400 space-y-2">
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-600 space-y-2">
                 <Headphones className="w-10 h-10 opacity-30" />
                 <div className="text-sm font-bold text-slate-600">
                   සංවාදයක් තෝරන්න
@@ -963,9 +963,9 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
             ) : (
               <>
                 {/* Conversation Header */}
-                <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
+                <div className="px-3.5 sm:px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 bg-slate-50/70">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h4 className="text-sm font-black text-slate-900 truncate">
                         {selectedSession.studentName}
                       </h4>
@@ -995,7 +995,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
                       onClick={() => setShowProfilePane((p) => !p)}
@@ -1016,9 +1016,9 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                 </div>
 
                 {/* Chat Messages Stream */}
-                <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50">
+                <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 bg-slate-50">
                   {selectedMessages.length === 0 ? (
-                    <div className="text-center py-8 text-xs text-slate-400">
+                    <div className="text-center py-8 text-xs text-slate-600">
                       සිසුවා සෙෂන් එක විවෘත කර ඇත. පණිවිඩයක් යවා සංවාදය අරඹන්න.
                     </div>
                   ) : (
@@ -1039,7 +1039,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                             <div>{m.message}</div>
                             <div
                               className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${
-                                isAdmin ? 'text-blue-200' : 'text-slate-400'
+                                isAdmin ? 'text-blue-200' : 'text-slate-500'
                               }`}
                             >
                               <span>{formatChatTime(m.createdAt)}</span>
@@ -1109,14 +1109,14 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
 
           {/* Column 3: Full Student Profile Inspector */}
           {showProfilePane && (
-            <div className="lg:col-span-3 bg-white rounded-2xl border border-slate-200 p-4 space-y-4 overflow-y-auto">
+            <div className="lg:col-span-3 min-w-0 bg-white rounded-2xl border border-slate-200 p-4 space-y-4 overflow-y-auto">
               <div className="text-xs font-black text-slate-900 border-b border-slate-100 pb-2.5 flex items-center gap-1.5">
                 <UserIcon className="w-4 h-4 text-[#092B63]" />
                 <span>සිසුවාගේ ප්‍රොෆයිල් විස්තර</span>
               </div>
 
               {!selectedSession ? (
-                <div className="text-xs text-slate-400 py-8 text-center">
+                <div className="text-xs text-slate-500 py-8 text-center">
                   සිසුවෙකු තෝරාගත් විට සම්පූර්ණ ප්‍රොෆයිල් තොරතුරු මෙහි පෙන්වයි.
                 </div>
               ) : (
@@ -1185,14 +1185,14 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                     )}
                     {(selectedStudentProfile?.email || selectedSession.studentEmail) && (
                       <div className="flex items-center gap-2">
-                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <Mail className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                         <span className="truncate">
                           {selectedStudentProfile?.email || selectedSession.studentEmail}
                         </span>
                       </div>
                     )}
                     <div className="flex items-center gap-2">
-                      <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                       <span className="tabular-nums">
                         {selectedPresence?.isOnline
                           ? 'Online Now'

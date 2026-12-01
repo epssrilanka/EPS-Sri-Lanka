@@ -10,14 +10,14 @@ export const Footer: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8">
           {/* Brand Col */}
           <div className="lg:col-span-2 space-y-4">
-            <button onClick={() => setActiveView('home')} className="block text-left group cursor-pointer" title="EPS Sri Lanka">
-              <div className="bg-white/95 hover:bg-white rounded-2xl p-2.5 inline-block shadow-md transition-colors">
+            <button onClick={() => setActiveView('home')} className="block text-left group cursor-pointer max-w-full" title="EPS Sri Lanka">
+              <div className="bg-white/95 hover:bg-white rounded-2xl p-2.5 inline-block shadow-md transition-colors max-w-full">
                 <img
                   src="/assets/logo-optimized.webp"
                   alt="EPS Sri Lanka - Your Korean Dream, Our Support"
                   loading="lazy"
                   decoding="async"
-                  className="h-14 sm:h-16 w-auto max-w-[240px] object-contain"
+                  className="h-14 sm:h-16 w-auto max-w-full sm:max-w-[240px] object-contain"
                 />
               </div>
             </button>
@@ -86,7 +86,7 @@ export const Footer: React.FC = () => {
         </div>
 
         {/* Bottom Bar */}
-        <div className="pt-8 border-t border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-slate-300">
+        <div className="pt-8 border-t border-slate-700 flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] text-slate-300 text-center sm:text-left">
           <div>
             © 2026 EPS Sri Lanka. All Rights Reserved. Sri Lanka to South Korea Foreign Employment & TOPIK Preparation.
           </div>

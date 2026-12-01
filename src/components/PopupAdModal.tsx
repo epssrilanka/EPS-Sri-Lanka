@@ -96,13 +96,14 @@ export const PopupAdModal: React.FC = () => {
   if (!visiblePopup) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200 relative animate-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 animate-in fade-in duration-200">
+      <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200 relative animate-in zoom-in-95 duration-200 max-h-[92dvh] overflow-y-auto">
         
         {/* Floating Close Button */}
         <button
+          type="button"
           onClick={() => handleClose(true)}
-          className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center transition-colors shadow-md"
+          className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-slate-900/80 hover:bg-slate-900 text-white flex items-center justify-center transition-colors shadow-md cursor-pointer"
           aria-label="Close Ad"
         >
           <X className="w-4 h-4" />
@@ -110,14 +111,14 @@ export const PopupAdModal: React.FC = () => {
 
         {/* Ad Image with Google Drive support */}
         {visiblePopup.imageUrl && (
-          <div className="relative aspect-video w-full bg-slate-900 overflow-hidden">
+          <div className="relative w-full max-h-[38vh] bg-slate-950 flex items-center justify-center overflow-hidden">
             <img
               src={formatGoogleDriveUrl(visiblePopup.imageUrl)}
               alt={visiblePopup.title}
-              className="w-full h-full object-cover"
+              className="w-full h-auto max-h-[38vh] object-contain"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent" />
-            <div className="absolute bottom-3 left-4">
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent pointer-events-none" />
+            <div className="absolute bottom-2.5 left-3 sm:bottom-3 sm:left-4">
               <span className="inline-flex items-center gap-1 bg-amber-500 text-slate-950 text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider">
                 <Sparkles className="w-3 h-3" />
                 <span>විශේෂ නිවේදනය</span>
@@ -127,9 +128,9 @@ export const PopupAdModal: React.FC = () => {
         )}
 
         {/* Content */}
-        <div className="p-6 space-y-4">
+        <div className="p-4 sm:p-6 space-y-4">
           <div className="space-y-1.5">
-            <h3 className="font-black text-xl text-slate-900 leading-snug tracking-tight">
+            <h3 className="font-black text-lg sm:text-xl text-slate-900 leading-snug tracking-tight">
               {visiblePopup.title}
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-normal">
@@ -139,16 +140,18 @@ export const PopupAdModal: React.FC = () => {
 
           <div className="pt-2 space-y-2">
             <button
+              type="button"
               onClick={handleCtaClick}
-              className="w-full py-3 px-4 rounded-xl font-bold text-xs sm:text-sm bg-[#092B63] hover:bg-[#164B9B] text-white flex items-center justify-center gap-2 shadow-md hover:shadow-lg transition-all"
+              className="w-full py-3 px-4 rounded-xl font-bold text-xs sm:text-sm bg-[#092B63] hover:bg-[#164B9B] text-white flex items-center justify-center gap-2 shadow-md hover:shadow-lg transition-all cursor-pointer"
             >
               <span>{visiblePopup.ctaText || 'දැන්ම සම්බන්ධ වන්න'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
 
             <button
+              type="button"
               onClick={() => handleClose(true)}
-              className="w-full py-1.5 text-[11px] text-slate-400 hover:text-slate-600 text-center font-medium transition-colors"
+              className="w-full py-2 rounded-xl text-[11px] bg-slate-100 text-slate-700 hover:bg-slate-200 text-center font-semibold transition-colors cursor-pointer"
             >
               මඳ වේලාවකින් නැවත සිහිපත් කරන්න (Dismiss)
             </button>

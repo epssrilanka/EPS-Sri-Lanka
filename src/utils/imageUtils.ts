@@ -58,11 +58,34 @@ export const extractCleanMediaUrl = (rawInput?: string): string => {
 };
 
 /**
+ * Extracts Google Drive Folder ID from any Drive folder URL format.
+ */
+export const extractGoogleDriveFolderId = (url?: string): string | null => {
+  const clean = extractCleanMediaUrl(url);
+  if (!clean) return null;
+
+  if (!clean.includes('drive.google.com') && !clean.includes('docs.google.com')) {
+    return null;
+  }
+
+  const folderMatch = clean.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (folderMatch && folderMatch[1]) return folderMatch[1];
+
+  if (/folderview/i.test(clean)) {
+    const idMatch = clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (idMatch && idMatch[1]) return idMatch[1];
+  }
+
+  return null;
+};
+
+/**
  * Extracts Google Drive File ID from any Drive URL format.
  */
 export const extractGoogleDriveFileId = (url?: string): string | null => {
   const clean = extractCleanMediaUrl(url);
   if (!clean) return null;
+  if (extractGoogleDriveFolderId(clean)) return null;
 
   const isDriveOrGoogleUserContent =
     clean.includes('drive.google.com') ||
@@ -160,7 +183,7 @@ export const getPdfResourceLinks = (
 /**
  * Converts an Audio / Sound link or HTML embed snippet into either:
  * - 'native_audio' (<audio controls src="...">) for direct MP3/OGG/WAV/M4A files
- * - 'iframe_embed' (<iframe src="...">) for Google Drive audio, YouTube, SoundCloud, etc.
+ * - 'iframe_embed' (<iframe src="...">) for Google Drive audio/folders, YouTube, SoundCloud, etc.
  */
 export const getAudioEmbedInfo = (
   rawInput?: string
@@ -189,6 +212,17 @@ export const getAudioEmbedInfo = (
 
   if (!clean) {
     return { mode: 'none', src: '' };
+  }
+
+  // Google Drive Folder link -> embedded folder list fallback
+  const driveFolderId = extractGoogleDriveFolderId(clean);
+  if (driveFolderId) {
+    return {
+      mode: 'iframe_embed',
+      src: `https://drive.google.com/embeddedfolderview?id=${driveFolderId}#list`,
+      cleanUrl: clean,
+      downloadUrl: clean,
+    };
   }
 
   // Google Drive share link -> Drive preview iframe + direct download URL
@@ -238,7 +272,7 @@ export const getAudioEmbedInfo = (
 };
 
 /**
- * Determines whether an audio URL could be a Google Drive or direct .zip archive
+ * Determines whether an audio URL could be a Google Drive archive/folder or direct .zip archive
  * whose audio clips should be automatically extracted and listed via /api/zip-tracks.
  */
 export const shouldProbeZipAudio = (rawInput?: string): boolean => {
@@ -254,7 +288,7 @@ export const shouldProbeZipAudio = (rawInput?: string): boolean => {
     return false;
   }
 
-  if (extractGoogleDriveFileId(clean)) {
+  if (extractGoogleDriveFolderId(clean) || extractGoogleDriveFileId(clean)) {
     return true;
   }
 

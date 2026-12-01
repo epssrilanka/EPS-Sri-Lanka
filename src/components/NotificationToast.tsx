@@ -19,7 +19,7 @@ export const NotificationToast: React.FC = () => {
 
   return (
     <div
-      className={`fixed bottom-6 right-6 z-[90] max-w-md px-4 py-3.5 rounded-2xl shadow-2xl border flex items-center justify-between gap-3 text-xs font-semibold animate-in fade-in slide-in-from-bottom-3 duration-200 ${
+      className={`fixed bottom-3 left-3 right-3 sm:left-auto sm:bottom-6 sm:right-6 z-[90] w-auto sm:w-full max-w-full sm:max-w-md px-3.5 sm:px-4 py-3 sm:py-3.5 rounded-2xl shadow-2xl border flex items-center justify-between gap-2.5 sm:gap-3 text-xs font-semibold animate-in fade-in slide-in-from-bottom-3 duration-200 ${
         isUpgradePrompt
           ? 'bg-amber-950 text-amber-50 border-amber-400/70'
           : 'bg-[#092B63] text-white border-blue-400/40'

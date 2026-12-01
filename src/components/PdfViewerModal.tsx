@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import {
   AlertCircle,
@@ -12,6 +12,7 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  MonitorPlay,
   Moon,
   PanelLeft,
   RefreshCw,
@@ -25,7 +26,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { extractCleanMediaUrl } from '../utils/imageUtils';
+import { extractCleanMediaUrl, extractGoogleDriveFileId } from '../utils/imageUtils';
 import { loadPdfDocumentCached } from '../utils/pdfEngine';
 
 interface PdfPageCanvasProps {
@@ -102,7 +103,12 @@ const PdfPageCanvas: React.FC<PdfPageCanvasProps> = ({
         const context = canvas.getContext('2d');
         if (!context) return;
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+        const rawDpr = Math.min(window.devicePixelRatio || 1, 1.75);
+        const pixelBudgetDpr =
+          cssWidth > 0 && cssHeight > 0
+            ? Math.sqrt(10_000_000 / (cssWidth * cssHeight))
+            : rawDpr;
+        const dpr = Math.max(0.75, Math.min(rawDpr, pixelBudgetDpr));
         canvas.width = Math.floor(cssWidth * dpr);
         canvas.height = Math.floor(cssHeight * dpr);
         canvas.style.width = `${cssWidth}px`;
@@ -277,7 +283,7 @@ const PdfThumbnailTile: React.FC<PdfThumbnailTileProps> = ({
           : 'hover:bg-white/10'
       }`}
     >
-      <div className="w-[112px] min-h-[146px] bg-white rounded overflow-hidden shadow-sm border border-slate-500/40 flex items-center justify-center">
+      <div className="w-full max-w-[112px] aspect-[3/4] bg-white rounded overflow-hidden shadow-sm border border-slate-500/40 flex items-center justify-center">
         <canvas ref={canvasRef} className="block max-w-full pointer-events-none" />
       </div>
       <span
@@ -347,6 +353,18 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   const [isLoadingDoc, setIsLoadingDoc] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [useCloudFallback, setUseCloudFallback] = useState(false);
+
+  const cloudFallbackUrl = useMemo(() => {
+    if (!cleanUrl) return '';
+    const driveId = extractGoogleDriveFileId(cleanUrl);
+    if (driveId) return `https://drive.google.com/file/d/${driveId}/preview`;
+    return `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(cleanUrl)}`;
+  }, [cleanUrl]);
+
+  useEffect(() => {
+    setUseCloudFallback(false);
+  }, [cleanUrl]);
 
   const modalRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -495,13 +513,13 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
   // Calculate LARGE crisp page display width (defaults to Fit Width so pages fill screen comfortably)
   const effectiveAspect = rotation % 180 === 90 ? 1 / defaultAspectRatio : defaultAspectRatio;
-  const maxAvailableWidth = Math.max(300, viewportDims.width - 36);
-  const maxAvailableHeight = Math.max(360, viewportDims.height - 44);
+  const maxAvailableWidth = Math.max(180, viewportDims.width - 20);
+  const maxAvailableHeight = Math.max(320, viewportDims.height - 32);
   const baseWidthForFit =
     fitMode === 'page'
       ? Math.min(maxAvailableWidth, Math.floor(maxAvailableHeight / effectiveAspect), 1200)
       : Math.min(maxAvailableWidth, 1280);
-  const targetPageWidth = Math.max(280, Math.round(baseWidthForFit * (zoomPercent / 100)));
+  const targetPageWidth = Math.max(170, Math.round(baseWidthForFit * (zoomPercent / 100)));
 
   // Observe visible pages in Continuous Scroll mode
   useEffect(() => {
@@ -736,7 +754,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
       <div
         className={`relative w-full shadow-2xl border border-slate-700 overflow-hidden flex flex-col ${
           darkTheme ? 'bg-[#1e2126]' : 'bg-white'
-        } ${isFullscreen ? 'h-screen max-w-none rounded-none' : 'max-w-[96vw] h-[95vh] rounded-2xl'}`}
+        } ${isFullscreen ? 'h-dvh max-w-none rounded-none' : 'max-w-[96vw] h-[95dvh] rounded-2xl'}`}
       >
         {/* Top Acrobat-Style Title Bar (No Share, No Print buttons) */}
         <div className="bg-[#092B63] text-white px-3 sm:px-4 py-2 flex items-center justify-between gap-2 shrink-0 border-b border-blue-900">
@@ -746,6 +764,21 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {cloudFallbackUrl && (
+              <button
+                type="button"
+                onClick={() => setUseCloudFallback((f) => !f)}
+                className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                  useCloudFallback
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'bg-white/10 hover:bg-white/20 text-blue-100'
+                }`}
+                title="Cloud PDF Viewer වෙතින් කියවන්න"
+              >
+                <MonitorPlay className="w-3.5 h-3.5" />
+                <span className="hidden xs:inline">{useCloudFallback ? 'Reader Mode' : 'Cloud View'}</span>
+              </button>
+            )}
             {downloadUrl && (
               <button
                 type="button"
@@ -754,7 +787,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 title="PDF Download කරන්න"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
+                <span className="hidden sm:inline">Download</span>
               </button>
             )}
             <button
@@ -777,7 +810,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         </div>
 
         {/* Adobe PDF Reader Toolbar (Thumbnails, Navigation, Zoom Presets, Rotate, Hand Tool, View Mode, Search, Theme) */}
-        {numPages > 0 && !errorMsg && (
+        {!useCloudFallback && numPages > 0 && !errorMsg && (
           <div
             className={`px-2.5 sm:px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 border-b ${
               darkTheme
@@ -1153,8 +1186,8 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         {/* Workspace Area: Optional Left Page Thumbnails Sidebar + Large Main PDF Viewport */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* Collapsible Adobe-Style Left Page Thumbnails Sidebar */}
-          {showThumbnails && pdfDoc && numPages > 0 && !errorMsg && (
-            <aside className="w-40 sm:w-44 bg-[#202328] border-r border-slate-700 overflow-y-auto p-2 space-y-2 shrink-0">
+          {!useCloudFallback && showThumbnails && pdfDoc && numPages > 0 && !errorMsg && (
+            <aside className="w-28 sm:w-44 bg-[#202328] border-r border-slate-700 overflow-y-auto p-1.5 sm:p-2 space-y-2 shrink-0">
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 pb-1 border-b border-slate-700">
                 පිටු ({numPages})
               </div>
@@ -1179,42 +1212,64 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             onMouseUp={handlePanMouseUp}
             onMouseLeave={handlePanMouseUp}
             onContextMenu={(e) => e.preventDefault()}
-            className={`flex-1 overflow-auto p-2 sm:p-5 relative select-none ${
+            className={`flex-1 overflow-auto overscroll-contain touch-pan-x touch-pan-y p-2 sm:p-5 relative select-none ${
               isHandTool ? 'cursor-grab active:cursor-grabbing' : ''
             } ${darkTheme ? 'bg-[#32363c]' : 'bg-slate-300'}`}
           >
-            {!isLoadingDoc && errorMsg && (
-              <div className="min-h-full flex items-center justify-center">
-                <div className="max-w-md bg-white p-6 rounded-2xl border border-amber-200 shadow-lg text-center space-y-4">
-                  <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
-                    <AlertCircle className="w-6 h-6" />
+            {useCloudFallback && cloudFallbackUrl ? (
+              <iframe
+                src={cloudFallbackUrl}
+                title={title}
+                allow="autoplay; fullscreen"
+                className="w-full h-full min-h-[420px] rounded-xl border-0 bg-white"
+              />
+            ) : (
+              <>
+                {!isLoadingDoc && errorMsg && (
+                  <div className="min-h-full flex items-center justify-center">
+                    <div className="max-w-md bg-white p-6 rounded-2xl border border-amber-200 shadow-lg text-center space-y-4">
+                      <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+                        <AlertCircle className="w-6 h-6" />
+                      </div>
+                      <div className="text-sm font-bold text-slate-800">{errorMsg}</div>
+                      <div className="flex flex-wrap items-center justify-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUseCloudFallback(false);
+                            setReloadNonce((n) => n + 1);
+                          }}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+                        >
+                          <RefreshCw className="w-4 h-4" />
+                          <span>නැවත උත්සාහ කරන්න</span>
+                        </button>
+                        {cloudFallbackUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setUseCloudFallback(true)}
+                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <MonitorPlay className="w-4 h-4" />
+                            <span>Cloud PDF Viewer</span>
+                          </button>
+                        )}
+                        {downloadUrl && (
+                          <button
+                            type="button"
+                            onClick={handleDownloadClick}
+                            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold cursor-pointer"
+                          >
+                            <Download className="w-4 h-4" />
+                            <span>PDF ගොනුව Download කරන්න</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-sm font-bold text-slate-800">{errorMsg}</div>
-                  <div className="flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => setReloadNonce((n) => n + 1)}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
-                    >
-                      <RefreshCw className="w-4 h-4" />
-                      <span>නැවත උත්සාහ කරන්න</span>
-                    </button>
-                    {downloadUrl && (
-                      <button
-                        type="button"
-                        onClick={handleDownloadClick}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold cursor-pointer"
-                      >
-                        <Download className="w-4 h-4" />
-                        <span>PDF ගොනුව Download කරන්න</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
+                )}
 
-            {!isLoadingDoc && !errorMsg && pdfDoc && numPages > 0 && (
+                {!isLoadingDoc && !errorMsg && pdfDoc && numPages > 0 && (
               <div className="space-y-5 pb-10">
                 {pagesToRender.map((pNum) => (
                   <div
@@ -1244,7 +1299,9 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                     </div>
                   </div>
                 ))}
-              </div>
+                </div>
+              )}
+              </>
             )}
           </div>
         </div>

@@ -99,11 +99,11 @@ export const FeaturesSection: React.FC = () => {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* Section Header */}
-        <div className="text-center max-w-3xl mx-auto mb-14 space-y-3">
+        <div className="text-center max-w-3xl mx-auto mb-10 sm:mb-14 space-y-3">
           <div className="text-xs font-black uppercase tracking-widest text-[#C51D3A]">
             විශේෂාංග සහ පහසුකම්
           </div>
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-[#092B63] tracking-tight">
+          <h2 className="text-2xl sm:text-4xl font-extrabold text-[#092B63] tracking-tight">
             ඔබේ EPS-TOPIK සාර්ථකත්වයට අවශ්‍ය සියල්ල එකම තැනකින්
           </h2>
           <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
@@ -118,11 +118,11 @@ export const FeaturesSection: React.FC = () => {
             return (
               <div
                 key={feat.id}
-                className="bg-white rounded-2xl border border-slate-200/90 p-6 flex flex-col justify-between hover:border-blue-300 hover:shadow-md transition-all group"
+                className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-6 flex flex-col justify-between hover:border-blue-300 hover:shadow-md transition-all group"
               >
                 <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <div className={`w-12 h-12 rounded-xl ${feat.bgColor} flex items-center justify-center`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                    <div className={`w-11 h-11 sm:w-12 sm:h-12 rounded-xl ${feat.bgColor} flex items-center justify-center shrink-0`}>
                       <Icon className={`w-6 h-6 ${feat.iconColor}`} />
                     </div>
                     <span className={`text-[11px] font-bold px-2.5 py-1 rounded-md border ${feat.badgeColor}`}>
@@ -140,8 +140,9 @@ export const FeaturesSection: React.FC = () => {
                 </div>
 
                 <button
+                  type="button"
                   onClick={feat.action}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#092B63] group-hover:text-[#164B9B] group-hover:translate-x-1 transition-all"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#092B63] bg-transparent hover:text-[#164B9B] group-hover:translate-x-1 transition-all py-1 cursor-pointer"
                 >
                   <span>{feat.actionLabel}</span>
                   <ArrowRight className="w-3.5 h-3.5" />

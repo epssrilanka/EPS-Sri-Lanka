@@ -1,20 +1,53 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
-  AlertCircle,
+  ArrowLeft,
   ArrowRight,
   Bookmark,
   CheckCircle2,
   FileQuestion,
+  GraduationCap,
   Headphones,
   HelpCircle,
-  Lock,
   RotateCcw,
+  Search,
+  Shuffle,
   Volume2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { Question } from '../types';
 import { ProtectedQuestionImage } from './ProtectedQuestionImage';
+import { getAudioEmbedInfo } from '../utils/imageUtils';
+import { CURRICULUM_STAGES, CurriculumStageInfo } from '../data/pdfCurriculumQuestions';
+import {
+  cleanUbtPaperLabelFromExplanation,
+  mixQuestionsAcrossPapers,
+  sortQuestionsByStageProgress,
+} from '../utils/ubtQuestionSync';
+
+function parseListeningPrompt(questionKorean: string, isListening: boolean): {
+  visibleKorean: string;
+  spokenKorean: string;
+  hasHiddenScript: boolean;
+} {
+  const raw = (questionKorean || '').trim();
+  const match = raw.match(/\[음성:\s*([^\]]+)\]/);
+  if (match && match[1]) {
+    const spokenKorean = match[1].trim();
+    const visibleKorean =
+      raw.replace(/\[음성:\s*[^\]]+\]/g, '').trim() || '잘 듣고 알맞은 것을 고르십시오.';
+    return { visibleKorean, spokenKorean, hasHiddenScript: true };
+  }
+  if (isListening && raw.length > 0 && raw.length <= 28 && !raw.includes('\n')) {
+    return {
+      visibleKorean: '잘 듣고 알맞은 것을 고르십시오.',
+      spokenKorean: raw,
+      hasHiddenScript: true,
+    };
+  }
+  return { visibleKorean: raw, spokenKorean: raw, hasHiddenScript: false };
+}
 
 export const QuestionsPractice: React.FC = () => {
   const {
@@ -28,23 +61,123 @@ export const QuestionsPractice: React.FC = () => {
   } = useApp();
 
   const [activeTab, setActiveTab] = useState<'all' | 'reading' | 'listening'>('all');
-  const [selectedChapter, setSelectedChapter] = useState<number | 'all'>('all');
+  const [practiceOrder, setPracticeOrder] = useState<'progressive' | 'mixed'>('progressive');
+  const [selectedSourceFilter, setSelectedSourceFilter] = useState<string>('ALL');
+  const [shuffleSeed, setShuffleSeed] = useState<number>(() => Math.floor(Math.random() * 1_000_000) + 1);
+  const [searchQuery, setSearchQuery] = useState('');
   const [currentIndex, setCurrentIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [isAnswerSubmitted, setIsAnswerSubmitted] = useState(false);
+  const [showListeningScript, setShowListeningScript] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
   const questionCardTopRef = useRef<HTMLDivElement | null>(null);
+  const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
 
-  // Filter questions
-  const filteredQuestions = questions.filter((q) => {
-    const matchType = activeTab === 'all' || q.type === activeTab;
-    const matchChapter = selectedChapter === 'all' || q.chapter === selectedChapter;
-    return matchType && matchChapter;
-  });
+  const stageInfoMap = useMemo(() => {
+    const map = new Map<number, CurriculumStageInfo>();
+    for (const s of CURRICULUM_STAGES) {
+      map.set(s.stage, s);
+    }
+    return map;
+  }, []);
 
-  const currentQuestion: Question | undefined = filteredQuestions[currentIndex] || filteredQuestions[0];
+  // Filter questions by Type, Stage/Photo filter, and Search Query, then sort progressively or mix across papers
+  const filteredQuestions = useMemo(() => {
+    const qLower = searchQuery.trim().toLowerCase();
+    const isStageFilter = selectedSourceFilter.startsWith('STAGE_');
+    const stageTarget = isStageFilter ? Number(selectedSourceFilter.replace('STAGE_', '')) : null;
+
+    const filtered = questions.filter((q) => {
+      const matchType = activeTab === 'all' || q.type === activeTab;
+      if (!matchType) return false;
+
+      if (selectedSourceFilter === 'PHOTO') {
+        const hasPhoto =
+          Boolean(q.imageUrl) ||
+          (Array.isArray(q.options) && q.options.some((o) => Boolean(o.imageUrl)));
+        if (!hasPhoto) return false;
+      } else if (stageTarget !== null) {
+        if (!q.id.startsWith('q_pdf_') || Number(q.chapter) !== stageTarget) {
+          return false;
+        }
+      }
+
+      if (qLower) {
+        const cleanExp = cleanUbtPaperLabelFromExplanation(q.explanationSinhala);
+        const stInfo = q.id.startsWith('q_pdf_') ? stageInfoMap.get(Number(q.chapter)) : undefined;
+        const haystack = [
+          q.questionKorean,
+          q.questionSinhala || '',
+          cleanExp,
+          stInfo ? `${stInfo.titleKorean} ${stInfo.titleSinhala}` : '',
+          ...(q.options || []).map((o) => o.text || ''),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(qLower)) return false;
+      }
+
+      return true;
+    });
+
+    if (practiceOrder === 'progressive') {
+      return sortQuestionsByStageProgress(filtered);
+    }
+    return mixQuestionsAcrossPapers(filtered, shuffleSeed);
+  }, [
+    questions,
+    activeTab,
+    selectedSourceFilter,
+    searchQuery,
+    practiceOrder,
+    shuffleSeed,
+    stageInfoMap,
+  ]);
+
+  const safeIndex =
+    filteredQuestions.length === 0 ? 0 : Math.min(currentIndex, filteredQuestions.length - 1);
+  const currentQuestion: Question | undefined = filteredQuestions[safeIndex] || filteredQuestions[0];
 
   const quota = canSolveQuestionToday();
+
+  const scrollToQuestionTop = () => {
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = questionCardTopRef.current;
+        if (!el) return;
+        const siteHeader = document.querySelector('header');
+        const headerBottom = siteHeader ? Math.max(0, siteHeader.getBoundingClientRect().bottom) : 0;
+        const stickyOffset = Math.max(headerBottom, 88) + 12;
+        const targetTop = el.getBoundingClientRect().top + window.scrollY - stickyOffset;
+        window.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+      });
+    });
+  };
+
+  const stopOngoingAudio = () => {
+    if (audioPlayerRef.current) {
+      audioPlayerRef.current.pause();
+      audioPlayerRef.current.currentTime = 0;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  };
+
+  const resetSelectionState = (nextIdx = 0) => {
+    stopOngoingAudio();
+    setSelectedOption(null);
+    setIsAnswerSubmitted(false);
+    setShowListeningScript(false);
+    setCurrentIndex(nextIdx);
+  };
+
+  const handleReshuffle = () => {
+    setPracticeOrder('mixed');
+    setShuffleSeed((prev) => prev + Math.floor(Math.random() * 9973) + 1);
+    resetSelectionState(0);
+    scrollToQuestionTop();
+  };
 
   const handleSelectOption = (optId: number) => {
     if (isAnswerSubmitted) return;
@@ -66,24 +199,15 @@ export const QuestionsPractice: React.FC = () => {
   };
 
   const handleNextQuestion = () => {
-    setSelectedOption(null);
-    setIsAnswerSubmitted(false);
-    if (currentIndex < filteredQuestions.length - 1) {
-      setCurrentIndex(currentIndex + 1);
-    } else {
-      setCurrentIndex(0);
-    }
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        const el = questionCardTopRef.current;
-        if (!el) return;
-        const siteHeader = document.querySelector('header');
-        const headerBottom = siteHeader ? Math.max(0, siteHeader.getBoundingClientRect().bottom) : 0;
-        const stickyOffset = Math.max(headerBottom, 88) + 12;
-        const targetTop = el.getBoundingClientRect().top + window.scrollY - stickyOffset;
-        window.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-      });
-    });
+    const nextIdx = safeIndex < filteredQuestions.length - 1 ? safeIndex + 1 : 0;
+    resetSelectionState(nextIdx);
+    scrollToQuestionTop();
+  };
+
+  const handlePrevQuestion = () => {
+    const prevIdx = safeIndex > 0 ? safeIndex - 1 : Math.max(0, filteredQuestions.length - 1);
+    resetSelectionState(prevIdx);
+    scrollToQuestionTop();
   };
 
   const toggleBookmark = (id: string) => {
@@ -96,13 +220,35 @@ export const QuestionsPractice: React.FC = () => {
     }
   };
 
-  // Play audio for listening questions
-  const playAudioForQuestion = (text: string) => {
-    if ('speechSynthesis' in window) {
+  // Play audio for listening questions (real audioUrl if provided, else Korean TTS fallback)
+  const playAudioForQuestion = (q: Question, rate = 0.85) => {
+    const parsed = parseListeningPrompt(q.questionKorean, q.type === 'listening');
+    const audioInfo = getAudioEmbedInfo(q.audioUrl);
+    if (audioInfo.mode === 'native_audio' && audioInfo.src) {
+      try {
+        if (audioPlayerRef.current) {
+          audioPlayerRef.current.pause();
+        }
+        const audio = new Audio(audioInfo.src);
+        audio.playbackRate = rate < 0.75 ? 0.75 : 1;
+        audioPlayerRef.current = audio;
+        audio.play().catch(() => {
+          speakKoreanText(parsed.spokenKorean, rate);
+        });
+        return;
+      } catch {
+        // fallback to speechSynthesis below
+      }
+    }
+    speakKoreanText(parsed.spokenKorean, rate);
+  };
+
+  const speakKoreanText = (text: string, rate = 0.85) => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = 'ko-KR';
-      utterance.rate = 0.8;
+      utterance.rate = rate;
       window.speechSynthesis.speak(utterance);
     }
   };
@@ -110,24 +256,23 @@ export const QuestionsPractice: React.FC = () => {
   return (
     <section className="py-16 bg-white min-h-[700px]" id="questions">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
-        
         {/* Header & Quota bar */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-slate-200 pb-6">
           <div>
             <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-emerald-800 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 mb-2">
               <FileQuestion className="w-3.5 h-3.5" />
-              <span>ප්‍රශ්න 2,000+ බැංකුව</span>
+              <span>ප්‍රශ්න බැංකුව ({questions.length})</span>
             </div>
-            <h2 className="text-3xl font-extrabold text-[#092B63]">
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-[#092B63]">
               දෛනික EPS-TOPIK ප්‍රශ්න පුහුණුව
             </h2>
             <p className="text-slate-600 text-sm mt-1">
-              සෑම ප්‍රශ්නයකටම නිවැරදි පිළිතුර සහ සවිස්තරාත්මක සිංහල විවරණය සමඟ අධ්‍යයනය කරන්න.
+              UBT විභාග ප්‍රශ්න, ඡායාරූප සහ නිවැරදි පිළිතුරු සමඟ සවිස්තරාත්මක සිංහල විවරණයෙන් අධ්‍යයනය කරන්න.
             </p>
           </div>
 
           {/* User Quota Card */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 min-w-[240px] shadow-2xs">
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 w-full md:w-auto md:min-w-[240px] shadow-2xs">
             <div className="flex justify-between items-center text-xs font-bold mb-1">
               <span className="text-slate-700">දෛනික ප්‍රශ්න සීමාව:</span>
               <span className="text-[#092B63] font-black tabular-nums">
@@ -156,48 +301,146 @@ export const QuestionsPractice: React.FC = () => {
         </div>
 
         {/* Filters */}
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl text-xs font-bold">
-            <button
-              onClick={() => {
-                setActiveTab('all');
-                setCurrentIndex(0);
-              }}
-              className={`px-3 py-1.5 rounded-lg transition-colors ${
-                activeTab === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              සියල්ල ({questions.length})
-            </button>
-            <button
-              onClick={() => {
-                setActiveTab('reading');
-                setCurrentIndex(0);
-              }}
-              className={`px-3 py-1.5 rounded-lg transition-colors ${
-                activeTab === 'reading' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              කියවීම - Reading ({questions.filter((q) => q.type === 'reading').length})
-            </button>
-            <button
-              onClick={() => {
-                setActiveTab('listening');
-                setCurrentIndex(0);
-              }}
-              className={`px-3 py-1.5 rounded-lg transition-colors ${
-                activeTab === 'listening' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              ඇසීම - Listening ({questions.filter((q) => q.type === 'listening').length})
-            </button>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5 p-1 bg-slate-100 rounded-xl text-xs font-bold w-full sm:w-auto">
+              <button
+                onClick={() => {
+                  setActiveTab('all');
+                  resetSelectionState(0);
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  activeTab === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                සියල්ල ({questions.length})
+              </button>
+              <button
+                onClick={() => {
+                  setActiveTab('reading');
+                  resetSelectionState(0);
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  activeTab === 'reading' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                කියවීම - Reading ({questions.filter((q) => q.type === 'reading').length})
+              </button>
+              <button
+                onClick={() => {
+                  setActiveTab('listening');
+                  resetSelectionState(0);
+                }}
+                className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  activeTab === 'listening' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ඇසීම - Listening ({questions.filter((q) => q.type === 'listening').length})
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
+              <span>ප්‍රශ්නය:</span>
+              <span className="text-slate-900 font-extrabold tabular-nums">
+                {filteredQuestions.length > 0 ? `${safeIndex + 1} / ${filteredQuestions.length}` : '0 / 0'}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-500">
-            <span>ප්‍රශ්නය:</span>
-            <span className="text-slate-900 font-extrabold tabular-nums">
-              {currentIndex + 1} / {filteredQuestions.length}
-            </span>
+          {/* Search, Stage/Photo Filter & Order Controls */}
+          <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  resetSelectionState(0);
+                }}
+                placeholder="ප්‍රශ්නය, වචනය හෝ අදියර සොයන්න..."
+                className="w-full pl-9 pr-8 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-xs font-medium text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#092B63]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    resetSelectionState(0);
+                  }}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedSourceFilter}
+                onChange={(e) => {
+                  setSelectedSourceFilter(e.target.value);
+                  resetSelectionState(0);
+                }}
+                aria-label="Filter questions by stage or photo"
+                className="w-full sm:w-auto sm:max-w-[270px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#092B63] cursor-pointer"
+              >
+                <option value="ALL">සියලුම අදියර සහ ප්‍රශ්න</option>
+                <option value="PHOTO">📷 රූප සටහන් / ඡායාරූප සහිත ප්‍රශ්න</option>
+                <optgroup label="කොරියානු අධ්‍යාපන අදියර (මූලික → සංකීර්ණ)">
+                  {CURRICULUM_STAGES.map((st) => (
+                    <option key={st.stage} value={`STAGE_${st.stage}`}>
+                      අදියර {String(st.stage).padStart(2, '0')}: {st.titleKorean} — {st.titleSinhala}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+
+              <div className="inline-flex items-center p-1 bg-slate-100 rounded-xl text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPracticeOrder('progressive');
+                    resetSelectionState(0);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    practiceOrder === 'progressive'
+                      ? 'bg-[#092B63] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  <span>මූලික → සංකීර්ණ</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPracticeOrder('mixed');
+                    resetSelectionState(0);
+                  }}
+                  className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                    practiceOrder === 'mixed'
+                      ? 'bg-[#092B63] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span>කලවමේ</span>
+                </button>
+              </div>
+
+              {practiceOrder === 'mixed' && (
+                <button
+                  type="button"
+                  onClick={handleReshuffle}
+                  title="ප්‍රශ්න අලුතින් කලවම් කරන්න"
+                  className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-[#092B63] flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span>කලවම් කරන්න</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -205,20 +448,52 @@ export const QuestionsPractice: React.FC = () => {
         {currentQuestion ? (
           <div
             ref={questionCardTopRef}
-            className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 sm:p-8 space-y-6 scroll-mt-28"
+            className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 sm:p-8 space-y-6 scroll-mt-28"
           >
-            
             {/* Question Header Meta */}
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-black bg-[#092B63] text-white px-2.5 py-1 rounded-md">
-                  ප්‍රශ්නය {currentIndex + 1}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="text-xs font-black bg-[#092B63] text-white px-2.5 py-1 rounded-md shrink-0">
+                  ප්‍රශ්නය {safeIndex + 1}
                 </span>
-                <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2 py-1 rounded-md">
-                  පාඩම (Chapter) {currentQuestion.chapter}
-                </span>
+                {(() => {
+                  const stageInfo = currentQuestion.id.startsWith('q_pdf_')
+                    ? stageInfoMap.get(Number(currentQuestion.chapter))
+                    : undefined;
+                  if (!stageInfo) {
+                    return (
+                      <span className="text-xs font-bold text-slate-600 bg-slate-100 px-2 py-1 rounded-md">
+                        පාඩම (Chapter) {currentQuestion.chapter}
+                      </span>
+                    );
+                  }
+                  const levelText =
+                    stageInfo.level === 'basic'
+                      ? 'මූලික අදියර'
+                      : stageInfo.level === 'intermediate'
+                      ? 'අතරමැදි අදියර'
+                      : 'සංකීර්ණ අදියර';
+                  const levelColors =
+                    stageInfo.level === 'basic'
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : stageInfo.level === 'intermediate'
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-rose-50 text-rose-800 border-rose-200';
+                  return (
+                    <>
+                      <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-md break-words">
+                        අදියර {String(stageInfo.stage).padStart(2, '0')}: {stageInfo.titleKorean} · {stageInfo.titleSinhala}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded border ${levelColors}`}
+                      >
+                        {levelText}
+                      </span>
+                    </>
+                  );
+                })()}
                 <span
-                  className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider ${
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider shrink-0 ${
                     currentQuestion.type === 'reading'
                       ? 'bg-blue-50 text-blue-700'
                       : 'bg-indigo-50 text-indigo-700'
@@ -230,7 +505,7 @@ export const QuestionsPractice: React.FC = () => {
 
               <button
                 onClick={() => toggleBookmark(currentQuestion.id)}
-                className={`p-2 rounded-lg transition-colors ${
+                className={`p-2 rounded-lg transition-colors cursor-pointer ${
                   bookmarkedIds.includes(currentQuestion.id)
                     ? 'text-amber-600 bg-amber-50'
                     : 'text-slate-500 hover:text-slate-700 hover:bg-slate-100'
@@ -242,43 +517,87 @@ export const QuestionsPractice: React.FC = () => {
             </div>
 
             {/* Question Text */}
-            <div className="space-y-3">
-              <h3 className="text-xl sm:text-2xl font-black text-slate-900 leading-snug whitespace-pre-line">
-                {currentQuestion.questionKorean}
-              </h3>
-              {currentQuestion.questionSinhala && (
-                <p className="text-xs sm:text-sm font-medium text-slate-600 leading-relaxed whitespace-pre-line">
-                  {currentQuestion.questionSinhala}
-                </p>
-              )}
+            {(() => {
+              const parsedPrompt = parseListeningPrompt(
+                currentQuestion.questionKorean,
+                currentQuestion.type === 'listening'
+              );
+              const showScriptNow = isAnswerSubmitted || showListeningScript;
 
-              {/* Listening Audio Control if type is listening */}
-              {currentQuestion.type === 'listening' && (
-                <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3.5 flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
-                      <Headphones className="w-5 h-5" />
+              return (
+                <div className="space-y-3">
+                  <h3 className="text-xl sm:text-2xl font-black text-slate-900 leading-snug whitespace-pre-line">
+                    {parsedPrompt.visibleKorean}
+                  </h3>
+                  {currentQuestion.questionSinhala && (
+                    <p className="text-xs sm:text-sm font-medium text-slate-600 leading-relaxed whitespace-pre-line">
+                      {currentQuestion.questionSinhala}
+                    </p>
+                  )}
+
+                  {/* Listening Audio Control if type is listening */}
+                  {currentQuestion.type === 'listening' && (
+                    <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3.5 space-y-2.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                            <Headphones className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <div className="text-xs font-bold text-indigo-900">
+                              ශ්‍රවණ පරීක්ෂණය (Audio Track)
+                            </div>
+                            <div className="text-[11px] text-indigo-700">
+                              කොරියානු හඬට සවන් දී නිවැරදි පිළිතුර තෝරන්න
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => playAudioForQuestion(currentQuestion, 0.85)}
+                            className="px-4 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+                          >
+                            <Volume2 className="w-4 h-4" />
+                            <span>හඬ අසන්න</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => playAudioForQuestion(currentQuestion, 0.62)}
+                            className="px-3 py-2 rounded-lg bg-white hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold cursor-pointer"
+                          >
+                            සෙමින් (0.6x)
+                          </button>
+                          {parsedPrompt.hasHiddenScript && !isAnswerSubmitted && (
+                            <button
+                              type="button"
+                              onClick={() => setShowListeningScript((prev) => !prev)}
+                              className="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold cursor-pointer"
+                            >
+                              {showScriptNow ? 'පාඨය සඟවන්න' : 'පාඨය බලන්න'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {parsedPrompt.hasHiddenScript && showScriptNow && (
+                        <div className="bg-white/90 border border-indigo-200 rounded-lg px-3 py-2 text-xs sm:text-sm font-bold text-slate-900">
+                          <span className="text-indigo-700 text-[11px] font-extrabold mr-2">
+                            음성 대본 (ශ්‍රවණ පාඨය):
+                          </span>
+                          <span>{parsedPrompt.spokenKorean}</span>
+                        </div>
+                      )}
                     </div>
-                    <div>
-                      <div className="text-xs font-bold text-indigo-900">ශ්‍රවණ පරීක්ෂණය (Audio Track)</div>
-                      <div className="text-[11px] text-indigo-700">කථනයට සවන් දී නිවැරදි පිළිතුර තෝරන්න</div>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => playAudioForQuestion(currentQuestion.questionKorean)}
-                    className="px-4 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold flex items-center gap-1.5 shadow-xs"
-                  >
-                    <Volume2 className="w-4 h-4" />
-                    <span>හඬ අසන්න</span>
-                  </button>
+                  )}
+
+                  {/* Question Image if any */}
+                  {currentQuestion.imageUrl && (
+                    <ProtectedQuestionImage url={currentQuestion.imageUrl} alt="Question Graphic" />
+                  )}
                 </div>
-              )}
-
-              {/* Question Image if any */}
-              {currentQuestion.imageUrl && (
-                <ProtectedQuestionImage url={currentQuestion.imageUrl} alt="Question Graphic" />
-              )}
-            </div>
+              );
+            })()}
 
             {/* 4 Choices */}
             <div
@@ -291,13 +610,13 @@ export const QuestionsPractice: React.FC = () => {
               {currentQuestion.options.map((opt) => {
                 const isSelected = selectedOption === opt.id;
                 const isCorrect = opt.id === currentQuestion.correctAnswer;
-                
-                let optionClasses = 'border-slate-200 bg-white hover:border-blue-300';
+
+                let optionClasses = 'border-slate-200 bg-white text-slate-900 hover:border-blue-300';
                 if (isSelected && !isAnswerSubmitted) {
-                  optionClasses = 'border-[#092B63] bg-blue-50/60 ring-2 ring-[#092B63]/20 font-bold';
+                  optionClasses = 'border-[#092B63] bg-blue-50 text-[#092B63] ring-2 ring-[#092B63]/20 font-bold';
                 } else if (isAnswerSubmitted) {
                   if (isCorrect) {
-                    optionClasses = 'border-emerald-500 bg-emerald-50/80 text-emerald-950 font-bold ring-2 ring-emerald-500/30';
+                    optionClasses = 'border-emerald-500 bg-emerald-50 text-emerald-950 font-bold ring-2 ring-emerald-500/30';
                   } else if (isSelected && !isCorrect) {
                     optionClasses = 'border-red-400 bg-red-50 text-red-950';
                   }
@@ -305,6 +624,7 @@ export const QuestionsPractice: React.FC = () => {
 
                 return (
                   <button
+                    type="button"
                     key={opt.id}
                     onClick={() => handleSelectOption(opt.id)}
                     className={`w-full p-4 rounded-xl border text-left transition-all flex flex-col gap-2 text-xs sm:text-sm cursor-pointer ${optionClasses}`}
@@ -320,7 +640,7 @@ export const QuestionsPractice: React.FC = () => {
                         >
                           {opt.id}
                         </span>
-                        {opt.text && <span>{opt.text}</span>}
+                        {opt.text && <span className="min-w-0 break-words">{opt.text}</span>}
                       </div>
 
                       {isAnswerSubmitted && (
@@ -349,21 +669,34 @@ export const QuestionsPractice: React.FC = () => {
               })}
             </div>
 
-            {/* Action Bar: Check Answer or Next */}
-            <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
-              <div>
+            {/* Action Bar: Check Answer, Prev/Next, Reset */}
+            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {filteredQuestions.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={handlePrevQuestion}
+                    className="px-3.5 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    <span>පෙර</span>
+                  </button>
+                )}
+
                 {!isAnswerSubmitted ? (
                   <button
+                    type="button"
                     onClick={handleCheckAnswer}
                     disabled={!selectedOption || !quota.allowed}
-                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition-colors"
+                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition-colors cursor-pointer"
                   >
                     පිළිතුර පරීක්ෂා කරන්න
                   </button>
                 ) : (
                   <button
+                    type="button"
                     onClick={handleNextQuestion}
-                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs flex items-center gap-1.5 transition-colors"
+                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
                   >
                     <span>මීළඟ ප්‍රශ්නය</span>
                     <ArrowRight className="w-4 h-4" />
@@ -372,12 +705,23 @@ export const QuestionsPractice: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2">
+                {filteredQuestions.length > 1 && !isAnswerSubmitted && (
+                  <button
+                    type="button"
+                    onClick={handleNextQuestion}
+                    className="px-3.5 py-2 rounded-lg text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>ඊළඟ</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
+                  type="button"
                   onClick={() => {
                     setSelectedOption(null);
                     setIsAnswerSubmitted(false);
                   }}
-                  className="p-2 text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100 text-xs flex items-center gap-1"
+                  className="p-2 text-slate-600 hover:text-slate-800 rounded-lg hover:bg-slate-100 text-xs flex items-center gap-1 cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Reset</span>
@@ -402,15 +746,33 @@ export const QuestionsPractice: React.FC = () => {
                       : `✗ වැරදියි. නිවැරදි පිළිතුර විකල්ප අංක ${currentQuestion.correctAnswer} වේ.`}
                   </span>
                 </div>
-                {currentQuestion.explanationSinhala && (
-                  <p className="text-slate-800">{currentQuestion.explanationSinhala}</p>
+                {cleanUbtPaperLabelFromExplanation(currentQuestion.explanationSinhala) && (
+                  <p className="text-slate-800">
+                    {cleanUbtPaperLabelFromExplanation(currentQuestion.explanationSinhala)}
+                  </p>
                 )}
               </div>
             )}
-
           </div>
-        ) : null}
-
+        ) : (
+          <div className="bg-slate-50 border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-3">
+            <div className="text-sm font-bold text-slate-700">
+              තෝරාගත් පෙරහන සඳහා ප්‍රශ්න හමු නොවීය.
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('all');
+                setSelectedSourceFilter('ALL');
+                setSearchQuery('');
+                resetSelectionState(0);
+              }}
+              className="px-4 py-2 rounded-xl bg-[#092B63] text-white text-xs font-bold cursor-pointer"
+            >
+              සියලුම ප්‍රශ්න පෙන්වන්න
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

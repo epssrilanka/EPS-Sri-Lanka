@@ -18,6 +18,11 @@ import {
 import { PackageTier, Question, UBTExam } from '../types';
 import confetti from 'canvas-confetti';
 import { ProtectedQuestionImage } from './ProtectedQuestionImage';
+import {
+  ColorBlindnessResult,
+  ColorBlindnessResultCard,
+  ColorBlindnessTest,
+} from './ColorBlindnessTest';
 
 const ProtectedPdfReader = lazy(() =>
   import('./ProtectedPdfReader').then((m) => ({ default: m.ProtectedPdfReader }))
@@ -64,7 +69,10 @@ export const UBTExamSimulator: React.FC = () => {
   const resultsTopRef = useRef<HTMLDivElement | null>(null);
   const [flaggedQuestions, setFlaggedQuestions] = useState<string[]>([]);
   const [timeLeftSeconds, setTimeLeftSeconds] = useState(50 * 60);
-  const [isExamFinished, setIsExamFinished] = useState(false);
+  const [examPhase, setExamPhase] = useState<'taking' | 'color_blindness' | 'results'>('taking');
+  const [colorBlindnessResult, setColorBlindnessResult] = useState<ColorBlindnessResult | null>(
+    null
+  );
   const [submittedByTimeout, setSubmittedByTimeout] = useState(false);
   const [audioPlayCount, setAudioPlayCount] = useState<Record<string, number>>({});
   const [fontSize, setFontSize] = useState<'normal' | 'large' | 'xlarge'>('normal');
@@ -104,6 +112,7 @@ export const UBTExamSimulator: React.FC = () => {
       currentUser.packageValidUntil !== 'expired' &&
       currentUser.packageValidUntil !== 'pending'
   );
+  const canViewExamResults = currentUser?.role === 'admin' || isPaidMember;
 
   const hasExamAccess = (ex: UBTExam) => {
     if (currentUser?.role === 'admin') return true;
@@ -126,7 +135,8 @@ export const UBTExamSimulator: React.FC = () => {
       userAnswersRef.current = {};
       setFlaggedQuestions([]);
       setTimeLeftSeconds((exam.durationMinutes || 50) * 60);
-      setIsExamFinished(false);
+      setExamPhase('taking');
+      setColorBlindnessResult(null);
       setSubmittedByTimeout(false);
       setShowSubmitConfirm(false);
       setOmrMobileView('pdf');
@@ -136,7 +146,7 @@ export const UBTExamSimulator: React.FC = () => {
   }, [activeExamId]);
 
   const handleFinishExam = (autoByTimeout = false) => {
-    if (!exam || isExamFinished) return;
+    if (!exam || examPhase !== 'taking') return;
     setShowSubmitConfirm(false);
     setSubmittedByTimeout(autoByTimeout);
 
@@ -178,7 +188,6 @@ export const UBTExamSimulator: React.FC = () => {
         unansweredCount,
         passed,
       });
-      setIsExamFinished(true);
 
       if (currentUser) {
         recordExamAttempt({
@@ -195,15 +204,14 @@ export const UBTExamSimulator: React.FC = () => {
         });
       }
 
-      if (autoByTimeout) {
-        setNotification('විභාග කාලය අවසන් වූ බැවින් ඔබගේ OMR පිළිතුරු පත්‍රය ස්වයංක්‍රීයව Submit විය.');
-      }
-
-      if (passed && (isPaidMember || currentUser?.role === 'admin')) {
-        try {
-          confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
-        } catch {}
-      }
+      setColorBlindnessResult(null);
+      setExamPhase('color_blindness');
+      setNotification(
+        autoByTimeout
+          ? 'විභාග කාලය අවසන් වූ බැවින් OMR පිළිතුරු Submit විය. දැන් විනාඩි 5ක වර්ණ අන්ධතා පරීක්ෂණය ආරම්භ වේ!'
+          : 'OMR විභාගය Submit විය! දැන් ප්‍රශ්න 10ක වර්ණ අන්ධතා පරීක්ෂණය සඳහා විනාඩි 5ක් හිමිවේ.'
+      );
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -240,7 +248,6 @@ export const UBTExamSimulator: React.FC = () => {
     };
 
     setLastScore(scoreData);
-    setIsExamFinished(true);
 
     if (currentUser) {
       recordExamAttempt({
@@ -257,7 +264,21 @@ export const UBTExamSimulator: React.FC = () => {
       });
     }
 
-    if (passed) {
+    setColorBlindnessResult(null);
+    setExamPhase('color_blindness');
+    setNotification(
+      autoByTimeout
+        ? 'විභාග කාලය අවසන් වූ බැවින් පිළිතුරු Submit විය. දැන් විනාඩි 5ක වර්ණ අන්ධතා පරීක්ෂණය ආරම්භ වේ!'
+        : 'විභාගය Submit විය! දැන් ප්‍රශ්න 10ක වර්ණ අන්ධතා පරීක්ෂණය සඳහා විනාඩි 5ක් හිමිවේ.'
+    );
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCompleteColorBlindness = (cbRes: ColorBlindnessResult) => {
+    setColorBlindnessResult(cbRes);
+    setExamPhase('results');
+    if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (canViewExamResults && lastScore?.passed && cbRes.passed) {
       try {
         confetti({ particleCount: 100, spread: 70, origin: { y: 0.6 } });
       } catch {}
@@ -266,21 +287,21 @@ export const UBTExamSimulator: React.FC = () => {
 
   // Timer countdown (decrements 1s/tick; auto-submit effect handles zero cleanly without stale closures)
   useEffect(() => {
-    if (!exam || isExamFinished) return;
+    if (!exam || examPhase !== 'taking') return;
     const interval = setInterval(() => {
       setTimeLeftSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => clearInterval(interval);
-  }, [exam?.id, isExamFinished]);
+  }, [exam?.id, examPhase]);
 
   useEffect(() => {
-    if (exam && !isExamFinished && timeLeftSeconds === 0) {
+    if (exam && examPhase === 'taking' && timeLeftSeconds === 0) {
       handleFinishExam(true);
     }
-  }, [timeLeftSeconds, exam?.id, isExamFinished]);
+  }, [timeLeftSeconds, exam?.id, examPhase]);
 
   const handleSelectAnswer = (qKey: string, optId: number, allowToggleOff = false) => {
-    if (isExamFinished) return;
+    if (examPhase !== 'taking') return;
     setUserAnswers((prev) => {
       const next = { ...prev };
       if (allowToggleOff && next[qKey] === optId) {
@@ -324,10 +345,10 @@ export const UBTExamSimulator: React.FC = () => {
   };
 
   useEffect(() => {
-    if (isExamFinished && resultsTopRef.current) {
+    if (examPhase === 'results' && resultsTopRef.current) {
       scrollElementBelowStickyHeader(resultsTopRef.current);
     }
-  }, [isExamFinished]);
+  }, [examPhase]);
 
   const handlePlayAudio = (qId: string, text: string) => {
     const currentPlays = audioPlayCount[qId] || 0;
@@ -379,7 +400,7 @@ export const UBTExamSimulator: React.FC = () => {
               <Laptop className="w-3.5 h-3.5 text-blue-700" />
               <span>UBT & OMR Online Exams</span>
             </div>
-            <h2 className="text-3xl sm:text-4xl font-extrabold text-[#092B63]">
+            <h2 className="text-2xl sm:text-4xl font-extrabold text-[#092B63]">
               සැබෑ UBT & OMR විභාග අනුකරණය
             </h2>
             <p className="text-slate-600 text-sm">
@@ -419,7 +440,7 @@ export const UBTExamSimulator: React.FC = () => {
               return (
                 <div
                   key={ex.id}
-                  className={`bg-white rounded-2xl border p-6 flex flex-col justify-between transition-all ${
+                  className={`bg-white rounded-2xl border p-4 sm:p-6 flex flex-col justify-between transition-all ${
                     isOmr
                       ? 'border-indigo-200 hover:border-indigo-400 hover:shadow-md'
                       : 'border-slate-200 hover:border-blue-300 hover:shadow-md'
@@ -470,7 +491,7 @@ export const UBTExamSimulator: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="pt-6 border-t border-slate-100 flex items-center justify-between mt-4 gap-2">
+                  <div className="pt-5 sm:pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between mt-4 gap-2.5">
                     <span className="text-xs font-bold text-slate-700">
                       ප්‍රශ්න {qCount}ක් · ලකුණු {ex.totalMarks}
                     </span>
@@ -480,7 +501,7 @@ export const UBTExamSimulator: React.FC = () => {
                       onFocus={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
                       onTouchStart={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
                       onClick={() => handleStartExamClick(ex)}
-                      className={`px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer ${
+                      className={`w-full sm:w-auto justify-center px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer ${
                         !allowed
                           ? 'bg-amber-600 hover:bg-amber-700'
                           : isOmr
@@ -507,6 +528,17 @@ export const UBTExamSimulator: React.FC = () => {
     );
   }
 
+  // ==================== MANDATORY POST-EXAM COLOR BLINDNESS TEST (10 QUESTIONS / 5 MIN) ====================
+  if (examPhase === 'color_blindness') {
+    return (
+      <ColorBlindnessTest
+        examTitle={exam.title}
+        durationSeconds={300}
+        onComplete={handleCompleteColorBlindness}
+      />
+    );
+  }
+
   // ==================== OMR SPLIT-SCREEN EXAM WORKSPACE ====================
   if (isOmrExam) {
     const totalQs = exam.omrTotalQuestions || 40;
@@ -519,7 +551,7 @@ export const UBTExamSimulator: React.FC = () => {
       0,
       Math.min(100, Math.round((timeLeftSeconds / Math.max(1, totalDurationSecs)) * 100))
     );
-    const canViewOmrResults = currentUser?.role === 'admin' || isPaidMember;
+    const canViewOmrResults = canViewExamResults;
 
     return (
       <div className="min-h-screen bg-slate-100 pb-10">
@@ -545,14 +577,14 @@ export const UBTExamSimulator: React.FC = () => {
                     OMR PDF Exam
                   </span>
                 </div>
-                <div className="text-[11px] text-blue-200 truncate max-w-xs sm:max-w-md">
+                <div className="text-[11px] text-blue-200 truncate max-w-[180px] sm:max-w-md">
                   {exam.title}
                 </div>
               </div>
             </div>
 
-            {!isExamFinished && (
-              <div className="flex items-center gap-3">
+            {examPhase === 'taking' && (
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                 <div
                   className={`flex items-center gap-2 px-4 py-1.5 rounded-xl border text-sm font-black font-mono tracking-widest ${
                     timeLeftSeconds < 300
@@ -578,30 +610,29 @@ export const UBTExamSimulator: React.FC = () => {
 
         <div className="max-w-[1600px] mx-auto px-3 sm:px-6 mt-5">
           {/* Post-Submission Result / Lock Gate */}
-          {isExamFinished && lastScore ? (
-            <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-lg max-w-4xl mx-auto space-y-6">
-              {submittedByTimeout && (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-center gap-2 text-center">
-                  <Clock className="w-4 h-4 shrink-0" />
-                  <span>විභාග කාලය අවසන් වූ බැවින් ඔබගේ OMR පිළිතුරු පත්‍රය ස්වයංක්‍රීයව Submit විය.</span>
-                </div>
-              )}
-
+          {examPhase === 'results' && lastScore ? (
+            <div ref={resultsTopRef} className="space-y-6">
               {!canViewOmrResults ? (
-                /* FREE STUDENTS & GUESTS: Result Locked — Prompt to Buy Package */
-                <div className="text-center space-y-5 py-4">
+                /* FREE STUDENTS (INCLUDING VIDEO-ONLY FREE) & GUESTS: Both Paper & Color Blindness Results Locked */
+                <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-lg max-w-4xl mx-auto text-center space-y-5">
+                  {submittedByTimeout && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-center gap-2 text-center">
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span>විභාග කාලය අවසන් වූ බැවින් ඔබගේ OMR පිළිතුරු පත්‍රය ස්වයංක්‍රීයව Submit විය.</span>
+                    </div>
+                  )}
                   <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-700 mx-auto flex items-center justify-center">
                     <Lock className="w-8 h-8" />
                   </div>
                   <div className="space-y-2">
                     <span className="inline-block text-[11px] font-black uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
-                      ✓ OMR පිළිතුරු පත්‍රය සාර්ථකව Submit විය ({answeredCount}/{totalQs} පිළිතුරු සලකුණු කළා)
+                      ✓ OMR විභාගය ({answeredCount}/{totalQs}) හා වර්ණ අන්ධතා පරීක්ෂණය (10/10) සම්පූර්ණයි
                     </span>
                     <h3 className="text-xl sm:text-2xl font-black text-slate-900 pt-1">
-                      ඔබගේ ප්‍රතිඵල (Results) බැලීමට පැකේජයක් මිලදී ගන්න
+                      විභාග ලකුණු සහ වර්ණ අන්ධතා ප්‍රතිඵල බැලීමට පැකේජයක් මිලදී ගන්න
                     </h3>
                     <p className="text-xs sm:text-sm text-slate-600 max-w-xl mx-auto leading-relaxed">
-                      නොමිලේ (Free) සිසුන් සඳහා OMR විභාගයේ ලකුණු, සමත්/අසමත් තත්ත්වය සහ නිවැරදි පිළිතුරු පත්‍රය විවෘත නොවේ. ඔබගේ ප්‍රතිඵලය බැලීම සඳහා කරුණාකර අපගේ Silver, Gold හෝ Premium පැකේජයක් මිලදී ගන්න.
+                      විභාග ලකුණු, සමත්/අසමත් තත්ත්වය, පිළිතුරු විවරණය සහ වර්ණ අන්ධතා පරීක්ෂණ ප්‍රතිඵල විවෘත වන්නේ <strong>Silver, Gold හෝ Premium</strong> පැකේජ මිලදී ගත් සිසුන්ට පමණි.
                     </p>
                   </div>
 
@@ -615,7 +646,7 @@ export const UBTExamSimulator: React.FC = () => {
                       className="px-6 py-3 rounded-xl text-xs sm:text-sm font-black text-white bg-[#092B63] hover:bg-[#164B9B] shadow-md flex items-center gap-2 cursor-pointer"
                     >
                       <Sparkles className="w-4 h-4 text-amber-300" />
-                      <span>පැකේජයක් මිලදී ගන්න (Buy Package) →</span>
+                      <span>Silver / Gold / Premium පැකේජයක් ගන්න →</span>
                     </button>
                     <button
                       type="button"
@@ -627,8 +658,15 @@ export const UBTExamSimulator: React.FC = () => {
                   </div>
                 </div>
               ) : (
-                /* PAID PACKAGE STUDENTS & ADMIN: Full OMR Results & Answer Key Comparison */
+                /* SILVER / GOLD / PREMIUM & ADMIN: Clearly Separated Card 1 (OMR Exam Score) & Card 2 (Color Blindness Test Result) */
                 <>
+                  <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-lg max-w-4xl mx-auto space-y-6">
+                    {submittedByTimeout && (
+                      <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-center gap-2 text-center">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>විභාග කාලය අවසන් වූ බැවින් ඔබගේ OMR පිළිතුරු පත්‍රය ස්වයංක්‍රීයව Submit විය.</span>
+                      </div>
+                    )}
                   <div className="text-center space-y-2">
                     <div
                       className={`w-16 h-16 rounded-full mx-auto flex items-center justify-center ${
@@ -720,8 +758,13 @@ export const UBTExamSimulator: React.FC = () => {
                       })}
                     </div>
                   </div>
+                  </div>
 
-                  <div className="flex justify-center pt-4">
+                  {colorBlindnessResult && (
+                    <ColorBlindnessResultCard result={colorBlindnessResult} />
+                  )}
+
+                  <div className="flex justify-center pt-2">
                     <button
                       type="button"
                       onClick={() => setActiveExamId(null)}
@@ -789,7 +832,7 @@ export const UBTExamSimulator: React.FC = () => {
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col lg:h-[calc(100vh-11rem)] lg:min-h-[560px] overflow-hidden">
                     {/* Timer & Progress Sticky Header */}
                     <div className="p-4 sm:p-5 bg-slate-50 border-b border-slate-200 space-y-3 shrink-0">
-                      <div className="flex items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
                         <div>
                           <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-700">
                             OMR Answer Sheet
@@ -877,7 +920,7 @@ export const UBTExamSimulator: React.FC = () => {
                             </div>
 
                             {/* 4 OMR Bubbles */}
-                            <div className="flex items-center gap-2 sm:gap-3">
+                            <div className="flex items-center gap-1 sm:gap-2.5 shrink-0">
                               {[1, 2, 3, 4].map((opt) => {
                                 const isSelected = chosen === opt;
                                 return (
@@ -885,7 +928,7 @@ export const UBTExamSimulator: React.FC = () => {
                                     key={opt}
                                     type="button"
                                     onClick={() => handleSelectAnswer(qKey, opt, true)}
-                                    className={`w-9 h-9 rounded-full font-black text-xs border-2 transition-all cursor-pointer flex items-center justify-center ${
+                                    className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full font-black text-xs border-2 transition-all cursor-pointer flex items-center justify-center ${
                                       isSelected
                                         ? 'bg-[#092B63] text-white border-[#092B63] shadow-sm scale-105'
                                         : 'bg-white text-slate-700 border-slate-300 hover:border-[#092B63] hover:bg-blue-50/40'
@@ -921,7 +964,7 @@ export const UBTExamSimulator: React.FC = () => {
 
         {/* Submit Re-Confirmation Modal (when submitted before timer ends) */}
         {showSubmitConfirm && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/75 backdrop-blur-xs">
             <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
               <div className="w-12 h-12 rounded-full bg-blue-50 text-[#092B63] mx-auto flex items-center justify-center">
                 <CheckCircle2 className="w-6 h-6" />
@@ -983,31 +1026,31 @@ export const UBTExamSimulator: React.FC = () => {
       {/* Authentic UBT Top Header */}
       <div ref={ubtHeaderRef} className="bg-[#092B63] text-white px-4 py-3 shadow-md sticky top-0 z-30">
         <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               onClick={() => setActiveExamId(null)}
-              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors"
+              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors shrink-0"
               title="විභාගයෙන් ඉවත් වන්න"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <div className="w-10 h-10 rounded-lg bg-white/20 border border-white/30 flex items-center justify-center font-black text-xs">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-lg bg-white/20 border border-white/30 flex items-center justify-center font-black text-xs shrink-0">
               UBT
             </div>
-            <div>
-              <div className="text-xs font-extrabold flex items-center gap-2">
-                <span>{currentUser?.name || 'GUEST CANDIDATE'}</span>
-                <span className="text-[10px] bg-blue-800 text-blue-200 px-1.5 py-0.2 rounded font-mono">
+            <div className="min-w-0">
+              <div className="text-xs font-extrabold flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <span className="truncate">{currentUser?.name || 'GUEST CANDIDATE'}</span>
+                <span className="text-[10px] bg-blue-800 text-blue-200 px-1.5 py-0.5 rounded font-mono">
                   INDEX: EPS-LK-2026-9041
                 </span>
               </div>
-              <div className="text-[11px] text-blue-200 truncate max-w-xs">{exam.title}</div>
+              <div className="text-[11px] text-blue-200 truncate max-w-[175px] sm:max-w-md">{exam.title}</div>
             </div>
           </div>
 
-          {!isExamFinished && (
+          {examPhase === 'taking' && (
             <div
-              className={`flex items-center gap-2 px-4 py-1.5 rounded-xl border text-sm font-black font-mono tracking-widest ${
+              className={`flex items-center gap-2 px-3 sm:px-4 py-1.5 rounded-xl border text-xs sm:text-sm font-black font-mono tracking-widest ${
                 timeLeftSeconds < 300
                   ? 'bg-red-600/90 border-red-400 text-white animate-pulse'
                   : 'bg-white/10 border-white/20 text-amber-300'
@@ -1018,7 +1061,7 @@ export const UBTExamSimulator: React.FC = () => {
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="flex items-center bg-white/10 rounded-lg p-1 text-xs">
               <button
                 onClick={() => setFontSize('normal')}
@@ -1043,7 +1086,7 @@ export const UBTExamSimulator: React.FC = () => {
               </button>
             </div>
 
-            {!isExamFinished && (
+            {examPhase === 'taking' && (
               <button
                 onClick={() => setShowSubmitConfirm(true)}
                 className="px-4 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-colors shadow-2xs"
@@ -1056,140 +1099,179 @@ export const UBTExamSimulator: React.FC = () => {
       </div>
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-6">
-        {isExamFinished && lastScore ? (
-          <div ref={resultsTopRef} className="bg-white rounded-3xl border border-slate-200 p-8 shadow-lg max-w-3xl mx-auto space-y-6">
-            <div className="text-center space-y-2">
-              <div
-                className={`w-16 h-16 rounded-full mx-auto flex items-center justify-center ${
-                  lastScore.passed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
-                }`}
-              >
-                <Award className="w-10 h-10" />
-              </div>
-              <h3 className="text-2xl font-black text-slate-900">
-                {lastScore.passed ? 'සුබ පැතුම්! ඔබ විභාගය සමත් විය (PASS)' : 'නැවත උත්සාහ කරන්න (FAIL)'}
-              </h3>
-              <p className="text-xs text-slate-600">{exam.title} - අවසන් ප්‍රතිඵල පත්‍රය</p>
-            </div>
+        {examPhase === 'results' && lastScore ? (
+          <div ref={resultsTopRef} className="space-y-6">
+            {!canViewExamResults ? (
+              /* FREE STUDENTS (INCLUDING VIDEO-ONLY FREE) & GUESTS: Both Paper & Color Blindness Results Locked */
+              <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-lg max-w-3xl mx-auto text-center space-y-5">
+                {submittedByTimeout && (
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-center gap-2 text-center">
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>විභාග කාලය අවසන් වූ බැවින් ඔබගේ පිළිතුරු ස්වයංක්‍රීයව Submit විය.</span>
+                  </div>
+                )}
 
-            <div className="grid grid-cols-3 gap-3 text-center">
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                <span className="text-xs font-bold text-slate-600">කියවීම (Reading)</span>
-                <div className="text-2xl font-black text-[#092B63] tabular-nums mt-1">
-                  {lastScore.reading} <span className="text-xs font-semibold text-slate-500">/ 100</span>
+                <div className="w-16 h-16 rounded-full bg-amber-100 text-amber-700 mx-auto flex items-center justify-center">
+                  <Lock className="w-8 h-8" />
                 </div>
-              </div>
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4">
-                <span className="text-xs font-bold text-slate-600">ඇසීම (Listening)</span>
-                <div className="text-2xl font-black text-[#164B9B] tabular-nums mt-1">
-                  {lastScore.listening} <span className="text-xs font-semibold text-slate-500">/ 100</span>
-                </div>
-              </div>
-              <div className="bg-blue-50 border border-blue-200 rounded-2xl p-4">
-                <span className="text-xs font-bold text-blue-900">මුළු ලකුණු (Total)</span>
-                <div className="text-3xl font-black text-[#092B63] tabular-nums mt-1">
-                  {lastScore.total} <span className="text-xs font-semibold text-blue-600">/ 200</span>
-                </div>
-              </div>
-            </div>
 
-            {!currentUser ? (
-              <div className="bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-300 rounded-2xl p-6 text-center space-y-3">
-                <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-700 mx-auto flex items-center justify-center">
-                  <Lock className="w-6 h-6" />
+                <div className="space-y-2">
+                  <span className="inline-block text-[11px] font-black uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
+                    ✓ UBT විභාගය හා වර්ණ අන්ධතා පරීක්ෂණය (10/10) සාර්ථකව Submit විය
+                  </span>
+                  <h3 className="text-xl sm:text-2xl font-black text-slate-900 pt-1">
+                    විභාග ලකුණු සහ වර්ණ අන්ධතා ප්‍රතිඵල බැලීමට පැකේජයක් මිලදී ගන්න
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 max-w-xl mx-auto leading-relaxed">
+                    ඔබගේ UBT විභාග ලකුණු, සමත්/අසමත් තත්ත්වය, සවිස්තරාත්මක පිළිතුරු විවරණය සහ වර්ණ අන්ධතා පරීක්ෂණ ප්‍රතිඵල නැරඹීමට <strong>Silver, Gold හෝ Premium</strong> පැකේජයක් මිලදී ගත යුතුය. (වීඩියෝ පැකේජය පමණක් ලබාගත් හෝ Free සිසුන් සඳහා විභාග ප්‍රතිඵල විවෘත නොවේ.)
+                  </p>
                 </div>
-                <h4 className="font-black text-slate-900 text-base">
-                  සම්පූර්ණ ප්‍රශ්න විවරණය සහ නිවැරදි පිළිතුරු බැලීමට පැකේජයක් අවශ්‍යයි
-                </h4>
-                <p className="text-xs text-slate-600 max-w-lg mx-auto leading-relaxed">
-                  ලියාපදිංචි නොවූ (Free) සිසුන්ට ලබාගත හැක්කේ සමස්ත ලකුණු පමණි. එක් එක් ප්‍රශ්නයට අදාළ නිවැරදි පිළිතුර, ඔබ තේරූ පිළිතුර සහ සිංහලෙන් විවරණය බැලීමට කරුණාකර අපගේ පැකේජයක් ලබාගෙන ගිණුමට ඇතුළු වන්න.
-                </p>
-                <div className="pt-2 flex justify-center gap-3">
+
+                <div className="pt-2 flex flex-wrap justify-center gap-3">
                   <button
+                    type="button"
                     onClick={() => {
-                      setSelectedCheckoutPackage('premium');
+                      setSelectedCheckoutPackage('silver');
                       setActiveModal('checkout');
                     }}
-                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs"
+                    className="w-full sm:w-auto px-6 py-3 rounded-xl text-xs sm:text-sm font-black text-white bg-[#092B63] hover:bg-[#164B9B] shadow-md flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    පැකේජය ලබාගන්න (රු. {lowestPaidPrice.toLocaleString()} සිට) →
+                    <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+                    <span>Silver / Gold / Premium පැකේජයක් ගන්න (රු. {lowestPaidPrice.toLocaleString()} සිට) →</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => setActiveExamId(null)}
-                    className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50"
+                    className="w-full sm:w-auto px-5 py-3 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
                   >
                     විභාග ලැයිස්තුවට
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="space-y-4 pt-4 border-t border-slate-200">
-                <div className="flex items-center justify-between">
-                  <h4 className="font-bold text-slate-900 text-sm">
-                    සවිස්තරාත්මක ප්‍රශ්න හා පිළිතුරු විවරණය (Full Solutions):
-                  </h4>
-                  <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
-                    ⭐ Unlocked for Registered Student
-                  </span>
-                </div>
+              /* SILVER / GOLD / PREMIUM & ADMIN: Clearly Separated Card 1 (Paper Score + Review) & Card 2 (Color Blindness Test Result) */
+              <>
+                <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-8 shadow-lg max-w-4xl mx-auto space-y-6">
+                  {submittedByTimeout && (
+                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-900 text-xs font-bold flex items-center justify-center gap-2 text-center">
+                      <Clock className="w-4 h-4 shrink-0" />
+                      <span>විභාග කාලය අවසන් වූ බැවින් ඔබගේ පිළිතුරු ස්වයංක්‍රීයව Submit විය.</span>
+                    </div>
+                  )}
 
-                <div className="space-y-4">
-                  {exam.questions.map((q, idx) => {
-                    const userChoice = userAnswers[q.id];
-                    const isCorrect = userChoice === q.correctAnswer;
-                    return (
-                      <div
-                        key={q.id}
-                        className={`p-4 rounded-xl border text-xs space-y-2 ${
-                          isCorrect ? 'bg-emerald-50/50 border-emerald-200' : 'bg-red-50/50 border-red-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between font-bold">
-                          <span className="text-slate-900">
-                            ප්‍රශ්නය {idx + 1} ({q.type === 'reading' ? 'Reading' : 'Listening'})
-                          </span>
-                          <span className={isCorrect ? 'text-emerald-700 font-extrabold' : 'text-red-700 font-extrabold'}>
-                            {isCorrect ? '✓ නිවැරදියි' : '✗ වැරදියි'}
-                          </span>
-                        </div>
-                        <p className="font-semibold text-slate-800 whitespace-pre-line">{q.questionKorean}</p>
-                        {q.questionSinhala && (
-                          <p className="text-slate-600 whitespace-pre-line bg-white/80 p-2.5 rounded-lg border border-slate-200/80">
-                            {q.questionSinhala}
-                          </p>
-                        )}
-                        <div className="text-slate-600">
-                          <span>ඔබ තේරූ පිළිතුර: <strong>විකල්ප {userChoice || 'පිළිතුරු දී නැත'}</strong></span> ·{' '}
-                          <span>නිවැරදි පිළිතුර: <strong>විකල්ප {q.correctAnswer}</strong></span>
-                        </div>
-                        {q.explanationSinhala && (
-                          <div className="text-[11px] text-slate-700 bg-white p-2 rounded-lg border border-slate-100">
-                            💡 විවරණය: {q.explanationSinhala}
-                          </div>
-                        )}
+                  <div className="text-center space-y-2">
+                    <div
+                      className={`w-16 h-16 rounded-full mx-auto flex items-center justify-center ${
+                        lastScore.passed ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'
+                      }`}
+                    >
+                      <Award className="w-10 h-10" />
+                    </div>
+                    <div className="text-[11px] font-black uppercase tracking-wider text-slate-500">
+                      시험 성적 · විභාග ප්‍රශ්න පත්‍ර ප්‍රතිඵලය
+                    </div>
+                    <h3 className="text-xl sm:text-2xl font-black text-slate-900">
+                      {lastScore.passed ? 'සුබ පැතුම්! ඔබ විභාගය සමත් විය (PASS)' : 'නැවත උත්සාහ කරන්න (FAIL)'}
+                    </h3>
+                    <p className="text-xs text-slate-600">{exam.title} - අවසන් ප්‍රතිඵල පත්‍රය</p>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5 sm:gap-3 text-center">
+                    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-2.5 sm:p-4">
+                      <span className="text-[10px] sm:text-xs font-bold text-slate-600 block">කියවීම (Reading)</span>
+                      <div className="text-lg sm:text-2xl font-black text-[#092B63] tabular-nums mt-1">
+                        {lastScore.reading} <span className="text-[10px] sm:text-xs font-semibold text-slate-500">/ 100</span>
                       </div>
-                    );
-                  })}
+                    </div>
+                    <div className="bg-slate-50 border border-slate-200 rounded-2xl p-2.5 sm:p-4">
+                      <span className="text-[10px] sm:text-xs font-bold text-slate-600 block">ඇසීම (Listening)</span>
+                      <div className="text-lg sm:text-2xl font-black text-[#164B9B] tabular-nums mt-1">
+                        {lastScore.listening} <span className="text-[10px] sm:text-xs font-semibold text-slate-500">/ 100</span>
+                      </div>
+                    </div>
+                    <div className="bg-blue-50 border border-blue-200 rounded-2xl p-2.5 sm:p-4">
+                      <span className="text-[10px] sm:text-xs font-bold text-blue-900 block">මුළු ලකුණු (Total)</span>
+                      <div className="text-xl sm:text-3xl font-black text-[#092B63] tabular-nums mt-1">
+                        {lastScore.total} <span className="text-[10px] sm:text-xs font-semibold text-blue-700">/ {lastScore.totalMarks}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4 pt-4 border-t border-slate-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-bold text-slate-900 text-sm">
+                        සවිස්තරාත්මක ප්‍රශ්න හා පිළිතුරු විවරණය (Full Solutions):
+                      </h4>
+                      <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded">
+                        ⭐ Unlocked for {userTier.toUpperCase()} Member
+                      </span>
+                    </div>
+
+                    <div className="space-y-4">
+                      {exam.questions.map((q, idx) => {
+                        const userChoice = userAnswers[q.id];
+                        const isCorrect = userChoice === q.correctAnswer;
+                        return (
+                          <div
+                            key={q.id}
+                            className={`p-4 rounded-xl border text-xs space-y-2 ${
+                              isCorrect ? 'bg-emerald-50/50 border-emerald-200' : 'bg-red-50/50 border-red-200'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                              <span className="text-slate-900">
+                                ප්‍රශ්නය {idx + 1} ({q.type === 'reading' ? 'Reading' : 'Listening'})
+                              </span>
+                              <span className={isCorrect ? 'text-emerald-700 font-extrabold' : 'text-red-700 font-extrabold'}>
+                                {isCorrect ? '✓ නිවැරදියි' : '✗ වැරදියි'}
+                              </span>
+                            </div>
+                            <p className="font-semibold text-slate-800 whitespace-pre-line">{q.questionKorean}</p>
+                            {q.questionSinhala && (
+                              <p className="text-slate-600 whitespace-pre-line bg-white/80 p-2.5 rounded-lg border border-slate-200/80">
+                                {q.questionSinhala}
+                              </p>
+                            )}
+                            <div className="text-slate-600">
+                              <span>ඔබ තේරූ පිළිතුර: <strong>විකල්ප {userChoice || 'පිළිතුරු දී නැත'}</strong></span> ·{' '}
+                              <span>නිවැරදි පිළිතුර: <strong>විකල්ප {q.correctAnswer}</strong></span>
+                            </div>
+                            {q.explanationSinhala && (
+                              <div className="text-[11px] text-slate-700 bg-white p-2 rounded-lg border border-slate-100">
+                                💡 විවරණය: {q.explanationSinhala}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
 
-                <div className="flex justify-center pt-4">
+                {/* Separated Card 2: Color Blindness Screening Result */}
+                {colorBlindnessResult && (
+                  <ColorBlindnessResultCard result={colorBlindnessResult} />
+                )}
+
+                <div className="flex justify-center pt-2">
                   <button
+                    type="button"
                     onClick={() => setActiveExamId(null)}
-                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B]"
+                    className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] cursor-pointer"
                   >
                     විභාග ලැයිස්තුවට ආපසු යන්න
                   </button>
                 </div>
-              </div>
+              </>
             )}
           </div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div
               ref={questionTopRef}
-              className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-sm p-5 sm:p-8 space-y-6 scroll-mt-28"
+              className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-8 space-y-6 scroll-mt-28 min-w-0"
             >
-              <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-4">
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-black bg-[#092B63] text-white px-3 py-1 rounded-md">
                     Question {currentQuestionIndex + 1}
@@ -1226,7 +1308,7 @@ export const UBTExamSimulator: React.FC = () => {
                 )}
 
                 {currentQ.type === 'listening' && (
-                  <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 flex items-center justify-between">
+                  <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                       <div className="w-10 h-10 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
                         <Headphones className="w-5 h-5" />
@@ -1281,7 +1363,7 @@ export const UBTExamSimulator: React.FC = () => {
                         >
                           {opt.id}
                         </span>
-                        {opt.text && <span>{opt.text}</span>}
+                        {opt.text && <span className="min-w-0 break-words">{opt.text}</span>}
                       </div>
 
                       {opt.imageUrl && (
@@ -1304,10 +1386,10 @@ export const UBTExamSimulator: React.FC = () => {
                   type="button"
                   onClick={() => goToQuestion(currentQuestionIndex - 1)}
                   disabled={currentQuestionIndex === 0}
-                  className="px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                  className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>කලින් ප්‍රශ්නය (Previous)</span>
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  <span>කලින් ප්‍රශ්නය</span>
                 </button>
 
                 <span className="text-xs font-bold text-slate-600 tabular-nums">
@@ -1318,16 +1400,16 @@ export const UBTExamSimulator: React.FC = () => {
                   type="button"
                   onClick={() => goToQuestion(currentQuestionIndex + 1)}
                   disabled={currentQuestionIndex === exam.questions.length - 1}
-                  className="px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                  className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer"
                 >
                   <span>ඊළඟ ප්‍රශ්නය (Next)</span>
-                  <ArrowRight className="w-4 h-4" />
+                  <ArrowRight className="w-4 h-4 shrink-0" />
                 </button>
               </div>
             </div>
 
-            <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <h4 className="font-extrabold text-slate-900 text-sm">ප්‍රශ්න සිතියම (Question Grid)</h4>
                 <div className="text-[11px] font-bold text-slate-500">
                   පිළිතුරු දුන්: {Object.keys(userAnswers).length} / {exam.questions.length}
@@ -1349,7 +1431,7 @@ export const UBTExamSimulator: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-5 gap-2">
+              <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
                 {exam.questions.map((q, idx) => {
                   const answered = isQuestionAnswered(q.id);
                   const flagged = flaggedQuestions.includes(q.id);
@@ -1393,8 +1475,8 @@ export const UBTExamSimulator: React.FC = () => {
       </div>
 
       {showSubmitConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
             <div className="w-12 h-12 rounded-full bg-blue-50 text-[#092B63] mx-auto flex items-center justify-center">
               <CheckCircle2 className="w-6 h-6" />
             </div>
@@ -1403,15 +1485,16 @@ export const UBTExamSimulator: React.FC = () => {
               <h4 className="font-extrabold text-slate-900 text-base">
                 විභාගය අවසන් කිරීමට අවශ්‍යද?
               </h4>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-600">
                 ඔබ ප්‍රශ්න {exam.questions.length}කින් {Object.keys(userAnswers).length}කට පිළිතුරු ලබාදී ඇත.
               </p>
             </div>
 
-            <div className="flex gap-2 justify-center pt-2">
+            <div className="flex flex-wrap gap-2 justify-center pt-2">
               <button
+                type="button"
                 onClick={() => setShowSubmitConfirm(false)}
-                className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800"
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
               >
                 නැවත ප්‍රශ්න පත්‍රයට
               </button>

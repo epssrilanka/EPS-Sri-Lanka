@@ -3,23 +3,52 @@
 @layer base {
   :root,
   html,
-  body {
+  body,
+  #root {
     color-scheme: light only;
     background-color: #ffffff;
     color: #0f172a;
     -webkit-text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
+    width: 100%;
+    max-width: 100%;
     font-family: 'Plus Jakarta Sans', 'Noto Sans Sinhala', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
   }
 
-  :where(input, select, textarea) {
+  img,
+  video,
+  iframe {
+    max-width: 100%;
+  }
+
+  button,
+  [type='button'],
+  [type='submit'],
+  [type='reset'] {
+    -webkit-appearance: none;
+    appearance: none;
+    -webkit-tap-highlight-color: transparent;
+    color: inherit;
+  }
+
+  input:not([type='checkbox']):not([type='radio']),
+  textarea {
+    -webkit-appearance: none;
+    appearance: none;
     color-scheme: light;
     background-color: #ffffff;
     color: #0f172a;
+    -webkit-text-fill-color: currentColor;
   }
 
-  :where(button) {
-    color: inherit;
+  select {
+    color-scheme: light;
+    background-color: #ffffff;
+    color: #0f172a;
+    -webkit-text-fill-color: currentColor;
   }
 }
 

@@ -15,7 +15,7 @@ export const VisionSection: React.FC = () => {
             <Compass className="w-3.5 h-3.5" />
             <span>අපගේ දැක්ම සහ මෙහෙවර</span>
           </div>
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-[#092B63]">
+          <h2 className="text-2xl sm:text-4xl font-extrabold text-[#092B63]">
             ශ්‍රී ලංකාවේ සිසුන්ගේ කොරියානු සිහිනයට අපෙන් පූර්ණ සහාය
           </h2>
           <p className="text-slate-600 text-sm leading-relaxed">
@@ -57,20 +57,21 @@ export const VisionSection: React.FC = () => {
         </div>
 
         {/* Banner CTA */}
-        <div className="bg-gradient-to-r from-[#092B63] to-[#164B9B] rounded-3xl p-8 sm:p-10 text-white flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
+        <div className="bg-[#092B63] bg-gradient-to-r from-[#092B63] to-[#164B9B] rounded-3xl p-5 sm:p-10 text-white flex flex-col md:flex-row items-center justify-between gap-6 shadow-xl">
           <div className="space-y-2 text-center md:text-left">
-            <h3 className="text-2xl font-black">ඔබේ කොරියානු ඉලක්කය අදම සැබෑ කරගන්න.</h3>
-            <p className="text-xs sm:text-sm text-blue-200 max-w-xl">
+            <h3 className="text-xl sm:text-2xl font-black text-white">ඔබේ කොරියානු ඉලක්කය අදම සැබෑ කරගන්න.</h3>
+            <p className="text-xs sm:text-sm text-blue-100 max-w-xl">
               දැන්ම ලියාපදිංචි වී නොමිලේ සම්පත් ලබාගන්න, නැතහොත් වැඩිම වාසි සහිත Lifetime Premium පැකේජය තෝරාගන්න.
             </p>
           </div>
 
           <button
+            type="button"
             onClick={() => {
               setSelectedCheckoutPackage('premium');
               setActiveModal('checkout');
             }}
-            className="px-6 py-3.5 rounded-xl text-xs font-black uppercase tracking-wider text-slate-950 bg-amber-400 hover:bg-amber-300 shadow-md transition-all shrink-0"
+            className="w-full md:w-auto px-6 py-3.5 rounded-xl text-xs font-black uppercase tracking-wider text-slate-950 bg-amber-400 hover:bg-amber-300 shadow-md transition-all shrink-0 cursor-pointer"
           >
             පැකේජ ලබාගන්න →
           </button>

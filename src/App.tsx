@@ -31,11 +31,11 @@ const MainContent: React.FC = () => {
   const isStudent = currentUser?.role === 'student';
 
   return (
-    <div className="min-h-screen flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
       <Header />
       {!isStudent && <NotificationAdBanner />}
 
-      <main className="flex-1">
+      <main className="flex-1 w-full min-w-0">
         <ErrorBoundary>
           {isStudent ? (
             <StudentDashboard />

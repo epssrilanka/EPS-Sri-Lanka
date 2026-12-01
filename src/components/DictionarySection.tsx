@@ -605,7 +605,7 @@ export const DictionarySection: React.FC = () => {
               <Search className="w-3.5 h-3.5 text-amber-500" />
               <span>EPS-TOPIK ශබ්දකෝෂය</span>
             </div>
-            <h2 className="text-3xl font-extrabold text-[#092B63]">
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-[#092B63]">
               කොරියානු – සිංහල සජීවී ඩික්ෂනරිය
             </h2>
             <p className="text-slate-600 text-sm mt-1">
@@ -614,7 +614,7 @@ export const DictionarySection: React.FC = () => {
           </div>
 
           {/* Quota Indicator */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center gap-4 shrink-0 shadow-2xs">
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center gap-4 w-full md:w-auto shrink-0 shadow-2xs">
             {isUnlimited ? (
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center font-black">
@@ -633,14 +633,14 @@ export const DictionarySection: React.FC = () => {
                 </div>
               </div>
             ) : (
-              <div className="space-y-1">
-                <div className="flex justify-between items-center text-xs font-bold gap-4">
+              <div className="space-y-1 w-full">
+                <div className="flex flex-wrap justify-between items-center text-xs font-bold gap-2 sm:gap-4">
                   <span className="text-slate-700">දෛනික ඩික්ෂනරි සෙවුම් සීමාව:</span>
                   <span className="text-[#092B63] tabular-nums font-black">
                     {dailyDictionarySearches} / {maxDailyDictionarySearches}
                   </span>
                 </div>
-                <div className="w-52 bg-slate-200 h-2 rounded-full overflow-hidden">
+                <div className="w-full sm:w-52 bg-slate-200 h-2 rounded-full overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all ${
                       dailyDictionarySearches >= maxDailyDictionarySearches
@@ -655,7 +655,7 @@ export const DictionarySection: React.FC = () => {
                     }}
                   />
                 </div>
-                <div className="flex justify-between items-center gap-2 text-[10px] text-slate-500 pt-0.5">
+                <div className="flex flex-wrap justify-between items-center gap-2 text-[10px] text-slate-500 pt-0.5">
                   <span>
                     {isGuestUser
                       ? 'Login නොවී (දිනකට වචන 20)'
@@ -690,14 +690,14 @@ export const DictionarySection: React.FC = () => {
         {/* Search Bar */}
         <div className="space-y-3">
           <form onSubmit={handleSearchSubmit} className="relative flex items-center gap-2">
-            <div className="relative flex-1">
-              <Search className="w-5 h-5 absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-4 h-4 sm:w-5 sm:h-5 absolute left-3.5 sm:left-4 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="කොරියානු වචනය (Hangul) හෝ සිංහල වචනය මෙහි ටයිප් කරන්න... (උදා: වතුර, රෝහල, 안전모, 감사합니다)"
-                className="w-full pl-12 pr-20 py-3.5 rounded-2xl border-2 border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-sm sm:text-base font-medium shadow-xs transition-colors"
+                className="w-full pl-10 sm:pl-12 pr-16 sm:pr-20 py-3 sm:py-3.5 rounded-2xl border-2 border-slate-300 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-xs sm:text-base font-medium shadow-xs transition-colors"
               />
               {searchTerm && (
                 <button
@@ -707,7 +707,7 @@ export const DictionarySection: React.FC = () => {
                     setLiveEntry(null);
                     setLookupError(false);
                   }}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500 hover:text-slate-800 bg-slate-100 px-2.5 py-1 rounded-lg cursor-pointer"
+                  className="absolute right-2.5 sm:right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-500 hover:text-slate-800 bg-slate-100 px-2 sm:px-2.5 py-1 rounded-lg cursor-pointer"
                 >
                   Clear
                 </button>
@@ -716,7 +716,7 @@ export const DictionarySection: React.FC = () => {
             <button
               type="submit"
               disabled={!searchTerm.trim() || isLookingUp}
-              className="px-5 py-3.5 rounded-2xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 text-white text-xs sm:text-sm font-bold shrink-0 flex items-center gap-2 transition-colors cursor-pointer"
+              className="px-3.5 sm:px-5 py-3 sm:py-3.5 rounded-2xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 text-white text-xs sm:text-sm font-bold shrink-0 flex items-center gap-2 transition-colors cursor-pointer"
             >
               {isLookingUp ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -762,7 +762,7 @@ export const DictionarySection: React.FC = () => {
                   {/* Korean Word + Speaker Sound + Pronunciation */}
                   <div className="md:col-span-6 space-y-2.5">
                     <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-3xl sm:text-4xl font-black text-emerald-950 tracking-tight bg-emerald-200/70 px-3 py-1 rounded-xl">
+                      <span className="text-2xl sm:text-4xl font-black text-emerald-950 tracking-tight bg-emerald-200/70 px-3 py-1 rounded-xl break-words max-w-full">
                         {liveEntry.korean}
                       </span>
 
@@ -812,8 +812,8 @@ export const DictionarySection: React.FC = () => {
                     <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
                       සිංහල තේරුම (Dictionary Meaning)
                     </div>
-                    <div className="text-xl sm:text-2xl font-black text-emerald-950">
-                      <span className="bg-emerald-100 px-2 py-0.5 rounded-lg">
+                    <div className="text-lg sm:text-2xl font-black text-emerald-950 break-words">
+                      <span className="bg-emerald-100 px-2 py-0.5 rounded-lg inline-block max-w-full break-words">
                         {liveEntry.sinhala}
                       </span>
                     </div>
@@ -870,7 +870,7 @@ export const DictionarySection: React.FC = () => {
           {/* MOST SEARCHED WORDS STRIP DIRECTLY BELOW SEARCH BAR */}
           {popularWords.length > 0 && (
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 sm:p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-black text-[#092B63]">
                   <TrendingUp className="w-4 h-4 text-emerald-600" />
                   <span>වැඩිපුරම සොයන වචන (Most Searched Words)</span>
@@ -919,17 +919,17 @@ export const DictionarySection: React.FC = () => {
           )}
 
           {/* Category Tabs (Includes Auto-Saved & Auto-Categorized Words) */}
-          <div className="space-y-1.5">
+          <div className="space-y-1.5 min-w-0 max-w-full">
             <div className="text-xs font-bold text-slate-500">
               වචන කාණ්ඩ තෝරන්න (කැටගරිය මත ක්ලික් කර අදාළ වචන ලැයිස්තුව බලන්න):
             </div>
-            <div className="flex items-center gap-2 overflow-x-auto pb-2 scrollbar-none text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pb-1 text-xs">
               {categories.map((cat) => (
                 <button
                   key={cat}
                   type="button"
                   onClick={() => handleSelectCategory(cat)}
-                  className={`px-3.5 py-2 rounded-xl font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 ${
+                  className={`px-3 sm:px-3.5 py-2 rounded-xl font-bold sm:whitespace-nowrap text-left transition-colors cursor-pointer flex items-center gap-1.5 max-w-full ${
                     selectedCategory === cat
                       ? 'bg-[#092B63] text-white shadow-2xs'
                       : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -964,7 +964,7 @@ export const DictionarySection: React.FC = () => {
 
             {filteredWords.length === 0 ? (
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-10 text-center space-y-2">
-                <BookOpen className="w-8 h-8 text-slate-400 mx-auto" />
+                <BookOpen className="w-8 h-8 text-slate-500 mx-auto" />
                 <p className="text-xs font-semibold text-slate-600">
                   මෙම කැටගරිය සඳහා වචන සෙවූ පසු ස්වයංක්‍රීයව මෙහි එක්වනු ඇත.
                 </p>
@@ -984,7 +984,7 @@ export const DictionarySection: React.FC = () => {
                   return (
                     <div
                       key={word.id}
-                      className={`rounded-2xl border p-5 transition-all flex flex-col justify-between group ${
+                      className={`rounded-2xl border p-4 sm:p-5 transition-all flex flex-col justify-between group min-w-0 ${
                         isMatchedCard
                           ? 'bg-emerald-50/70 border-emerald-400 shadow-sm'
                           : 'bg-white border-slate-200 hover:border-blue-300 hover:shadow-md'
@@ -1076,8 +1076,8 @@ export const DictionarySection: React.FC = () => {
 
       {/* Device Daily Search Limit Exceeded Modal (Guest 20 / Free Plan 50) */}
       {limitModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 text-center space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative w-full max-w-md max-h-[92dvh] overflow-y-auto bg-white rounded-2xl shadow-2xl border border-slate-200 p-4 sm:p-6 text-center space-y-4">
             <div className="w-14 h-14 rounded-full bg-amber-100 text-amber-700 mx-auto flex items-center justify-center">
               <Lock className="w-7 h-7" />
             </div>
@@ -1117,8 +1117,9 @@ export const DictionarySection: React.FC = () => {
 
             <div className="flex flex-wrap gap-2 justify-center pt-2">
               <button
+                type="button"
                 onClick={() => setLimitModalOpen(false)}
-                className="px-3.5 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 cursor-pointer"
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
               >
                 හෙට නැවත එන්න
               </button>

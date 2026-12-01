@@ -32,9 +32,15 @@ import {
   INITIAL_NOTIFICATION_ADS,
   INITIAL_PACKAGES,
   INITIAL_STUDY_RESOURCES,
+  PDF_CURRICULUM_QUESTIONS,
 } from '../data/mockData';
 import { supabase } from '../lib/supabase';
 import { getColomboDateKey, getOrCreateDeviceId } from '../utils/deviceId';
+import {
+  buildQuestionContentFingerprint,
+  mergeCurriculumQuestionsIntoBank,
+  mergeUbtQuestionsIntoBank,
+} from '../utils/ubtQuestionSync';
 
 interface LoginResult {
   success: boolean;
@@ -187,6 +193,7 @@ interface AppContextType {
   addQuestion: (q: Omit<Question, 'id'>) => void;
   updateQuestion: (id: string, updates: Partial<Question>) => void;
   deleteQuestion: (id: string) => void;
+  syncUbtQuestionsToBank: (forceRestoreDismissed?: boolean) => number;
 
   createExam: (exam: Omit<UBTExam, 'id'>) => void;
   updateExam: (id: string, updates: Partial<UBTExam>) => void;
@@ -878,17 +885,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return INITIAL_DICTIONARY_WORDS;
   });
 
-  const [questions, setQuestions] = useState<Question[]>(() => {
-    const saved = safeGetItem('eps_questions');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_QUESTIONS;
-      }
+  const getDismissedUbtKeys = (): Set<string> => {
+    try {
+      const raw = safeGetItem('eps_dismissed_ubt_questions');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+    } catch {
+      return new Set();
     }
-    return INITIAL_QUESTIONS;
-  });
+  };
 
   const [exams, setExams] = useState<UBTExam[]>(() => {
     const saved = safeGetItem('eps_exams');
@@ -901,6 +907,109 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return INITIAL_EXAMS;
   });
+
+  const [questions, setQuestions] = useState<Question[]>(() => {
+    let base: Question[] = INITIAL_QUESTIONS;
+    const saved = safeGetItem('eps_questions');
+    if (saved) {
+      try {
+        base = JSON.parse(saved);
+      } catch {
+        base = INITIAL_QUESTIONS;
+      }
+    }
+    let initExams: UBTExam[] = INITIAL_EXAMS;
+    const savedExams = safeGetItem('eps_exams');
+    if (savedExams) {
+      try {
+        initExams = JSON.parse(savedExams);
+      } catch {
+        initExams = INITIAL_EXAMS;
+      }
+    }
+    const dismissed = getDismissedUbtKeys();
+    const withCurriculum = mergeCurriculumQuestionsIntoBank(
+      base,
+      PDF_CURRICULUM_QUESTIONS,
+      dismissed
+    ).merged;
+    return mergeUbtQuestionsIntoBank(withCurriculum, initExams, dismissed).merged;
+  });
+
+  const examsRef = useRef<UBTExam[]>(exams);
+  examsRef.current = exams;
+  const questionsRef = useRef<Question[]>(questions);
+  questionsRef.current = questions;
+  const questionDbSyncInFlightRef = useRef(false);
+
+  const areQuestionRecordsEqual = (a: Question, b: Question): boolean => {
+    if (
+      a.type !== b.type ||
+      Number(a.chapter) !== Number(b.chapter) ||
+      (a.questionKorean || '') !== (b.questionKorean || '') ||
+      (a.questionSinhala || '') !== (b.questionSinhala || '') ||
+      (a.audioUrl || '') !== (b.audioUrl || '') ||
+      (a.imageUrl || '') !== (b.imageUrl || '') ||
+      Number(a.correctAnswer) !== Number(b.correctAnswer) ||
+      (a.explanationSinhala || '') !== (b.explanationSinhala || '') ||
+      a.difficulty !== b.difficulty
+    ) {
+      return false;
+    }
+    const optsA = Array.isArray(a.options) ? a.options : [];
+    const optsB = Array.isArray(b.options) ? b.options : [];
+    if (optsA.length !== optsB.length) return false;
+    for (let i = 0; i < optsA.length; i++) {
+      if (
+        Number(optsA[i].id) !== Number(optsB[i].id) ||
+        (optsA[i].text || '') !== (optsB[i].text || '') ||
+        (optsA[i].imageUrl || '') !== (optsB[i].imageUrl || '')
+      ) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const fetchAllQuestionsFromDb = async (): Promise<{ data: any[] | null; error: any }> => {
+    const PAGE_SIZE = 1000;
+    const allRows: any[] = [];
+    let from = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from('questions')
+        .select('*')
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error) return { data: null, error };
+      if (Array.isArray(data) && data.length > 0) {
+        allRows.push(...data);
+      }
+      if (!data || data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+    return { data: allRows, error: null };
+  };
+
+  const upsertQuestionsInBatches = async (list: Question[]) => {
+    if (!Array.isArray(list) || list.length === 0) return;
+    if (questionDbSyncInFlightRef.current) return;
+    questionDbSyncInFlightRef.current = true;
+    try {
+      const BATCH_SIZE = 80;
+      for (let i = 0; i < list.length; i += BATCH_SIZE) {
+        const chunk = list.slice(i, i + BATCH_SIZE).map(mapQuestionToDb);
+        const { error } = await supabase.from('questions').upsert(chunk);
+        if (error) {
+          console.error('[Supabase] questions batch upsert error:', error);
+        }
+      }
+    } catch (err) {
+      console.error('[Supabase] upsertQuestionsInBatches exception:', err);
+    } finally {
+      questionDbSyncInFlightRef.current = false;
+    }
+  };
 
   const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>(() => {
     const saved = safeGetItem('eps_exam_attempts');
@@ -1452,7 +1561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bgPopupsRes,
         bgVideoTableRes,
       ] = await Promise.all([
-        supabase.from('questions').select('*'),
+        fetchAllQuestionsFromDb(),
         supabase.from('dictionary_words').select('*').order('date_added', { ascending: false }),
         supabase.from('dictionary_categories').select('*'),
         supabase
@@ -1508,12 +1617,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!ordersRes) applyOrders(bgOrdersRes);
       if (!studentsRes) applyStudentsList(bgStudentsRes);
 
-      if (!questionsRes.error && questionsRes.data && questionsRes.data.length > 0) {
-        setQuestions(questionsRes.data.map(mapQuestionFromDb));
+      const resolvedExamsForMerge =
+        !examsRes && !bgExamsRes.error && bgExamsRes.data && bgExamsRes.data.length > 0
+          ? bgExamsRes.data.map(mapExamFromDb)
+          : !examsRes?.error && examsRes?.data && examsRes.data.length > 0
+          ? examsRes.data.map(mapExamFromDb)
+          : examsRef.current;
+
+      if (!questionsRes.error && Array.isArray(questionsRes.data)) {
+        const dbQuestions = questionsRes.data.map(mapQuestionFromDb);
+        const dismissed = getDismissedUbtKeys();
+
+        const existingIds = new Set(dbQuestions.map((q) => q.id));
+        const existingSigs = new Set(dbQuestions.map((q) => buildQuestionContentFingerprint(q)));
+        const withInitial: Question[] = [...dbQuestions];
+        for (const initQ of INITIAL_QUESTIONS) {
+          const sig = buildQuestionContentFingerprint(initQ);
+          if (dismissed.has(initQ.id) || dismissed.has(sig)) continue;
+          if (!existingIds.has(initQ.id) && !existingSigs.has(sig)) {
+            withInitial.push({
+              ...initQ,
+              options: Array.isArray(initQ.options) ? initQ.options.map((o) => ({ ...o })) : [],
+            });
+            existingIds.add(initQ.id);
+            existingSigs.add(sig);
+          }
+        }
+
+        const currRes = mergeCurriculumQuestionsIntoBank(
+          withInitial,
+          PDF_CURRICULUM_QUESTIONS,
+          dismissed
+        );
+        const mergedResult = mergeUbtQuestionsIntoBank(
+          currRes.merged,
+          resolvedExamsForMerge,
+          dismissed
+        );
+        setQuestions(mergedResult.merged);
+
+        const dbById = new Map(dbQuestions.map((q) => [q.id, q]));
+        const toSyncToDb = mergedResult.merged.filter((q) => {
+          const dbMatch = dbById.get(q.id);
+          return !dbMatch || !areQuestionRecordsEqual(dbMatch, q);
+        });
+        if (toSyncToDb.length > 0) {
+          void upsertQuestionsInBatches(toSyncToDb);
+        }
       }
 
       if (!examsRes && !bgExamsRes.error && bgExamsRes.data && bgExamsRes.data.length > 0) {
-        setExams(bgExamsRes.data.map(mapExamFromDb));
+        setExams(resolvedExamsForMerge);
       }
 
       if (!studentAttemptsRes && !bgAttemptsRes.error && bgAttemptsRes.data) {
@@ -1760,6 +1914,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     safeSetItem('eps_exams', JSON.stringify(exams));
+    const syncRes = mergeUbtQuestionsIntoBank(questionsRef.current, exams, getDismissedUbtKeys());
+    if (syncRes.changed) {
+      setQuestions(syncRes.merged);
+      const toPersist = [...syncRes.newlyAdded, ...syncRes.updatedFromExam];
+      if (toPersist.length > 0) {
+        void upsertQuestionsInBatches(toPersist);
+      }
+    }
   }, [exams]);
 
   useEffect(() => {
@@ -2637,6 +2799,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteQuestion = (id: string) => {
+    const targetQ = questionsRef.current.find((q) => q.id === id);
+    if (targetQ) {
+      try {
+        const dismissed = getDismissedUbtKeys();
+        dismissed.add(targetQ.id);
+        dismissed.add(buildQuestionContentFingerprint(targetQ));
+        safeSetItem('eps_dismissed_ubt_questions', JSON.stringify(Array.from(dismissed)));
+      } catch {}
+    }
     setQuestions((prev) => prev.filter((q) => q.id !== id));
     supabase
       .from('questions')
@@ -2648,7 +2819,72 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotification('ප්‍රශ්නය ඩිලීට් කරන ලදී.');
   };
 
+  const syncUbtQuestionsToBank = useCallback(
+    (forceRestoreDismissed = false): number => {
+      if (forceRestoreDismissed) {
+        try {
+          safeSetItem('eps_dismissed_ubt_questions', JSON.stringify([]));
+        } catch {}
+      }
+      const dismissed = forceRestoreDismissed ? new Set<string>() : getDismissedUbtKeys();
+      const currRes = mergeCurriculumQuestionsIntoBank(
+        questionsRef.current,
+        PDF_CURRICULUM_QUESTIONS,
+        dismissed
+      );
+      const syncRes = mergeUbtQuestionsIntoBank(currRes.merged, examsRef.current, dismissed);
+      if (currRes.changed || syncRes.changed) {
+        setQuestions(syncRes.merged);
+        const toPersist = [
+          ...currRes.addedOrUpdated,
+          ...syncRes.newlyAdded,
+          ...syncRes.updatedFromExam,
+        ];
+        if (toPersist.length > 0) {
+          void upsertQuestionsInBatches(toPersist);
+        }
+      }
+      const syncedTotal =
+        currRes.addedOrUpdated.length + syncRes.newlyAdded.length + syncRes.updatedFromExam.length;
+      if (forceRestoreDismissed) {
+        setNotification(
+          syncedTotal > 0
+            ? `ප්‍රශ්න ${syncedTotal}ක් ප්‍රශ්න බැංකුවට සාර්ථකව Sync කළා!`
+            : 'සියලුම විෂය මාලා සහ UBT ප්‍රශ්න දැනටමත් ප්‍රශ්න බැංකුවේ ඇත.'
+        );
+      }
+      return syncedTotal;
+    },
+    []
+  );
+
   // ==================== EXAMS CRUD ====================
+  const syncExamQuestionsImmediate = (examObj: UBTExam) => {
+    if (examObj.examMode === 'omr' || examObj.category === 'OMR Paper') return 0;
+    // If admin explicitly creates or edits this exam, restore any dismissed signatures matching this exam's questions
+    const dismissed = getDismissedUbtKeys();
+    let dismissedChanged = false;
+    for (const q of examObj.questions || []) {
+      const sig = buildQuestionContentFingerprint(q);
+      if (dismissed.delete(q.id)) dismissedChanged = true;
+      if (dismissed.delete(`ubtq_${examObj.id}_${q.id}`)) dismissedChanged = true;
+      if (dismissed.delete(sig)) dismissedChanged = true;
+    }
+    if (dismissedChanged) {
+      safeSetItem('eps_dismissed_ubt_questions', JSON.stringify(Array.from(dismissed)));
+    }
+
+    const syncRes = mergeUbtQuestionsIntoBank(questionsRef.current, [examObj], dismissed);
+    if (syncRes.changed) {
+      setQuestions(syncRes.merged);
+      const toPersist = [...syncRes.newlyAdded, ...syncRes.updatedFromExam];
+      if (toPersist.length > 0) {
+        void upsertQuestionsInBatches(toPersist);
+      }
+    }
+    return syncRes.newlyAdded.length + syncRes.updatedFromExam.length;
+  };
+
   const createExam = (exam: Omit<UBTExam, 'id'>) => {
     const newExam: UBTExam = {
       ...exam,
@@ -2661,24 +2897,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .then(({ error }) => {
         if (error) console.error('[Supabase] createExam error:', error);
       });
-    setNotification('නව UBT විභාග පත්‍රය සාර්ථකව නිර්මාණය විය.');
+    const syncedCount = syncExamQuestionsImmediate(newExam);
+    setNotification(
+      syncedCount > 0
+        ? `නව UBT විභාගය නිර්මාණය වී ප්‍රශ්න ${syncedCount}ක් ප්‍රශ්න බැංකුවටත් ස්වයංක්‍රීයව එක් විය!`
+        : 'නව UBT විභාග පත්‍රය සාර්ථකව නිර්මාණය විය.'
+    );
   };
 
   const updateExam = (id: string, updates: Partial<UBTExam>) => {
-    setExams((prev) => {
-      const next = prev.map((e) => (e.id === id ? { ...e, ...updates } : e));
-      const updated = next.find((e) => e.id === id);
-      if (updated) {
-        supabase
-          .from('ubt_exams')
-          .upsert(mapExamToDb(updated))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateExam error:', error);
-          });
-      }
-      return next;
-    });
-    setNotification('විභාග පත්‍රය යාවත්කාලීන කරන ලදී.');
+    const existingExam = examsRef.current.find((e) => e.id === id);
+    const updatedExamObj = existingExam ? { ...existingExam, ...updates } : undefined;
+    setExams((prev) => prev.map((e) => (e.id === id ? { ...e, ...updates } : e)));
+    if (updatedExamObj) {
+      supabase
+        .from('ubt_exams')
+        .upsert(mapExamToDb(updatedExamObj))
+        .then(({ error }) => {
+          if (error) console.error('[Supabase] updateExam error:', error);
+        });
+      syncExamQuestionsImmediate(updatedExamObj);
+    }
+    setNotification('විභාග පත්‍රය සහ ප්‍රශ්න බැංකුව යාවත්කාලීන කරන ලදී.');
   };
 
   const deleteExam = (id: string) => {
@@ -3590,6 +3830,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addQuestion,
         updateQuestion,
         deleteQuestion,
+        syncUbtQuestionsToBank,
         createExam,
         updateExam,
         deleteExam,

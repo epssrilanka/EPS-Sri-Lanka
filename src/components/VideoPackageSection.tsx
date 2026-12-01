@@ -235,11 +235,11 @@ const LessonThumbnailMedia: React.FC<{
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
         />
       ) : (
-        <div className="w-full h-full bg-linear-to-br from-[#092B63] via-[#123d85] to-[#1d56b0] flex flex-col items-center justify-center p-3 text-white relative">
-          <div className="text-[10px] font-bold uppercase tracking-widest text-blue-200/90 mb-1">
+        <div className="w-full h-full bg-[#092B63] bg-linear-to-br from-[#092B63] via-[#123d85] to-[#1d56b0] flex flex-col items-center justify-center p-3 text-white relative">
+          <div className="text-[10px] font-bold uppercase tracking-widest text-blue-100 mb-1">
             EPS-TOPIK Video Lesson
           </div>
-          <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-white/95">
+          <div className="text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-white">
             {String(video.index).padStart(2, '0')}
           </div>
           <div className="text-[10px] font-semibold text-amber-300 mt-0.5 truncate max-w-full px-2">
@@ -306,6 +306,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
   const [searchQuery, setSearchQuery] = useState('');
   const [layoutMode, setLayoutMode] = useState<'grid' | 'list'>('grid');
   const [streamStage, setStreamStage] = useState<StreamStage>('proxy');
+  const [hasPlayIntent, setHasPlayIntent] = useState(false);
   const [retryCounter, setRetryCounter] = useState(0);
 
   // Smart Video Player interactive states & refs
@@ -431,14 +432,27 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
     return () => window.clearTimeout(timer);
   }, [isVideoBuffering, activeModalIndex, streamStage]);
 
-  // Track Fullscreen changes cleanly
+  // Track Fullscreen changes cleanly (including iOS Safari webkitbeginfullscreen/webkitendfullscreen)
   useEffect(() => {
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
     };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
-  }, []);
+    const el = videoRef.current;
+    const onWebkitBegin = () => setIsFullscreen(true);
+    const onWebkitEnd = () => setIsFullscreen(false);
+    if (el) {
+      el.addEventListener('webkitbeginfullscreen', onWebkitBegin);
+      el.addEventListener('webkitendfullscreen', onWebkitEnd);
+    }
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (el) {
+        el.removeEventListener('webkitbeginfullscreen', onWebkitBegin);
+        el.removeEventListener('webkitendfullscreen', onWebkitEnd);
+      }
+    };
+  }, [activeModalIndex, streamStage]);
 
   const revealHudTemporarily = useCallback(() => {
     setShowHud(true);
@@ -518,6 +532,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
       document.exitFullscreen().catch(() => {});
     }
     setActiveModalIndex(null);
+    setHasPlayIntent(false);
     setIsVideoBuffering(false);
     setIsPlaying(false);
     setShowSpeedMenu(false);
@@ -529,6 +544,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
       const v = videos[globalIdx];
       if (!v) return;
       setActiveModalIndex(globalIdx);
+      setHasPlayIntent(false);
       setIsVideoBuffering(false);
       setIsPlaying(false);
       setCurrentTime(0);
@@ -563,14 +579,24 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
     el.setAttribute('playsinline', 'true');
     el.setAttribute('webkit-playsinline', 'true');
     el.setAttribute('x5-playsinline', 'true');
+    el.setAttribute('x-webkit-airplay', 'allow');
     el.volume = isMuted ? 0 : volume;
     el.muted = isMuted;
     el.playbackRate = playbackRate;
   }, [volume, isMuted, playbackRate, activeModalIndex, streamStage]);
 
-  // Mobile network / static host proxy stall watchdog: fall back to Cloud Embed if proxy fails to initialize metadata within 6s
+  // Reload video cleanly when source changes without unmounting <video> (preserves mobile gesture context)
   useEffect(() => {
-    if (activeModalIndex === null || streamStage !== 'proxy') return;
+    const el = videoRef.current;
+    if (!el || !currentStreamSrc || streamStage === 'embed' || streamStage === 'failed') return;
+    try {
+      el.load();
+    } catch {}
+  }, [currentStreamSrc, streamStage]);
+
+  // Mobile network stall watchdog: ONLY runs after the user taps Play so iOS preload="metadata" (readyState=0) never falsely triggers Drive embed before playback starts
+  useEffect(() => {
+    if (activeModalIndex === null || streamStage !== 'proxy' || !hasPlayIntent) return;
     const v = videos[activeModalIndex];
     if (!v?.previewUrl) return;
     const timer = window.setTimeout(() => {
@@ -580,14 +606,18 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
         setIsPlaying(false);
         setStreamStage('embed');
       }
-    }, 6000);
+    }, 12000);
     return () => window.clearTimeout(timer);
-  }, [activeModalIndex, streamStage, videos]);
+  }, [activeModalIndex, streamStage, hasPlayIntent, videos]);
 
   const triggerPlayPause = useCallback(() => {
     const el = videoRef.current;
     if (!el) return;
     if (el.paused || el.ended) {
+      setHasPlayIntent(true);
+      if (el.readyState < 3) {
+        setIsVideoBuffering(true);
+      }
       el.play().catch(() => {
         setIsPlaying(false);
         setIsVideoBuffering(false);
@@ -631,12 +661,18 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
       target.requestFullscreen().catch(() => {
         if (videoEl?.webkitEnterFullscreen) {
           try {
+            if (videoEl.paused) {
+              videoEl.play().catch(() => {});
+            }
             videoEl.webkitEnterFullscreen();
           } catch {}
         }
       });
     } else if (videoEl?.webkitEnterFullscreen) {
       try {
+        if (videoEl.paused) {
+          videoEl.play().catch(() => {});
+        }
         videoEl.webkitEnterFullscreen();
       } catch {}
     }
@@ -795,7 +831,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
       {/* Category Header */}
-      <div className="p-5 sm:p-6 border-b border-slate-100 bg-linear-to-r from-[#092B63] to-[#123d85] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="p-5 sm:p-6 border-b border-slate-100 bg-[#092B63] bg-linear-to-r from-[#092B63] to-[#123d85] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
             {onBack && (
@@ -852,7 +888,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
       <div className="p-4 sm:p-6 space-y-5">
         {!isLoading && packData?.errorCode && (
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-bold">
                 <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>{packData.message}</span>
@@ -920,21 +956,21 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
-                <div className="relative flex-1 sm:w-64">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex-1 min-w-0 sm:w-64">
                   <Search className="w-3.5 h-3.5 text-[#092B63] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="පාඩම සොයන්න (උදා: 01, 15, 60)..."
-                    className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#092B63]"
+                    className="w-full pl-8 pr-8 py-2 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white text-xs font-medium text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#092B63]"
                   />
                   {searchQuery && (
                     <button
                       type="button"
                       onClick={() => setSearchQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-800 cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
@@ -1096,7 +1132,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
             onClick={(e) => e.stopPropagation()}
           >
             {/* Smart Header Bar */}
-            <div className="bg-linear-to-r from-[#092B63] via-[#0e3678] to-[#08224e] text-white px-4 py-3 flex items-center justify-between gap-3 border-b border-white/10 shrink-0">
+            <div className="bg-[#092B63] bg-linear-to-r from-[#092B63] via-[#0e3678] to-[#08224e] text-white px-4 py-3 flex items-center justify-between gap-3 border-b border-white/10 shrink-0">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="px-2.5 py-0.5 rounded-md bg-amber-400 text-slate-950 text-[11px] font-black tabular-nums shrink-0 shadow-xs">
@@ -1150,7 +1186,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                 className="relative w-full shrink-0 lg:shrink lg:flex-1 min-w-0 aspect-video min-h-[215px] sm:min-h-[320px] max-h-[68vh] lg:max-h-[76vh] bg-black select-none group overflow-hidden flex items-center justify-center"
               >
                 {streamStage === 'failed' ? (
-                  <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center text-white bg-linear-to-br from-slate-900 via-[#0b1f44] to-slate-950 space-y-4">
+                  <div className="w-full h-full flex flex-col items-center justify-center p-4 sm:p-6 text-center text-white bg-slate-900 bg-linear-to-br from-slate-900 via-[#0b1f44] to-slate-950 space-y-4">
                     <div className="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-300 flex items-center justify-center border border-amber-400/30">
                       <AlertCircle className="w-6 h-6" />
                     </div>
@@ -1213,8 +1249,8 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                   <>
                     <video
                       ref={videoRef}
-                      key={`${activeVideo.index}_${streamStage}_${currentStreamSrc}`}
                       playsInline
+                      x-webkit-airplay="allow"
                       preload="metadata"
                       poster={activeVideo.thumbnailUrl}
                       src={currentStreamSrc}
@@ -1248,7 +1284,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                         if (!isScrubbing) setCurrentTime(el.currentTime || 0);
                         setIsVideoBuffering(false);
 
-                        if (streamStage === 'proxy' && el.currentTime >= 3 && !el.paused) {
+                        if (streamStage === 'proxy' && el.readyState >= 2 && el.currentTime >= 3 && !el.paused) {
                           const q =
                             typeof el.getVideoPlaybackQuality === 'function'
                               ? el.getVideoPlaybackQuality()
@@ -1269,8 +1305,12 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                           setBufferedPercent(Math.min(100, (end / d) * 100));
                         }
                       }}
-                      onPlay={() => setIsPlaying(true)}
+                      onPlay={() => {
+                        setHasPlayIntent(true);
+                        setIsPlaying(true);
+                      }}
                       onPlaying={() => {
+                        setHasPlayIntent(true);
                         setIsPlaying(true);
                         setIsVideoBuffering(false);
                         markWatched(activeVideo.index, true);
@@ -1340,7 +1380,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                     {/* Custom Bottom Glass Player Controls HUD */}
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className={`absolute inset-x-0 bottom-0 z-30 bg-linear-to-t from-slate-950/95 via-slate-950/75 to-transparent px-3 sm:px-5 pt-10 pb-3 transition-opacity duration-200 ${
+                      className={`absolute inset-x-0 bottom-0 z-30 bg-linear-to-t from-slate-950/95 via-slate-950/75 to-transparent px-2.5 sm:px-5 pt-8 sm:pt-10 pb-2.5 sm:pb-3 transition-opacity duration-200 ${
                         showHud ? 'opacity-100' : 'opacity-0 pointer-events-none'
                       }`}
                     >
@@ -1384,13 +1424,13 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                       </div>
 
                       {/* Controls Row */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-white">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 pt-1 text-white">
                         {/* Left Controls: Play/Pause, -10s, +10s, Volume, Timestamp */}
-                        <div className="flex items-center gap-1.5 sm:gap-2.5">
+                        <div className="flex items-center gap-1 sm:gap-2.5 min-w-0">
                           <button
                             type="button"
                             onClick={triggerPlayPause}
-                            className="w-9 h-9 rounded-xl bg-white/15 hover:bg-amber-400 hover:text-slate-950 flex items-center justify-center transition-colors cursor-pointer"
+                            className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-white/15 hover:bg-amber-400 hover:text-slate-950 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                             title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
                           >
                             {isPlaying ? (
@@ -1403,7 +1443,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                           <button
                             type="button"
                             onClick={() => triggerSkip(-10)}
-                            className="h-9 px-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1 text-[11px] font-black cursor-pointer transition-colors"
+                            className="h-8 sm:h-9 px-1.5 sm:px-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1 text-[11px] font-black cursor-pointer transition-colors shrink-0"
                             title="තත්පර 10ක් පසුපසට (Arrow Left)"
                           >
                             <RotateCcw className="w-3.5 h-3.5" />
@@ -1413,7 +1453,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                           <button
                             type="button"
                             onClick={() => triggerSkip(10)}
-                            className="h-9 px-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1 text-[11px] font-black cursor-pointer transition-colors"
+                            className="h-8 sm:h-9 px-1.5 sm:px-2 rounded-xl bg-white/10 hover:bg-white/20 flex items-center gap-1 text-[11px] font-black cursor-pointer transition-colors shrink-0"
                             title="තත්පර 10ක් ඉදිරියට (Arrow Right)"
                           >
                             <RotateCw className="w-3.5 h-3.5" />
@@ -1421,7 +1461,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                           </button>
 
                           {/* Volume Control */}
-                          <div className="flex items-center gap-1.5 bg-white/10 rounded-xl px-2 h-9">
+                          <div className="flex items-center gap-1 sm:gap-1.5 bg-white/10 rounded-xl px-1.5 sm:px-2 h-8 sm:h-9 shrink-0">
                             <button
                               type="button"
                               onClick={toggleMute}
@@ -1429,9 +1469,9 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                               title="Mute / Unmute (M)"
                             >
                               {isMuted || volume === 0 ? (
-                                <VolumeX className="w-4 h-4 text-rose-300" />
+                                <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-300" />
                               ) : (
-                                <Volume2 className="w-4 h-4" />
+                                <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                               )}
                             </button>
                             <input
@@ -1449,14 +1489,14 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                                 } catch {}
                               }}
                               aria-label="Volume"
-                              className="w-14 sm:w-20 accent-amber-400 cursor-pointer"
+                              className="w-10 sm:w-20 accent-amber-400 cursor-pointer"
                             />
                           </div>
 
                           {/* Timestamp */}
-                          <div className="text-[11px] sm:text-xs font-bold tabular-nums text-slate-200 pl-1">
+                          <div className="text-[10px] sm:text-xs font-bold tabular-nums text-slate-200 pl-0.5 whitespace-nowrap">
                             <span>{formatVideoTime(currentTime)}</span>
-                            <span className="text-slate-400 mx-1">/</span>
+                            <span className="text-slate-400 mx-0.5 sm:mx-1">/</span>
                             <span className="text-slate-300">
                               {hasKnownDuration ? formatVideoTime(duration) : 'Live'}
                             </span>
@@ -1567,7 +1607,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                       value={playlistFilter}
                       onChange={(e) => setPlaylistFilter(e.target.value)}
                       placeholder="පාඩම සොයන්න..."
-                      className="w-full px-3 py-1.5 rounded-lg bg-slate-900/80 border border-white/15 text-xs text-white placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-amber-400"
+                      className="w-full px-3 py-1.5 rounded-lg bg-slate-900/90 border border-white/20 text-xs text-white placeholder:text-slate-300 focus:outline-none focus:ring-1 focus:ring-amber-400"
                     />
                   </div>
                   <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
@@ -1612,7 +1652,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
             </div>
 
             {/* Smart Action Footer (Clean Mode Selector + Lesson Navigation + Download) */}
-            <div className="p-3 sm:px-5 sm:py-3.5 bg-[#07142b] border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="p-2.5 sm:px-5 sm:py-3.5 bg-[#07142b] border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
               {/* Working Source / Quality Mode Switcher */}
               <div className="flex flex-wrap items-center gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-white/10">
                 {activeVideo.streamUrl && (
@@ -1662,7 +1702,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
               </div>
 
               {/* Navigation & Actions */}
-              <div className="flex flex-wrap items-center gap-2 ml-auto">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 sm:ml-auto">
                 <button
                   type="button"
                   onClick={() => markWatched(activeVideo.index)}
@@ -1781,7 +1821,7 @@ export const VideoPackageSection: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#092B63] flex items-center justify-center shrink-0">
             <Film className="w-5 h-5" />
@@ -1825,7 +1865,7 @@ export const VideoPackageSection: React.FC = () => {
       </div>
 
       {!hasVideoPackageAccess ? (
-        <div className="bg-white rounded-2xl border border-amber-200 p-6 sm:p-8 space-y-6 shadow-xs">
+        <div className="bg-white rounded-2xl border border-amber-200 p-4 sm:p-8 space-y-6 shadow-xs">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-3 max-w-2xl">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-xs font-black">
@@ -1842,7 +1882,7 @@ export const VideoPackageSection: React.FC = () => {
               </p>
             </div>
 
-            <div className="shrink-0 bg-linear-to-br from-[#092B63] to-[#123d85] text-white rounded-2xl p-5 text-center space-y-2 min-w-[230px]">
+            <div className="w-full lg:w-auto lg:min-w-[230px] shrink-0 bg-[#092B63] bg-linear-to-br from-[#092B63] to-[#123d85] text-white rounded-2xl p-5 text-center space-y-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
                 ඔබේ {studentTier.toUpperCase()} ගිණුම සඳහා මිල
               </div>
@@ -1916,9 +1956,9 @@ export const VideoPackageSection: React.FC = () => {
                   setSelectedCheckoutPackage('video_course');
                   setActiveModal('checkout');
                 }}
-                className="px-6 py-3 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black inline-flex items-center gap-2 shadow-sm cursor-pointer"
+                className="w-full sm:w-auto px-4 sm:px-6 py-3 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black inline-flex items-center justify-center text-center gap-2 shadow-sm cursor-pointer"
               >
-                <Video className="w-4 h-4 text-amber-300" />
+                <Video className="w-4 h-4 text-amber-300 shrink-0" />
                 <span>
                   පාඩම් 60 වීඩියෝ පැකේජය ලබාගන්න (රු. {studentVideoPrice.toLocaleString()} · Life Time)
                 </span>
@@ -1996,7 +2036,7 @@ export const VideoPackageSection: React.FC = () => {
       ) : (
         <div className="space-y-4">
           {activeVideoPackages.length > 1 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pb-1">
               {activeVideoPackages.map((pkg) => {
                 const isActive = pkg.id === selectedPackage.id;
                 return (
@@ -2004,7 +2044,7 @@ export const VideoPackageSection: React.FC = () => {
                     key={pkg.id}
                     type="button"
                     onClick={() => setSelectedPackageId(pkg.id)}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+                    className={`px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold sm:whitespace-nowrap text-left border transition-colors cursor-pointer max-w-full ${
                       isActive
                         ? 'bg-[#092B63] text-white border-[#092B63] shadow-xs'
                         : 'bg-white text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50/40'

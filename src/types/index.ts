@@ -75,6 +75,8 @@ export interface Question {
   correctAnswer: number; // 1-4
   explanationSinhala?: string;
   difficulty: 'easy' | 'medium' | 'hard';
+  sourceExamId?: string;
+  sourceExamTitle?: string;
 }
 
 export interface UBTExam {

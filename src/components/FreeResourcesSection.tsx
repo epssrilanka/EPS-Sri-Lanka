@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   PackageTier,
   STUDY_RESOURCE_CATEGORIES,
@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Headphones,
   Layers,
+  Loader2,
   Lock,
   Search,
   Sparkles,
@@ -20,11 +21,17 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { extractCleanMediaUrl, getAudioEmbedInfo, getPdfResourceLinks } from '../utils/imageUtils';
+import {
+  extractCleanMediaUrl,
+  getAudioEmbedInfo,
+  getPdfResourceLinks,
+  shouldProbeZipAudio,
+} from '../utils/imageUtils';
 import {
   EmbeddedAudioPlayer,
   ZipTrackItem,
   matchAudioTracks,
+  probeAudioTracksCached,
   scoreAudioTrackMatch,
 } from './EmbeddedAudioPlayer';
 const PdfViewerModal = lazy(() =>
@@ -65,8 +72,10 @@ export const FreeResourcesSection: React.FC = () => {
   const [tracksByResource, setTracksByResource] = useState<
     Record<string, { bookTitle: string; tracks: ZipTrackItem[] }>
   >({});
+  const [probingResourceIds, setProbingResourceIds] = useState<Record<string, boolean>>({});
   const [selectedInstantTrackUrl, setSelectedInstantTrackUrl] = useState<string | null>(null);
   const [instantTrackRetryCount, setInstantTrackRetryCount] = useState(0);
+  const instantAudioRef = useRef<HTMLAudioElement | null>(null);
   const [activeChaptersModal, setActiveChaptersModal] = useState<StudyResource | null>(null);
   const [activePdfPreviewModal, setActivePdfPreviewModal] = useState<{
     title: string;
@@ -125,6 +134,51 @@ export const FreeResourcesSection: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [unlockedResources]);
 
+  // Background-probe all audio collections (Drive ZIPs & Drive Folders) so typing in Search works across all devices even before scrolling to cards
+  useEffect(() => {
+    let cancelled = false;
+    const probeTargets = unlockedResources
+      .map((res) => ({ res, cleanAudioUrl: extractCleanMediaUrl(res.audioUrl) }))
+      .filter(({ res, cleanAudioUrl }) => Boolean(cleanAudioUrl && shouldProbeZipAudio(res.audioUrl)));
+
+    if (probeTargets.length === 0) return;
+
+    probeTargets.forEach(({ res, cleanAudioUrl }) => {
+      if (tracksByResource[res.id]?.tracks?.length) return;
+      setProbingResourceIds((prev) => (prev[res.id] ? prev : { ...prev, [res.id]: true }));
+
+      probeAudioTracksCached(cleanAudioUrl)
+        .then((data) => {
+          if (cancelled) return;
+          if (data.isZip && data.tracks && data.tracks.length > 0) {
+            setTracksByResource((prev) => {
+              if (prev[res.id]?.tracks?.length === data.tracks!.length) return prev;
+              return {
+                ...prev,
+                [res.id]: { bookTitle: res.title, tracks: data.tracks! },
+              };
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (cancelled) return;
+          setProbingResourceIds((prev) => {
+            if (!prev[res.id]) return prev;
+            const next = { ...prev };
+            delete next[res.id];
+            return next;
+          });
+        });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [unlockedResources]);
+
+  const isProbingAnyAudio = Object.keys(probingResourceIds).length > 0;
+
   // Build ordered list of categories present across visible books
   const availableCategories = useMemo(() => {
     const counts = new Map<string, number>();
@@ -147,18 +201,56 @@ export const FreeResourcesSection: React.FC = () => {
     return ordered;
   }, [unlockedResources]);
 
-  // Global search results across all loaded ZIP tracks sorted by exactness (e.g. '42' -> Track 042 first!)
+  // Global search results across all loaded ZIP/Folder tracks AND single-file audio resources sorted by exactness
   const instantAudioMatches = useMemo(() => {
     const q = resourceSearchQuery.trim();
     if (!q) return [];
+    const lowerQ = q.toLowerCase();
     const results: { bookTitle: string; track: ZipTrackItem; score: number }[] = [];
     for (const res of unlockedResources) {
       const entry = tracksByResource[res.id];
-      if (!entry || entry.tracks.length === 0) continue;
-      for (const m of entry.tracks) {
-        const score = scoreAudioTrackMatch(m, q);
-        if (score < Infinity) {
-          results.push({ bookTitle: res.title, track: m, score });
+      if (entry && entry.tracks.length > 0) {
+        for (const m of entry.tracks) {
+          const score = scoreAudioTrackMatch(m, q);
+          if (score < Infinity) {
+            results.push({ bookTitle: res.title, track: m, score });
+          }
+        }
+        continue;
+      }
+
+      if (res.audioUrl) {
+        const audioInfo = getAudioEmbedInfo(res.audioUrl);
+        if (audioInfo.mode === 'native_audio' && audioInfo.src) {
+          const matchesResourceText =
+            res.title.toLowerCase().includes(lowerQ) ||
+            Boolean(res.audioTitle && res.audioTitle.toLowerCase().includes(lowerQ)) ||
+            Boolean(res.koreanTitle && res.koreanTitle.toLowerCase().includes(lowerQ)) ||
+            Boolean(res.descriptionSinhala && res.descriptionSinhala.toLowerCase().includes(lowerQ)) ||
+            Boolean(
+              res.chapters &&
+                res.chapters.some(
+                  (c) =>
+                    c.titleKorean.toLowerCase().includes(lowerQ) ||
+                    c.titleSinhala.toLowerCase().includes(lowerQ) ||
+                    String(c.number) === lowerQ.replace(/\D/g, '')
+                )
+            );
+          if (matchesResourceText) {
+            results.push({
+              bookTitle: res.title,
+              score: 40,
+              track: {
+                index: 1,
+                name: res.audioTitle || `${res.title} — Audio`,
+                folder: 'Listening Audio',
+                path: res.audioTitle || res.title,
+                ext: 'AUDIO',
+                size: 0,
+                streamUrl: audioInfo.src,
+              },
+            });
+          }
         }
       }
     }
@@ -299,17 +391,19 @@ export const FreeResourcesSection: React.FC = () => {
       const exactMatchBooks = categoryFiltered.filter((r) => {
         const loaded = tracksByResource[r.id]?.tracks;
         const hasTrackMatch = loaded && loaded.length > 0 && matchAudioTracks(loaded, q).length > 0;
-        const hasPendingAudio = Boolean(r.audioUrl) && (!loaded || loaded.length === 0);
+        const isPendingProbe = Boolean(probingResourceIds[r.id]);
         const hasTitleOrChapter =
           r.title.toLowerCase().includes(q) ||
+          (r.audioTitle && r.audioTitle.toLowerCase().includes(q)) ||
           (r.chapters && r.chapters.some((c) => String(c.number) === q.replace(/\D/g, '')));
-        return hasTrackMatch || hasPendingAudio || hasTitleOrChapter;
+        return hasTrackMatch || isPendingProbe || hasTitleOrChapter;
       });
       return exactMatchBooks.length > 0 ? exactMatchBooks : categoryFiltered;
     }
 
     return categoryFiltered.filter(
       (r) =>
+        Boolean(probingResourceIds[r.id]) ||
         r.title.toLowerCase().includes(q) ||
         inferStudyResourceCategory(r).toLowerCase().includes(q) ||
         (r.koreanTitle && r.koreanTitle.toLowerCase().includes(q)) ||
@@ -325,7 +419,7 @@ export const FreeResourcesSection: React.FC = () => {
               String(c.number).includes(q)
           ))
     );
-  }, [unlockedResources, selectedCategory, resourceSearchQuery, tracksByResource]);
+  }, [unlockedResources, selectedCategory, resourceSearchQuery, tracksByResource, probingResourceIds]);
 
   // Group filtered resources separately by Category and order Book 1 before Book 2 naturally
   const groupedResources = useMemo(() => {
@@ -406,7 +500,7 @@ export const FreeResourcesSection: React.FC = () => {
                     setSelectedInstantTrackUrl(null);
                   }}
                   placeholder="අවශ්‍ය PDF පොත, කාණ්ඩය, පාඩම හෝ Listening Track අංකය සොයන්න (උදා: 15, Grammar, Book 2)..."
-                  className="w-full pl-10 pr-10 py-3 rounded-2xl border border-slate-300 bg-slate-50/80 focus:bg-white text-xs sm:text-sm font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#092B63] shadow-xs"
+                  className="w-full pl-10 pr-10 py-3 rounded-2xl border border-slate-300 bg-slate-50 focus:bg-white text-xs sm:text-sm font-medium text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#092B63] shadow-xs"
                 />
                 {resourceSearchQuery && (
                   <button
@@ -415,7 +509,7 @@ export const FreeResourcesSection: React.FC = () => {
                       setResourceSearchQuery('');
                       setSelectedInstantTrackUrl(null);
                     }}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-600 hover:text-slate-900 cursor-pointer"
                     title="Clear search"
                   >
                     <X className="w-4 h-4" />
@@ -478,6 +572,13 @@ export const FreeResourcesSection: React.FC = () => {
               )}
 
               {/* Instant Listening Search Result Player RIGHT HERE under the search bar! */}
+              {resourceSearchQuery.trim() && !activeInstantMatch && isProbingAnyAudio && (
+                <div className="max-w-3xl mx-auto px-4 py-3 rounded-2xl bg-blue-50 border border-blue-200 flex items-center gap-2.5 text-xs font-bold text-[#092B63]">
+                  <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
+                  <span>"{resourceSearchQuery.trim()}" සඳහා ශබ්ද පට සොයමින්...</span>
+                </div>
+              )}
+
               {resourceSearchQuery.trim() && activeInstantMatch && (
                 <div className="max-w-3xl mx-auto p-4 rounded-2xl bg-emerald-50/80 border-2 border-emerald-400 shadow-sm space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -505,16 +606,18 @@ export const FreeResourcesSection: React.FC = () => {
                   </div>
 
                   <audio
-                    key={`${activeInstantMatch.track.streamUrl}_${instantTrackRetryCount}`}
+                    ref={instantAudioRef}
                     controls
+                    playsInline
+                    x-webkit-airplay="allow"
                     controlsList={!canDownloadPaidContent ? 'nodownload' : undefined}
                     onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
                     preload="metadata"
                     src={
                       instantTrackRetryCount > 0
                         ? `${activeInstantMatch.track.streamUrl}${
-                            instantTrackRetryCount >= 2 ? '&refresh=1' : ''
-                          }&retry=${instantTrackRetryCount}`
+                            activeInstantMatch.track.streamUrl.includes('?') ? '&' : '?'
+                          }${instantTrackRetryCount >= 2 ? 'refresh=1&' : ''}retry=${instantTrackRetryCount}`
                         : activeInstantMatch.track.streamUrl
                     }
                     onError={() => {
@@ -539,6 +642,14 @@ export const FreeResourcesSection: React.FC = () => {
                             onClick={() => {
                               setInstantTrackRetryCount(0);
                               setSelectedInstantTrackUrl(m.track.streamUrl);
+                              const el = instantAudioRef.current;
+                              if (el) {
+                                try {
+                                  el.src = m.track.streamUrl;
+                                  el.load();
+                                  el.play().catch(() => {});
+                                } catch {}
+                              }
                             }}
                             className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
                               isChosen
@@ -606,10 +717,10 @@ export const FreeResourcesSection: React.FC = () => {
                       return (
                         <div
                           key={res.id}
-                          className="bg-white rounded-2xl border border-slate-200 shadow-sm hover:border-blue-300 transition-all overflow-hidden flex flex-col justify-between p-6 space-y-5"
+                          className="bg-white rounded-2xl border border-slate-200 shadow-sm hover:border-blue-300 transition-all overflow-hidden flex flex-col justify-between p-4 sm:p-6 space-y-4 sm:space-y-5 min-w-0"
                         >
                           <div className="space-y-4">
-                            <div className="flex items-start justify-between gap-4">
+                            <div className="flex items-start justify-between gap-3">
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
                                   <span
@@ -679,10 +790,10 @@ export const FreeResourcesSection: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => handleDownloadPdf(res)}
-                              className={`flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold text-white transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer whitespace-nowrap ${
+                              className={`w-full sm:w-auto sm:flex-1 py-2.5 px-4 rounded-xl text-xs font-bold text-white transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer sm:whitespace-nowrap text-center ${
                                 canDownloadPaidContent
                                   ? 'bg-[#092B63] hover:bg-[#164B9B]'
-                                  : 'bg-[#092B63]/90 hover:bg-[#092B63]'
+                                  : 'bg-[#092B63] hover:bg-[#164B9B]'
                               }`}
                             >
                               {canDownloadPaidContent ? (
@@ -697,7 +808,7 @@ export const FreeResourcesSection: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => handleDownloadAudio(res)}
-                                className="flex-1 min-w-[160px] py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer whitespace-nowrap"
+                                className="w-full sm:w-auto sm:flex-1 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer sm:whitespace-nowrap text-center"
                               >
                                 {canDownloadPaidContent ? (
                                   <Headphones className="w-4 h-4 shrink-0" />
@@ -709,13 +820,13 @@ export const FreeResourcesSection: React.FC = () => {
                             )}
 
                             {!pdfInfo.isPlaceholder && pdfInfo.previewUrl && (
-                                <button
-                                  type="button"
-                                  onMouseEnter={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
-                                  onFocus={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
-                                  onTouchStart={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
-                                  onClick={() => handlePreviewPdf(res)}
-                                className="py-2.5 px-4 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                              <button
+                                type="button"
+                                onMouseEnter={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
+                                onFocus={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
+                                onTouchStart={() => canViewPdf && triggerPdfPrefetch(res.pdfUrl)}
+                                onClick={() => handlePreviewPdf(res)}
+                                className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50 border border-blue-200 hover:bg-blue-100 transition-colors flex items-center justify-center gap-1.5 cursor-pointer sm:whitespace-nowrap text-center"
                               >
                                 {canViewPdf ? (
                                   <Eye className="w-4 h-4" />
@@ -730,7 +841,7 @@ export const FreeResourcesSection: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setActiveChaptersModal(res)}
-                                className="py-2.5 px-4 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                                className="flex-1 sm:flex-initial py-2.5 px-4 rounded-xl text-xs font-bold text-slate-800 bg-slate-100 border border-slate-200 hover:bg-slate-200 transition-colors cursor-pointer sm:whitespace-nowrap text-center"
                               >
                                 පාඩම් ලැයිස්තුව
                               </button>
@@ -755,7 +866,7 @@ export const FreeResourcesSection: React.FC = () => {
                 {lockedResources.map((res) => (
                   <div
                     key={res.id}
-                    className="bg-slate-50 border border-slate-200 rounded-2xl p-5 flex items-center justify-between gap-4"
+                    className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-amber-700">
@@ -801,25 +912,25 @@ export const FreeResourcesSection: React.FC = () => {
 
       {/* Chapters Preview Modal */}
       {activeChaptersModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
-          <div className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[85vh] flex flex-col">
-            <div className="bg-[#092B63] text-white p-5 flex items-center justify-between">
-              <div>
-                <h3 className="font-extrabold text-base">{activeChaptersModal.title}</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative w-full max-w-2xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[90dvh] flex flex-col">
+            <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="font-extrabold text-sm sm:text-base break-words">{activeChaptersModal.title}</h3>
                 {activeChaptersModal.koreanTitle && (
-                  <p className="text-xs text-blue-200">{activeChaptersModal.koreanTitle}</p>
+                  <p className="text-xs text-blue-200 break-words">{activeChaptersModal.koreanTitle}</p>
                 )}
               </div>
               <button
                 type="button"
                 onClick={() => setActiveChaptersModal(null)}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-3">
+            <div className="p-4 sm:p-6 overflow-y-auto space-y-3">
               <div className="text-xs text-slate-500 font-bold uppercase tracking-wider mb-2">
                 පාඩම් මාලාවේ පටුන (Table of Chapters):
               </div>
@@ -839,7 +950,7 @@ export const FreeResourcesSection: React.FC = () => {
               ))}
             </div>
 
-            <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-3">
+            <div className="p-3.5 sm:p-4 bg-slate-50 border-t border-slate-200 flex flex-wrap justify-end gap-2.5 sm:gap-3">
               <button
                 type="button"
                 onClick={() => setActiveChaptersModal(null)}
