@@ -18,20 +18,13 @@ import {
   PackageConfig,
   StudyResource,
   VideoPackage,
+  SupportTicket,
 } from '../types';
 import {
   INITIAL_BANK_SETTINGS,
-  INITIAL_DICTIONARY_WORDS,
-  INITIAL_EXAMS,
-  INITIAL_PAYMENT_ORDERS,
   INITIAL_QUESTIONS,
   INITIAL_USERS,
-  INITIAL_REVIEWS,
-  INITIAL_BANNER_ADS,
-  INITIAL_POPUP_ADS,
-  INITIAL_NOTIFICATION_ADS,
   INITIAL_PACKAGES,
-  INITIAL_STUDY_RESOURCES,
   PDF_CURRICULUM_QUESTIONS,
 } from '../data/mockData';
 import { supabase } from '../lib/supabase';
@@ -41,6 +34,16 @@ import {
   mergeCurriculumQuestionsIntoBank,
   mergeUbtQuestionsIntoBank,
 } from '../utils/ubtQuestionSync';
+import {
+  deleteSupportAttachmentsFromStorage,
+  uploadSupportAttachmentToStorage,
+} from '../utils/chatAttachments';
+import {
+  createDefaultLegalPolicies,
+  type LegalPoliciesMap,
+  type LegalPolicyDocument,
+  type LegalPolicyKey,
+} from '../data/legalPoliciesData';
 
 interface LoginResult {
   success: boolean;
@@ -73,6 +76,21 @@ interface SubmitOrderResult {
   success: boolean;
   order?: PaymentOrder;
   error?: string;
+}
+
+export interface SubmitSupportTicketPayload {
+  studentId?: string;
+  studentUsername?: string;
+  packageTier?: PackageTier;
+  fullName: string;
+  nic: string;
+  whatsapp: string;
+  email: string;
+  title: string;
+  description: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentData?: string;
 }
 
 interface AppContextType {
@@ -142,8 +160,36 @@ interface AppContextType {
   toggleVideoPackageActive: (id: string) => void;
 
   // Navigation & Modals
-  activeView: 'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'videos';
-  setActiveView: (view: 'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'videos') => void;
+  activeView:
+    | 'home'
+    | 'ubt_exam'
+    | 'dashboard'
+    | 'questions'
+    | 'dictionary'
+    | 'admin'
+    | 'books'
+    | 'audio'
+    | 'videos'
+    | 'support'
+    | 'terms'
+    | 'privacy'
+    | 'refund';
+  setActiveView: (
+    view:
+      | 'home'
+      | 'ubt_exam'
+      | 'dashboard'
+      | 'questions'
+      | 'dictionary'
+      | 'admin'
+      | 'books'
+      | 'audio'
+      | 'videos'
+      | 'support'
+      | 'terms'
+      | 'privacy'
+      | 'refund'
+  ) => void;
   activeExamId: string | null;
   setActiveExamId: (id: string | null) => void;
   activeModal: 'login' | 'register' | 'checkout' | 'slip_viewer' | null;
@@ -216,39 +262,43 @@ interface AppContextType {
   notification: string | null;
   setNotification: (msg: string | null) => void;
   isDbSyncing: boolean;
+
+  // Live Legal Policies (Terms, Privacy, Refund in English & Sinhala)
+  legalPolicies: LegalPoliciesMap;
+  updateLegalPolicy: (
+    key: LegalPolicyKey,
+    docs: { en: LegalPolicyDocument; si: LegalPolicyDocument }
+  ) => Promise<boolean>;
+  resetLegalPolicy: (key: LegalPolicyKey) => Promise<boolean>;
+
+  // Free Plan & User Support Complaints / Tickets
+  supportTickets: SupportTicket[];
+  submitSupportTicket: (payload: SubmitSupportTicketPayload) => Promise<SupportTicket>;
+  endAndDeleteSupportTicket: (ticketId: string) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-const safeSetItem = (key: string, value: string) => {
+const AUTH_SESSION_KEY = 'eps_auth_session';
+
+const setSessionItem = (key: string, value: string) => {
   try {
-    localStorage.setItem(key, value);
-  } catch (err: any) {
-    if (err?.name === 'QuotaExceededError' || err?.code === 22) {
-      try {
-        if (key === 'eps_orders') {
-          const parsed = JSON.parse(value);
-          const sanitized = parsed.map((o: any) => ({
-            ...o,
-            slipUrl: o.slipUrl && o.slipUrl.length > 30000 ? undefined : o.slipUrl,
-          }));
-          localStorage.setItem(key, JSON.stringify(sanitized));
-        }
-      } catch {
-        try {
-          localStorage.removeItem(key);
-        } catch {}
-      }
-    }
-  }
+    window.sessionStorage.setItem(key, value);
+  } catch {}
 };
 
-const safeGetItem = (key: string): string | null => {
+const getSessionItem = (key: string): string | null => {
   try {
-    return localStorage.getItem(key);
+    return window.sessionStorage.getItem(key);
   } catch {
     return null;
   }
+};
+
+const removeSessionItem = (key: string) => {
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {}
 };
 
 // Enforce package validity date -> downgrade expired paid packages to 'free'
@@ -611,6 +661,67 @@ const mapReviewToDb = (r: StudentReview) => ({
   avatar_url: r.avatarUrl || null,
 });
 
+const mapSupportTicketFromDb = (row: any): SupportTicket => ({
+  id: String(row.id),
+  studentId: row.student_id || undefined,
+  packageTier: (row.package_tier as PackageTier) || 'free',
+  fullName: String(row.full_name || ''),
+  nic: String(row.nic || ''),
+  whatsapp: String(row.whatsapp || ''),
+  email: String(row.email || ''),
+  title: String(row.title || ''),
+  description: String(row.description || ''),
+  attachmentName: row.attachment_name || undefined,
+  attachmentType: row.attachment_type || undefined,
+  attachmentData: row.attachment_data || undefined,
+  status: row.status === 'ended' ? 'ended' : 'open',
+  createdAt: String(row.created_at || new Date().toISOString()),
+});
+
+const mapSupportTicketFromLegacyRow = (row: any): SupportTicket | null => {
+  if (!row || typeof row.message !== 'string') return null;
+  try {
+    const parsed = JSON.parse(row.message);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      id: String(parsed.id || String(row.id).replace(/^ticket_/, '')),
+      studentId: parsed.studentId || undefined,
+      studentUsername: parsed.studentUsername || undefined,
+      packageTier: (parsed.packageTier as PackageTier) || 'free',
+      fullName: String(parsed.fullName || ''),
+      nic: String(parsed.nic || ''),
+      whatsapp: String(parsed.whatsapp || ''),
+      email: String(parsed.email || ''),
+      title: String(parsed.title || row.title || ''),
+      description: String(parsed.description || ''),
+      attachmentName: parsed.attachmentName || undefined,
+      attachmentType: parsed.attachmentType || undefined,
+      attachmentData: parsed.attachmentData || undefined,
+      status: parsed.status === 'ended' ? 'ended' : 'open',
+      createdAt: String(parsed.createdAt || new Date().toISOString()),
+    };
+  } catch {
+    return null;
+  }
+};
+
+const mapSupportTicketToDb = (t: SupportTicket) => ({
+  id: t.id,
+  student_id: t.studentId || null,
+  package_tier: t.packageTier || 'free',
+  full_name: t.fullName,
+  nic: t.nic,
+  whatsapp: t.whatsapp,
+  email: t.email,
+  title: t.title,
+  description: t.description,
+  attachment_name: t.attachmentName || null,
+  attachment_type: t.attachmentType || null,
+  attachment_data: t.attachmentData || null,
+  status: t.status || 'open',
+  created_at: t.createdAt,
+});
+
 const mapBannerFromDb = (row: any): BannerAd => ({
   id: row.id,
   title: row.title,
@@ -837,7 +948,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const hasStudentsVideoColumnRef = useRef(false);
 
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    const saved = safeGetItem('eps_current_user');
+    const saved = getSessionItem(AUTH_SESSION_KEY);
     if (saved) {
       try {
         return JSON.parse(saved);
@@ -848,93 +959,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return null;
   });
 
-  const [users, setUsers] = useState<User[]>(() => {
-    const saved = safeGetItem('eps_users');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return Array.isArray(parsed) ? parsed.filter((u: User) => u.role !== 'admin') : [];
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  });
+  const [users, setUsers] = useState<User[]>([]);
+  const [orders, setOrders] = useState<PaymentOrder[]>([]);
+  const [dictionaryWords, setDictionaryWords] = useState<DictionaryWord[]>([]);
 
-  const [orders, setOrders] = useState<PaymentOrder[]>(() => {
-    const saved = safeGetItem('eps_orders');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  });
+  const dismissedUbtKeysRef = useRef<Set<string>>(new Set());
+  const getDismissedUbtKeys = (): Set<string> => dismissedUbtKeysRef.current;
 
-  const [dictionaryWords, setDictionaryWords] = useState<DictionaryWord[]>(() => {
-    const saved = safeGetItem('eps_dict');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_DICTIONARY_WORDS;
-      }
-    }
-    return INITIAL_DICTIONARY_WORDS;
-  });
-
-  const getDismissedUbtKeys = (): Set<string> => {
-    try {
-      const raw = safeGetItem('eps_dismissed_ubt_questions');
-      if (!raw) return new Set();
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
-    } catch {
-      return new Set();
-    }
-  };
-
-  const [exams, setExams] = useState<UBTExam[]>(() => {
-    const saved = safeGetItem('eps_exams');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_EXAMS;
-      }
-    }
-    return INITIAL_EXAMS;
-  });
-
-  const [questions, setQuestions] = useState<Question[]>(() => {
-    let base: Question[] = INITIAL_QUESTIONS;
-    const saved = safeGetItem('eps_questions');
-    if (saved) {
-      try {
-        base = JSON.parse(saved);
-      } catch {
-        base = INITIAL_QUESTIONS;
-      }
-    }
-    let initExams: UBTExam[] = INITIAL_EXAMS;
-    const savedExams = safeGetItem('eps_exams');
-    if (savedExams) {
-      try {
-        initExams = JSON.parse(savedExams);
-      } catch {
-        initExams = INITIAL_EXAMS;
-      }
-    }
-    const dismissed = getDismissedUbtKeys();
-    const withCurriculum = mergeCurriculumQuestionsIntoBank(
-      base,
-      PDF_CURRICULUM_QUESTIONS,
-      dismissed
-    ).merged;
-    return mergeUbtQuestionsIntoBank(withCurriculum, initExams, dismissed).merged;
-  });
+  const [exams, setExams] = useState<UBTExam[]>([]);
+  const [questions, setQuestions] = useState<Question[]>([]);
 
   const examsRef = useRef<UBTExam[]>(exams);
   examsRef.current = exams;
@@ -1011,67 +1044,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>(() => {
-    const saved = safeGetItem('eps_exam_attempts');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  });
+  const [examAttempts, setExamAttempts] = useState<ExamAttempt[]>([]);
+  const [bankSettings, setBankSettings] = useState<BankSettings>(INITIAL_BANK_SETTINGS);
+  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>([
+    {
+      id: 'bank_default',
+      bankName: INITIAL_BANK_SETTINGS.bankName,
+      accountName: INITIAL_BANK_SETTINGS.accountName,
+      accountNumber: INITIAL_BANK_SETTINGS.accountNumber,
+      branch: INITIAL_BANK_SETTINGS.branch,
+      logoUrl: '',
+      qrCodeUrl: INITIAL_BANK_SETTINGS.qrCodeUrl,
+      isActive: true,
+    },
+  ]);
 
-  const [bankSettings, setBankSettings] = useState<BankSettings>(() => {
-    const saved = safeGetItem('eps_bank_settings');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        return { ...parsed, whatsappAdminNumber: '', supportPhone: '' };
-      } catch {
-        return INITIAL_BANK_SETTINGS;
-      }
-    }
-    return INITIAL_BANK_SETTINGS;
-  });
-
-  const [bankAccounts, setBankAccounts] = useState<BankAccount[]>(() => {
-    const saved = safeGetItem('eps_bank_accounts');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch {
-        // ignore parse error
-      }
-    }
-    return [
-      {
-        id: 'bank_default',
-        bankName: bankSettings.bankName,
-        accountName: bankSettings.accountName,
-        accountNumber: bankSettings.accountNumber,
-        branch: bankSettings.branch,
-        logoUrl: '',
-        qrCodeUrl: bankSettings.qrCodeUrl,
-        isActive: true,
-      },
-    ];
-  });
-
-  const [paymentQrMethods, setPaymentQrMethods] = useState<PaymentQrMethod[]>(() => {
-    const saved = safeGetItem('eps_payment_qr_methods');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {
-        // ignore parse error
-      }
-    }
-    return [];
-  });
+  const [paymentQrMethods, setPaymentQrMethods] = useState<PaymentQrMethod[]>([]);
   const paymentQrMethodsRef = useRef<PaymentQrMethod[]>(paymentQrMethods);
   useEffect(() => {
     paymentQrMethodsRef.current = paymentQrMethods;
@@ -1092,139 +1080,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     'දෛනික ජීවිතය (Daily Life)',
   ];
 
-  const [dictionaryCategories, setDictionaryCategories] = useState<string[]>(() => {
-    const saved = safeGetItem('eps_dict_categories');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return DEFAULT_CATEGORIES;
-      }
-    }
-    return DEFAULT_CATEGORIES;
-  });
+  const [dictionaryCategories, setDictionaryCategories] = useState<string[]>(DEFAULT_CATEGORIES);
+  const [liveMembersCount, setLiveMembersCount] = useState<number>(438);
+  const [reviews, setReviews] = useState<StudentReview[]>([]);
+  const [bannerAds, setBannerAds] = useState<BannerAd[]>([]);
+  const [popupAds, setPopupAds] = useState<PopupAd[]>([]);
+  const [notificationAds, setNotificationAds] = useState<NotificationAd[]>([]);
+  const [studyResources, setStudyResources] = useState<StudyResource[]>([]);
+  const [videoPackages, setVideoPackages] = useState<VideoPackage[]>([]);
 
-  const [liveMembersCount, setLiveMembersCount] = useState<number>(() => {
-    const saved = safeGetItem('eps_live_members');
-    if (saved) {
-      const num = parseInt(saved, 10);
-      if (num >= 100 && num <= 1000) return num;
-    }
-    return 438;
-  });
+  const [legalPolicies, setLegalPolicies] = useState<LegalPoliciesMap>(() =>
+    createDefaultLegalPolicies()
+  );
+  const legalPoliciesRef = useRef(legalPolicies);
+  legalPoliciesRef.current = legalPolicies;
+  const hasDedicatedLegalTableRef = useRef(false);
 
-  const [reviews, setReviews] = useState<StudentReview[]>(() => {
-    const saved = safeGetItem('eps_reviews');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_REVIEWS;
-      }
-    }
-    return INITIAL_REVIEWS;
-  });
-
-  const [bannerAds, setBannerAds] = useState<BannerAd[]>(() => {
-    const saved = safeGetItem('eps_banner_ads');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_BANNER_ADS;
-      }
-    }
-    return INITIAL_BANNER_ADS;
-  });
-
-  const [popupAds, setPopupAds] = useState<PopupAd[]>(() => {
-    const saved = safeGetItem('eps_popup_ads');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_POPUP_ADS;
-      }
-    }
-    return INITIAL_POPUP_ADS;
-  });
-
-  const [notificationAds, setNotificationAds] = useState<NotificationAd[]>(() => {
-    const saved = safeGetItem('eps_notification_ads');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_NOTIFICATION_ADS;
-      }
-    }
-    return INITIAL_NOTIFICATION_ADS;
-  });
-
-  const [studyResources, setStudyResources] = useState<StudyResource[]>(() => {
-    const saved = safeGetItem('eps_study_resources');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_STUDY_RESOURCES;
-      }
-    }
-    return INITIAL_STUDY_RESOURCES;
-  });
-
-  const [videoPackages, setVideoPackages] = useState<VideoPackage[]>(() => {
-    const saved = safeGetItem('eps_video_packages');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  });
+  const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const supportTicketsRef = useRef(supportTickets);
+  supportTicketsRef.current = supportTickets;
+  const hasDedicatedTicketTableRef = useRef(false);
 
   const deviceIdRef = useRef<string>(getOrCreateDeviceId());
 
-  const [searchedDictWordsToday, setSearchedDictWordsToday] = useState<string[]>(() => {
-    const today = getColomboDateKey();
-    const savedWordsRaw = safeGetItem(`eps_dict_device_words_${today}`);
-    if (savedWordsRaw) {
-      try {
-        const parsed = JSON.parse(savedWordsRaw);
-        if (Array.isArray(parsed)) {
-          return parsed.map((w) => String(w).trim().toLowerCase()).filter(Boolean);
-        }
-      } catch {
-        // ignore
-      }
-    }
-    const legacyDate = safeGetItem('eps_dict_search_v2_date');
-    const legacyCount = parseInt(safeGetItem('eps_dict_search_v2_count') || '0', 10) || 0;
-    if (legacyDate === today && legacyCount > 0) {
-      return Array.from({ length: legacyCount }, (_, i) => `__legacy_${i + 1}`);
-    }
-    return [];
-  });
+  const [searchedDictWordsToday, setSearchedDictWordsToday] = useState<string[]>([]);
   const dailyDictionarySearches = searchedDictWordsToday.length;
 
-  const [packages, setPackages] = useState<PackageConfig[]>(() => {
-    const saved = safeGetItem('eps_packages_config');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return INITIAL_PACKAGES;
-      }
-    }
-    return INITIAL_PACKAGES;
-  });
+  const [packages, setPackages] = useState<PackageConfig[]>(INITIAL_PACKAGES);
 
-  const [activeView, setActiveView] = useState<
-    'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'videos'
-  >(() => {
-    const saved = safeGetItem('eps_current_user');
+  type AppViewType =
+    | 'home'
+    | 'ubt_exam'
+    | 'dashboard'
+    | 'questions'
+    | 'dictionary'
+    | 'admin'
+    | 'books'
+    | 'audio'
+    | 'videos'
+    | 'support'
+    | 'terms'
+    | 'privacy'
+    | 'refund';
+
+  const getSpecialRouteFromPathname = (): 'terms' | 'privacy' | 'refund' | 'support' | null => {
+    try {
+      const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (normalized === '/terms') return 'terms';
+      if (normalized === '/privacy') return 'privacy';
+      if (normalized === '/refund') return 'refund';
+      if (normalized === '/support') return 'support';
+    } catch {}
+    return null;
+  };
+
+  const [activeView, setActiveViewState] = useState<AppViewType>(() => {
+    const routeView = getSpecialRouteFromPathname();
+    if (routeView) return routeView;
+    const saved = getSessionItem(AUTH_SESSION_KEY);
     if (saved) {
       try {
         const u = JSON.parse(saved);
@@ -1234,6 +1147,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return 'home';
   });
+
+  const setActiveView = useCallback((nextView: AppViewType) => {
+    setActiveViewState(nextView);
+    try {
+      const currentSpecial = getSpecialRouteFromPathname();
+      if (
+        nextView === 'terms' ||
+        nextView === 'privacy' ||
+        nextView === 'refund' ||
+        nextView === 'support'
+      ) {
+        const targetPath = `/${nextView}`;
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({}, '', targetPath);
+        }
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } else if (currentSpecial) {
+        window.history.pushState({}, '', '/');
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      const routeView = getSpecialRouteFromPathname();
+      if (routeView) {
+        setActiveViewState(routeView);
+      } else {
+        setActiveViewState((prev) => {
+          if (
+            prev === 'terms' ||
+            prev === 'privacy' ||
+            prev === 'refund' ||
+            prev === 'support'
+          ) {
+            if (currentUser?.role === 'admin') return 'admin';
+            if (currentUser?.role === 'student') return 'dashboard';
+            return 'home';
+          }
+          return prev;
+        });
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [currentUser?.role]);
 
   const [activeExamId, setActiveExamId] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<'login' | 'register' | 'checkout' | 'slip_viewer' | null>(null);
@@ -1392,8 +1352,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setOrders(ordersRes.data.map(mapOrderFromDb));
         // Non-blocking background cleanup for slips > 3 days after Admin view/review
         void runExpiredSlipCleanup(ordersRes.data);
-      } else if (ordersRes?.error) {
-        setOrders((prev) => (prev.length === 0 ? INITIAL_PAYMENT_ORDERS : prev));
       }
     };
 
@@ -1414,18 +1372,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let checkoutStoreRes: any;
 
       if (isAdminContext) {
-        [pkgRes, ordersRes, studentsRes, bankRes, videoTableRes, resourceTableRes] = await Promise.all([
+        [pkgRes, ordersRes, studentsRes, bankRes, videoTableRes, resourceTableRes, examsRes] = await Promise.all([
           supabase.from('package_configs').select('*'),
           supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
           supabase.from('students').select('*').order('created_at', { ascending: false }),
           supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
           supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
           supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
+          supabase.from('ubt_exams').select('*'),
         ]);
         applyPackages(pkgRes);
         applyOrders(ordersRes);
         applyStudentsList(studentsRes);
         if (!bankRes.error && bankRes.data) setBankSettings(mapBankFromDb(bankRes.data));
+        if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
+          setExams(examsRes.data.map(mapExamFromDb));
+        }
       } else if (isCheckoutContext) {
         [pkgRes, bankRes, checkoutStoreRes, resourceTableRes, bannersRes, popupsRes] = await Promise.all([
           supabase.from('package_configs').select('*'),
@@ -1560,6 +1522,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bgBannersRes,
         bgPopupsRes,
         bgVideoTableRes,
+        legalTableRes,
+        ticketsTableRes,
       ] = await Promise.all([
         fetchAllQuestionsFromDb(),
         supabase.from('dictionary_words').select('*').order('date_added', { ascending: false }),
@@ -1585,6 +1549,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         videoTableRes
           ? Promise.resolve(videoTableRes)
           : supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
+        supabase.from('legal_policies').select('*'),
+        supabase.from('support_tickets').select('*').order('created_at', { ascending: false }),
       ]);
 
       if (seq !== refreshSeqRef.current) return;
@@ -1760,15 +1726,112 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               typeof r.id === 'string' &&
               (r.id.startsWith('res_') ||
                 r.id.startsWith('vid_') ||
+                r.id.startsWith('ticket_') ||
                 r.id === 'dict_trending_counts' ||
                 r.id === 'eps_bank_accounts_store' ||
                 r.id === 'eps_payment_qr_store' ||
+                r.id === 'eps_legal_policies_store' ||
                 r.id === 'eps_dict_device_usage')
             )
         );
 
         if (adRows.length > 0) {
           setNotificationAds(adRows.map(mapNotifFromDb));
+        }
+      }
+
+      // Sync Support Tickets from dedicated `support_tickets` table + `notification_ads` fallback (`ticket_*`)
+      {
+        const ticketMap = new Map<string, SupportTicket>();
+        hasDedicatedTicketTableRef.current = !ticketsTableRes.error;
+        if (!ticketsTableRes.error && Array.isArray(ticketsTableRes.data)) {
+          for (const row of ticketsTableRes.data) {
+            const parsed = mapSupportTicketFromDb(row);
+            ticketMap.set(parsed.id, parsed);
+          }
+        }
+        if (!notifsRes.error && Array.isArray(notifsRes.data)) {
+          const legacyTicketRows = notifsRes.data.filter(
+            (r: any) => typeof r.id === 'string' && r.id.startsWith('ticket_')
+          );
+          for (const row of legacyTicketRows) {
+            const parsed = mapSupportTicketFromLegacyRow(row);
+            if (parsed && !ticketMap.has(parsed.id)) {
+              ticketMap.set(parsed.id, parsed);
+              if (hasDedicatedTicketTableRef.current) {
+                supabase
+                  .from('support_tickets')
+                  .upsert(mapSupportTicketToDb(parsed))
+                  .then(() => {});
+              }
+            }
+          }
+        }
+        const mergedTickets = Array.from(ticketMap.values()).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        setSupportTickets(mergedTickets);
+      }
+
+      // Sync Live Legal Policies from dedicated table (`legal_policies`) and/or fallback (`eps_legal_policies_store`)
+      {
+        const nextLegal = createDefaultLegalPolicies();
+        let hasRemoteLegal = false;
+
+        if (!notifsRes.error && Array.isArray(notifsRes.data)) {
+          const legalStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_legal_policies_store');
+          if (legalStoreRow && typeof legalStoreRow.message === 'string') {
+            try {
+              const parsed = JSON.parse(legalStoreRow.message) as Partial<LegalPoliciesMap>;
+              (['terms', 'privacy', 'refund'] as LegalPolicyKey[]).forEach((k) => {
+                if (parsed[k]?.en?.sections && parsed[k]?.si?.sections) {
+                  nextLegal[k] = {
+                    en: parsed[k]!.en,
+                    si: parsed[k]!.si,
+                    updatedAt: parsed[k]!.updatedAt,
+                  };
+                  hasRemoteLegal = true;
+                }
+              });
+            } catch {}
+          }
+        }
+
+        hasDedicatedLegalTableRef.current = !legalTableRes.error;
+        const presentLegalIds = new Set<string>();
+        if (!legalTableRes.error && Array.isArray(legalTableRes.data) && legalTableRes.data.length > 0) {
+          for (const row of legalTableRes.data) {
+            const k = row?.id as LegalPolicyKey;
+            if ((k === 'terms' || k === 'privacy' || k === 'refund') && row.en_doc && row.si_doc) {
+              presentLegalIds.add(k);
+              nextLegal[k] = {
+                en: row.en_doc as LegalPolicyDocument,
+                si: row.si_doc as LegalPolicyDocument,
+                updatedAt: row.updated_at || undefined,
+              };
+              hasRemoteLegal = true;
+            }
+          }
+        }
+
+        // Auto-seed any missing legal policy documents into legal_policies table
+        if (hasDedicatedLegalTableRef.current && presentLegalIds.size < 3) {
+          const missingRows = (['terms', 'privacy', 'refund'] as LegalPolicyKey[])
+            .filter((k) => !presentLegalIds.has(k))
+            .map((k) => ({
+              id: k,
+              path: `/${k}`,
+              en_doc: nextLegal[k].en,
+              si_doc: nextLegal[k].si,
+              updated_at: nextLegal[k].updatedAt || new Date().toISOString(),
+            }));
+          if (missingRows.length > 0) {
+            supabase.from('legal_policies').upsert(missingRows).then(() => {});
+          }
+        }
+
+        if (hasRemoteLegal) {
+          setLegalPolicies(nextLegal);
         }
       }
 
@@ -1844,6 +1907,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .channel('eps-live-db-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_orders' }, triggerDebouncedRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'legal_policies' }, (payload: any) => {
+        const row = payload?.new;
+        const k = row?.id as LegalPolicyKey;
+        if ((k === 'terms' || k === 'privacy' || k === 'refund') && row?.en_doc && row?.si_doc) {
+          setLegalPolicies((prev) => ({
+            ...prev,
+            [k]: {
+              en: row.en_doc as LegalPolicyDocument,
+              si: row.si_doc as LegalPolicyDocument,
+              updatedAt: row.updated_at || new Date().toISOString(),
+            },
+          }));
+        }
+        triggerDebouncedRefresh();
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notification_ads' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_reviews' }, triggerDebouncedRefresh)
       .subscribe();
 
     return () => {
@@ -1862,9 +1943,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearInterval(timer);
   }, [runExpiredSlipCleanup]);
 
-  // Automatically re-fetch fresh data whenever Admin opens the Admin Panel or Checkout opens
+  // Automatically re-fetch fresh data whenever Admin opens Admin Panel, Checkout, Legal pages, or Support
   useEffect(() => {
-    if (activeView === 'admin' || activeModal === 'checkout') {
+    if (
+      activeView === 'admin' ||
+      activeView === 'terms' ||
+      activeView === 'privacy' ||
+      activeView === 'refund' ||
+      activeView === 'support' ||
+      activeModal === 'checkout'
+    ) {
       refreshData();
     }
   }, [activeView, activeModal, refreshData]);
@@ -1878,42 +1966,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser, activeView]);
 
-  // Local cache persistence
+  // Session persistence only for active signed-in user tab state (re-verified live from Supabase)
   useEffect(() => {
     if (currentUser) {
-      safeSetItem('eps_current_user', JSON.stringify(currentUser));
+      setSessionItem(AUTH_SESSION_KEY, JSON.stringify(currentUser));
     } else {
-      try {
-        localStorage.removeItem('eps_current_user');
-      } catch {}
+      removeSessionItem(AUTH_SESSION_KEY);
     }
   }, [currentUser]);
 
+  // Clear any legacy localStorage DB caches on startup so all data flows live with Supabase
   useEffect(() => {
-    safeSetItem('eps_users', JSON.stringify(users));
-  }, [users]);
-
-  useEffect(() => {
-    // Keep only small URLs in localStorage cache (actual full slips live in Supabase!)
-    const sanitized = orders.map((o) => {
-      if (o.slipUrl && o.slipUrl.length > 50000) {
-        return { ...o, slipUrl: undefined };
+    try {
+      const legacyKeys: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith('eps_') && k !== 'eps_device_id' && k !== 'eps_legal_lang' && k !== 'eps_player_volume' && !k.startsWith('eps_watched_')) {
+          legacyKeys.push(k);
+        }
       }
-      return o;
-    });
-    safeSetItem('eps_orders', JSON.stringify(sanitized));
-  }, [orders]);
+      legacyKeys.forEach((k) => window.localStorage.removeItem(k));
+    } catch {}
+  }, []);
 
+  // Sync UBT exam edits into Question Bank in memory without localStorage caching
   useEffect(() => {
-    safeSetItem('eps_dict', JSON.stringify(dictionaryWords));
-  }, [dictionaryWords]);
-
-  useEffect(() => {
-    safeSetItem('eps_questions', JSON.stringify(questions));
-  }, [questions]);
-
-  useEffect(() => {
-    safeSetItem('eps_exams', JSON.stringify(exams));
     const syncRes = mergeUbtQuestionsIntoBank(questionsRef.current, exams, getDismissedUbtKeys());
     if (syncRes.changed) {
       setQuestions(syncRes.merged);
@@ -1924,60 +2001,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [exams]);
 
-  useEffect(() => {
-    safeSetItem('eps_exam_attempts', JSON.stringify(examAttempts));
-  }, [examAttempts]);
-
-  useEffect(() => {
-    safeSetItem('eps_bank_settings', JSON.stringify(bankSettings));
-  }, [bankSettings]);
-
-  useEffect(() => {
-    safeSetItem('eps_bank_accounts', JSON.stringify(bankAccounts));
-  }, [bankAccounts]);
-
-  useEffect(() => {
-    safeSetItem('eps_payment_qr_methods', JSON.stringify(paymentQrMethods));
-  }, [paymentQrMethods]);
-
-  useEffect(() => {
-    safeSetItem('eps_dict_categories', JSON.stringify(dictionaryCategories));
-  }, [dictionaryCategories]);
-
-  useEffect(() => {
-    safeSetItem('eps_packages_config', JSON.stringify(packages));
-  }, [packages]);
-
-  useEffect(() => {
-    safeSetItem('eps_reviews', JSON.stringify(reviews));
-  }, [reviews]);
-
-  useEffect(() => {
-    safeSetItem('eps_banner_ads', JSON.stringify(bannerAds));
-  }, [bannerAds]);
-
-  useEffect(() => {
-    safeSetItem('eps_popup_ads', JSON.stringify(popupAds));
-  }, [popupAds]);
-
-  useEffect(() => {
-    safeSetItem('eps_notification_ads', JSON.stringify(notificationAds));
-  }, [notificationAds]);
-
-  useEffect(() => {
-    safeSetItem('eps_study_resources', JSON.stringify(studyResources));
-  }, [studyResources]);
-
-  useEffect(() => {
-    safeSetItem('eps_video_packages', JSON.stringify(videoPackages));
-  }, [videoPackages]);
-
   // Live Members counter updates every 5 minutes
   useEffect(() => {
     const interval = setInterval(() => {
       const nextCount = Math.floor(Math.random() * (850 - 150 + 1)) + 150;
       setLiveMembersCount(nextCount);
-      safeSetItem('eps_live_members', nextCount.toString());
     }, 5 * 60 * 1000);
 
     return () => clearInterval(interval);
@@ -2001,7 +2029,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotification(`${tier.toUpperCase()} පැකේජ විස්තර සාර්ථකව යාවත්කාලීන කරන ලදී.`);
   };
 
-  // Sync per-device dictionary search count from server on mount / user switch
+  // Sync per-device dictionary search count directly from live server API
   useEffect(() => {
     const devId = deviceIdRef.current;
     if (!devId) return;
@@ -2014,18 +2042,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (cancelled || !data?.ok || !Array.isArray(data.words)) return;
         const today = getColomboDateKey();
         if (data.date && data.date !== today) return;
-        setSearchedDictWordsToday((prev) => {
-          const merged = Array.from(
+        setSearchedDictWordsToday((prev) =>
+          Array.from(
             new Set([
               ...prev,
               ...data.words.map((w: string) => String(w).trim().toLowerCase()).filter(Boolean),
             ])
-          );
-          if (merged.length !== prev.length) {
-            safeSetItem(`eps_dict_device_words_${today}`, JSON.stringify(merged));
-          }
-          return merged;
-        });
+          )
+        );
       })
       .catch(() => {});
     return () => {
@@ -2082,9 +2106,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const token = cleanWord || `__search_${dailyDictionarySearches + 1}`;
     const nextWords = [...searchedDictWordsToday, token];
     setSearchedDictWordsToday(nextWords);
-    safeSetItem(`eps_dict_device_words_${today}`, JSON.stringify(nextWords));
-    safeSetItem('eps_dict_search_v2_date', today);
-    safeSetItem('eps_dict_search_v2_count', nextWords.length.toString());
 
     fetch('/api/dictionary/quota/increment', {
       method: 'POST',
@@ -2115,8 +2136,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (!currentUser || currentUser.role === 'guest') {
-      const today = new Date().toISOString().split('T')[0];
-      const guestDone = parseInt(safeGetItem(`eps_guest_q_${today}`) || '0', 10);
+      const today = getColomboDateKey();
+      const guestDone = parseInt(getSessionItem(`eps_guest_q_${today}`) || '0', 10);
       return { allowed: guestDone < max, remaining: Math.max(0, max - guestDone), max };
     }
 
@@ -2130,9 +2151,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const recordQuestionSolved = () => {
     if (!currentUser) {
-      const today = new Date().toISOString().split('T')[0];
-      const guestDone = parseInt(safeGetItem(`eps_guest_q_${today}`) || '0', 10);
-      safeSetItem(`eps_guest_q_${today}`, (guestDone + 1).toString());
+      const today = getColomboDateKey();
+      const guestDone = parseInt(getSessionItem(`eps_guest_q_${today}`) || '0', 10);
+      setSessionItem(`eps_guest_q_${today}`, (guestDone + 1).toString());
       return;
     }
     setCurrentUser((prev) => {
@@ -2801,12 +2822,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteQuestion = (id: string) => {
     const targetQ = questionsRef.current.find((q) => q.id === id);
     if (targetQ) {
-      try {
-        const dismissed = getDismissedUbtKeys();
-        dismissed.add(targetQ.id);
-        dismissed.add(buildQuestionContentFingerprint(targetQ));
-        safeSetItem('eps_dismissed_ubt_questions', JSON.stringify(Array.from(dismissed)));
-      } catch {}
+      dismissedUbtKeysRef.current.add(targetQ.id);
+      dismissedUbtKeysRef.current.add(buildQuestionContentFingerprint(targetQ));
     }
     setQuestions((prev) => prev.filter((q) => q.id !== id));
     supabase
@@ -2822,9 +2839,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const syncUbtQuestionsToBank = useCallback(
     (forceRestoreDismissed = false): number => {
       if (forceRestoreDismissed) {
-        try {
-          safeSetItem('eps_dismissed_ubt_questions', JSON.stringify([]));
-        } catch {}
+        dismissedUbtKeysRef.current.clear();
       }
       const dismissed = forceRestoreDismissed ? new Set<string>() : getDismissedUbtKeys();
       const currRes = mergeCurriculumQuestionsIntoBank(
@@ -2861,17 +2876,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ==================== EXAMS CRUD ====================
   const syncExamQuestionsImmediate = (examObj: UBTExam) => {
     if (examObj.examMode === 'omr' || examObj.category === 'OMR Paper') return 0;
-    // If admin explicitly creates or edits this exam, restore any dismissed signatures matching this exam's questions
     const dismissed = getDismissedUbtKeys();
-    let dismissedChanged = false;
     for (const q of examObj.questions || []) {
       const sig = buildQuestionContentFingerprint(q);
-      if (dismissed.delete(q.id)) dismissedChanged = true;
-      if (dismissed.delete(`ubtq_${examObj.id}_${q.id}`)) dismissedChanged = true;
-      if (dismissed.delete(sig)) dismissedChanged = true;
-    }
-    if (dismissedChanged) {
-      safeSetItem('eps_dismissed_ubt_questions', JSON.stringify(Array.from(dismissed)));
+      dismissed.delete(q.id);
+      dismissed.delete(`ubtq_${examObj.id}_${q.id}`);
+      dismissed.delete(sig);
     }
 
     const syncRes = mergeUbtQuestionsIntoBank(questionsRef.current, [examObj], dismissed);
@@ -3741,6 +3751,182 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
+  // ==================== FREE PLAN SUPPORT TICKETS (SUPABASE STORAGE UPLOAD + PERMANENT DELETE) ====================
+  const submitSupportTicket = async (
+    payload: SubmitSupportTicketPayload
+  ): Promise<SupportTicket> => {
+    const ticketId = `tkt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    let attachmentName = payload.attachmentName;
+    let attachmentType = payload.attachmentType;
+    let attachmentData = payload.attachmentData;
+
+    if (attachmentData && attachmentData.startsWith('data:')) {
+      const uploaded = await uploadSupportAttachmentToStorage({
+        folder: 'support-tickets',
+        entityId: ticketId,
+        prepared: {
+          attachmentName: attachmentName || 'attachment',
+          attachmentType: attachmentType || 'application/octet-stream',
+          attachmentData,
+        },
+      });
+      attachmentName = uploaded.attachmentName;
+      attachmentType = uploaded.attachmentType;
+      attachmentData = uploaded.attachmentData;
+    }
+
+    const ticket: SupportTicket = {
+      id: ticketId,
+      studentId: payload.studentId,
+      studentUsername: payload.studentUsername,
+      packageTier: payload.packageTier || 'free',
+      fullName: payload.fullName.trim(),
+      nic: payload.nic.trim(),
+      whatsapp: payload.whatsapp.trim(),
+      email: payload.email.trim(),
+      title: payload.title.trim(),
+      description: payload.description.trim(),
+      attachmentName,
+      attachmentType,
+      attachmentData,
+      status: 'open',
+      createdAt: new Date().toISOString(),
+    };
+
+    const { error: tableErr } = await supabase
+      .from('support_tickets')
+      .insert(mapSupportTicketToDb(ticket));
+    if (!tableErr) {
+      hasDedicatedTicketTableRef.current = true;
+    } else {
+      await supabase.from('notification_ads').upsert({
+        id: `ticket_${ticket.id}`,
+        title: ticket.title,
+        message: JSON.stringify(ticket),
+        image_url: null,
+        action_text: 'Support Ticket',
+        action_url: '/support',
+        target_placement: 'all',
+        type: 'info',
+        is_active: false,
+      });
+    }
+
+    setSupportTickets((prev) => [ticket, ...prev]);
+    setNotification('ඔබගේ පැමිණිල්ල සාර්ථකව Admin කණ්ඩායම වෙත යොමු කරන ලදී!');
+    return ticket;
+  };
+
+  const endAndDeleteSupportTicket = async (ticketId: string): Promise<void> => {
+    const urlsToDelete: Array<string | null | undefined> = [];
+    const localMatch = supportTicketsRef.current.find((t) => t.id === ticketId);
+    if (localMatch?.attachmentData) {
+      urlsToDelete.push(localMatch.attachmentData);
+    }
+
+    try {
+      const { data: dbRow } = await supabase
+        .from('support_tickets')
+        .select('attachment_data')
+        .eq('id', ticketId)
+        .maybeSingle();
+      if (dbRow?.attachment_data) {
+        urlsToDelete.push(dbRow.attachment_data);
+      }
+    } catch {}
+
+    await deleteSupportAttachmentsFromStorage(urlsToDelete);
+
+    setSupportTickets((prev) => prev.filter((t) => t.id !== ticketId));
+    await Promise.all([
+      supabase.from('support_tickets').delete().eq('id', ticketId),
+      supabase.from('notification_ads').delete().eq('id', `ticket_${ticketId}`),
+    ]);
+    setNotification(
+      'පැමිණිල්ල විසඳා අවසන් කර සියලුම දත්ත සහ PDF/Screenshot ගොනු Supabase Storage සහ ඩේටාබේස් එකෙන් ස්ථිරවම ඉවත් කරන ලදී.'
+    );
+  };
+
+  // ==================== LIVE LEGAL POLICIES (/terms, /privacy, /refund) HANDLERS ====================
+  const persistLegalPolicyMap = async (
+    key: LegalPolicyKey,
+    nextEntry: { en: LegalPolicyDocument; si: LegalPolicyDocument; updatedAt: string },
+    nextMap: LegalPoliciesMap
+  ): Promise<boolean> => {
+    let ok = false;
+
+    const { error: tableErr } = await supabase.from('legal_policies').upsert({
+      id: key,
+      path: `/${key}`,
+      en_doc: nextEntry.en,
+      si_doc: nextEntry.si,
+      updated_at: nextEntry.updatedAt,
+    });
+    if (!tableErr) {
+      hasDedicatedLegalTableRef.current = true;
+      ok = true;
+    }
+
+    const { error: fallbackErr } = await supabase.from('notification_ads').upsert({
+      id: 'eps_legal_policies_store',
+      title: 'EPS Legal Policies Store',
+      message: JSON.stringify(nextMap),
+      image_url: null,
+      action_text: 'Legal Policies',
+      action_url: `/${key}`,
+      target_placement: 'all',
+      type: 'info',
+      is_active: false,
+    });
+    if (!fallbackErr) {
+      ok = true;
+    }
+
+    return ok;
+  };
+
+  const updateLegalPolicy = async (
+    key: LegalPolicyKey,
+    docs: { en: LegalPolicyDocument; si: LegalPolicyDocument }
+  ): Promise<boolean> => {
+    const updatedAt = new Date().toISOString();
+    const nextEntry = { en: docs.en, si: docs.si, updatedAt };
+    const nextMap: LegalPoliciesMap = {
+      ...legalPoliciesRef.current,
+      [key]: nextEntry,
+    };
+    setLegalPolicies(nextMap);
+    const saved = await persistLegalPolicyMap(key, nextEntry, nextMap);
+    if (saved) {
+      setNotification('නීතිමය ප්‍රතිපත්තිය සුරකින ලද අතර වෙබ් අඩවියේ සජීවීව යාවත්කාලීන විය!');
+    } else {
+      setNotification('දේශීයව සුරකින ලදී — Supabase සම්බන්ධතාවය පරීක්ෂා කරන්න.');
+    }
+    return saved;
+  };
+
+  const resetLegalPolicy = async (key: LegalPolicyKey): Promise<boolean> => {
+    const defaults = createDefaultLegalPolicies();
+    const updatedAt = new Date().toISOString();
+    const nextEntry = {
+      en: defaults[key].en,
+      si: defaults[key].si,
+      updatedAt,
+    };
+    const nextMap: LegalPoliciesMap = {
+      ...legalPoliciesRef.current,
+      [key]: nextEntry,
+    };
+    setLegalPolicies(nextMap);
+    const saved = await persistLegalPolicyMap(key, nextEntry, nextMap);
+    setNotification(
+      saved
+        ? 'මුල් නීතිමය ප්‍රතිපත්ති පිටපත වෙත සජීවීව යළි සකසන ලදී.'
+        : 'මුල් පිටපත වෙත යළි සකසන ලදී.'
+    );
+    return saved;
+  };
+
   return (
     <AppContext.Provider
       value={{
@@ -3843,6 +4029,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         deleteStudentUser,
         upgradeStudentPackage,
         grantStudentVideoAccess,
+        legalPolicies,
+        updateLegalPolicy,
+        resetLegalPolicy,
+        supportTickets,
+        submitSupportTicket,
+        endAndDeleteSupportTicket,
         notification,
         setNotification,
         isDbSyncing,

@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useState, useEffect, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useRef } from 'react';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useApp } from '../context/AppContext';
 import {
   ArrowLeft,
@@ -24,8 +25,9 @@ import {
   ColorBlindnessTest,
 } from './ColorBlindnessTest';
 
-const ProtectedPdfReader = lazy(() =>
-  import('./ProtectedPdfReader').then((m) => ({ default: m.ProtectedPdfReader }))
+const ProtectedPdfReader = lazyWithRetry(
+  () => import('./ProtectedPdfReader').then((m) => ({ default: m.ProtectedPdfReader })),
+  'ProtectedPdfReader'
 );
 
 const triggerExamPdfPrefetch = (rawUrl?: string) => {
@@ -124,7 +126,8 @@ export const UBTExamSimulator: React.FC = () => {
     }
     if (ex.isFreeOnHomepage || ex.packageTier === 'all' || ex.packageTier === 'free') return true;
     if (!currentUser || !isPaidMember) return false;
-    return ex.packageTier === userTier || userTier === 'premium';
+    const tierRank: Record<string, number> = { free: 0, silver: 1, gold: 2, premium: 3 };
+    return (tierRank[userTier] ?? 0) >= (tierRank[ex.packageTier] ?? 99);
   };
 
   // Reset exam on new exam select

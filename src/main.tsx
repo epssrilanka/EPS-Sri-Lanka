@@ -2,7 +2,13 @@ import './utils/polyfills';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { triggerGuardedChunkReload } from './utils/lazyWithRetry';
 import './index.css';
+
+window.addEventListener('vite:preloadError', (event) => {
+  event.preventDefault();
+  triggerGuardedChunkReload('preload');
+});
 
 const rootEl = document.getElementById('root');
 

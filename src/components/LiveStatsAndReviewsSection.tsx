@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { StudentReview } from '../types';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   Award,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
-  Heart,
+  Eye,
   MapPin,
-  MessageSquare,
-  Plus,
-  Send,
+  MessageSquareQuote,
   Sparkles,
   Star,
   TrendingUp,
@@ -17,42 +19,169 @@ import {
   X,
 } from 'lucide-react';
 
+const BG_GRADIENTS = [
+  'from-blue-600 to-indigo-700',
+  'from-emerald-600 to-teal-700',
+  'from-amber-600 to-orange-700',
+  'from-purple-600 to-pink-700',
+  'from-rose-600 to-red-700',
+];
+
 export const LiveStatsAndReviewsSection: React.FC = () => {
-  const { liveMembersCount, reviews, addReview } = useApp();
+  const { liveMembersCount, reviews } = useApp();
 
-  const [reviewModalOpen, setReviewModalOpen] = useState(false);
-  const [newStudentName, setNewStudentName] = useState('');
-  const [newDistrict, setNewDistrict] = useState('කොළඹ');
-  const [newStatus, setNewStatus] = useState('EPS-TOPIK සූදානම් වෙමින්');
-  const [newRating, setNewRating] = useState(5);
-  const [newDescription, setNewDescription] = useState('');
+  const visibleReviews = useMemo(() => reviews.filter((r) => r.isVisible), [reviews]);
 
-  const visibleReviews = reviews.filter(r => r.isVisible);
+  const [activeSlideIndex, setActiveSlideIndex] = useState(0);
+  const [cardsPerView, setCardsPerView] = useState(3);
+  const [isPaused, setIsPaused] = useState(false);
+  const [showAllReviews, setShowAllReviews] = useState(false);
+  const [selectedReview, setSelectedReview] = useState<StudentReview | null>(null);
 
-  const handleSubmitReview = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newStudentName.trim() || !newDescription.trim()) return;
+  // Responsive visible cards count for the 1-by-1 slider (1 mobile, 2 tablet, 3 desktop)
+  useEffect(() => {
+    const updateCardsPerView = () => {
+      if (typeof window === 'undefined') return;
+      const width = window.innerWidth;
+      if (width < 768) {
+        setCardsPerView(1);
+      } else if (width < 1024) {
+        setCardsPerView(2);
+      } else {
+        setCardsPerView(3);
+      }
+    };
+    updateCardsPerView();
+    window.addEventListener('resize', updateCardsPerView);
+    return () => window.removeEventListener('resize', updateCardsPerView);
+  }, []);
 
-    addReview({
-      studentName: newStudentName.trim(),
-      district: newDistrict,
-      koreanStatus: newStatus,
-      rating: newRating,
-      description: newDescription.trim(),
-      isVerified: true,
-      isVisible: true,
-    });
+  // Keep slide index within bounds when visibleReviews changes
+  useEffect(() => {
+    if (visibleReviews.length === 0) {
+      setActiveSlideIndex(0);
+      return;
+    }
+    setActiveSlideIndex((prev) => prev % visibleReviews.length);
+  }, [visibleReviews.length]);
 
-    setNewStudentName('');
-    setNewDescription('');
-    setReviewModalOpen(false);
+  // Auto-advance 1 review card every 4 seconds (4000ms)
+  useEffect(() => {
+    if (
+      visibleReviews.length <= 1 ||
+      isPaused ||
+      showAllReviews ||
+      selectedReview !== null
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setActiveSlideIndex((prev) => (prev + 1) % visibleReviews.length);
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [visibleReviews.length, isPaused, showAllReviews, selectedReview]);
+
+  // Close popup modal on Escape
+  useEffect(() => {
+    if (!selectedReview) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedReview(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedReview]);
+
+  const handleNextSlide = () => {
+    if (visibleReviews.length <= 1) return;
+    setActiveSlideIndex((prev) => (prev + 1) % visibleReviews.length);
   };
 
-  const DISTRICTS = [
-    'කොළඹ', 'ගම්පහ', 'කළුතර', 'මහනුවර', 'මාතලේ', 'නුවරඑළිය', 'ගාල්ල', 'මාතර', 'හම්බන්තොට',
-    'යාපනය', 'කිලිනොච්චිය', 'මන්නාරම', 'වවුනියාව', 'මුලතිව්', 'මඩකලපුව', 'අම්පාර', 'ත්‍රිකුණාමලය',
-    'කුරුණෑගල', 'පුත්තලම', 'අනුරාධපුරය', 'පොළොන්නරුව', 'බදුල්ල', 'බණ්ඩාරවෙල', 'මොණරාගල', 'රත්නපුර', 'කෑගල්ල'
-  ];
+  const handlePrevSlide = () => {
+    if (visibleReviews.length <= 1) return;
+    setActiveSlideIndex((prev) => (prev - 1 + visibleReviews.length) % visibleReviews.length);
+  };
+
+  const windowedSliderReviews = useMemo(() => {
+    if (visibleReviews.length === 0) return [];
+    const count = Math.min(cardsPerView, visibleReviews.length);
+    const items: { review: StudentReview; originalIndex: number }[] = [];
+    for (let offset = 0; offset < count; offset++) {
+      const idx = (activeSlideIndex + offset) % visibleReviews.length;
+      items.push({ review: visibleReviews[idx], originalIndex: idx });
+    }
+    return items;
+  }, [visibleReviews, activeSlideIndex, cardsPerView]);
+
+  const renderReviewCardContent = (rev: StudentReview, colorIdx: number, clampText: boolean) => {
+    const gradient = BG_GRADIENTS[colorIdx % BG_GRADIENTS.length];
+    return (
+      <>
+        <div className="space-y-3">
+          {/* Stars and verified indicator */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 text-amber-400">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <Star
+                  key={i}
+                  className={`w-4 h-4 ${
+                    i < rev.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200'
+                  }`}
+                />
+              ))}
+            </div>
+
+            {rev.isVerified && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>තහවුරු කළ සිසුවෙක්</span>
+              </span>
+            )}
+          </div>
+
+          {/* Review text */}
+          <p
+            className={`text-xs sm:text-sm text-slate-700 leading-relaxed italic ${
+              clampText ? 'line-clamp-4' : ''
+            }`}
+          >
+            "{rev.description}"
+          </p>
+        </div>
+
+        <div className="space-y-3 pt-2">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#092B63] group-hover:text-[#164B9B] transition-colors">
+            <Eye className="w-3.5 h-3.5" />
+            <span>කමෙන්ට් එක සම්පූර්ණයෙන් කියවන්න</span>
+          </div>
+
+          {/* Student details footer */}
+          <div className="pt-3 border-t border-slate-100 flex items-center gap-3">
+            <div
+              className={`w-10 h-10 rounded-full bg-[#092B63] bg-gradient-to-br ${gradient} text-white font-black text-sm flex items-center justify-center shadow-xs shrink-0`}
+            >
+              {rev.studentName.charAt(0)}
+            </div>
+
+            <div className="min-w-0 flex-1 text-left">
+              <div className="font-bold text-xs text-slate-900 truncate">{rev.studentName}</div>
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-600 truncate">
+                {rev.district && (
+                  <span className="inline-flex items-center gap-0.5 shrink-0">
+                    <MapPin className="w-2.5 h-2.5 text-slate-500" />
+                    <span>{rev.district}</span>
+                  </span>
+                )}
+                {rev.district && rev.koreanStatus && <span>•</span>}
+                {rev.koreanStatus && (
+                  <span className="text-blue-700 font-semibold truncate">{rev.koreanStatus}</span>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  };
 
   return (
     <section className="py-16 sm:py-20 bg-gradient-to-b from-slate-50 via-white to-blue-50/40 border-b border-slate-200/80 relative overflow-hidden">
@@ -61,7 +190,6 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
       <div className="absolute bottom-10 right-0 w-96 max-w-[85vw] h-96 bg-amber-100/40 rounded-full blur-3xl pointer-events-none -z-10" />
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-14 sm:space-y-16">
-        
         {/* ================= SECTION 1: LIVE COUNTER & COMMUNITY STATS ================= */}
         <div>
           <div className="text-center max-w-3xl mx-auto space-y-3 mb-10">
@@ -82,12 +210,11 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
 
           {/* Key Metric Highlights Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            
-            {/* 1. Live Active Counter (100 - 1000 oscillating every 5 mins) */}
+            {/* 1. Live Active Counter */}
             <div className="bg-emerald-950 bg-gradient-to-br from-emerald-900 via-[#073627] to-slate-900 rounded-3xl p-6 text-white shadow-xl border border-emerald-500/30 relative overflow-hidden group lg:hover:scale-[1.02] transition-transform">
               <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-emerald-500/20 rounded-full blur-2xl pointer-events-none" />
               <div className="flex items-center justify-between mb-4">
-                <span className="inline-flex items-center gap-2 bg-emerald-500/25 text-emerald-200 border border-emerald-400/50 text-[11px] font-black px-3 py-1 rounded-full uppercase tracking-wider">
+                <span className="inline-flex items-center gap-2 text-emerald-200 text-[11px] font-black uppercase tracking-wider">
                   <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                   Live Online
                 </span>
@@ -110,7 +237,7 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
             <div className="bg-[#092B63] bg-gradient-to-br from-[#092B63] via-[#0D387A] to-slate-900 rounded-3xl p-6 text-white shadow-xl border border-blue-500/30 relative overflow-hidden group lg:hover:scale-[1.02] transition-transform">
               <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-blue-500/20 rounded-full blur-2xl pointer-events-none" />
               <div className="flex items-center justify-between mb-4">
-                <span className="inline-flex items-center gap-1.5 bg-blue-500/25 text-blue-100 border border-blue-400/40 text-[11px] font-black px-3 py-1 rounded-full uppercase tracking-wider">
+                <span className="inline-flex items-center gap-1.5 text-blue-100 text-[11px] font-black uppercase tracking-wider">
                   <UserCheck className="w-3.5 h-3.5 text-amber-300" />
                   Total Registered
                 </span>
@@ -133,7 +260,7 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
             <div className="bg-amber-800 bg-gradient-to-br from-amber-600 via-amber-700 to-amber-900 rounded-3xl p-6 text-white shadow-xl border border-amber-400/30 relative overflow-hidden group lg:hover:scale-[1.02] transition-transform">
               <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-amber-400/20 rounded-full blur-2xl pointer-events-none" />
               <div className="flex items-center justify-between mb-4">
-                <span className="inline-flex items-center gap-1.5 bg-amber-400/25 text-amber-50 border border-amber-300/50 text-[11px] font-black px-3 py-1 rounded-full uppercase tracking-wider">
+                <span className="inline-flex items-center gap-1.5 text-amber-50 text-[11px] font-black uppercase tracking-wider">
                   <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
                   4.9 / 5.0 Rating
                 </span>
@@ -156,7 +283,7 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
             <div className="bg-slate-900 bg-gradient-to-br from-slate-900 via-indigo-950 to-[#092B63] rounded-3xl p-6 text-white shadow-xl border border-indigo-500/30 relative overflow-hidden group lg:hover:scale-[1.02] transition-transform">
               <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-indigo-500/20 rounded-full blur-2xl pointer-events-none" />
               <div className="flex items-center justify-between mb-4">
-                <span className="inline-flex items-center gap-1.5 bg-indigo-500/25 text-indigo-100 border border-indigo-400/40 text-[11px] font-black px-3 py-1 rounded-full uppercase tracking-wider">
+                <span className="inline-flex items-center gap-1.5 text-indigo-100 text-[11px] font-black uppercase tracking-wider">
                   <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
                   Exam Practice
                 </span>
@@ -174,12 +301,11 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
                 </div>
               </div>
             </div>
-
           </div>
         </div>
 
-        {/* ================= SECTION 2: STUDENT REVIEWS & RATINGS ================= */}
-        <div className="space-y-8 pt-4">
+        {/* ================= SECTION 2: STUDENT REVIEWS & RATINGS (AUTO-SLIDING 1-BY-1 EVERY 4s) ================= */}
+        <div className="space-y-7 pt-4">
           <div className="flex flex-col sm:flex-row items-start sm:items-end justify-between gap-4 border-b border-slate-200 pb-5">
             <div>
               <div className="inline-flex items-center gap-1.5 text-amber-600 text-xs font-bold mb-1">
@@ -194,213 +320,228 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
               </p>
             </div>
 
-            <button
-              onClick={() => setReviewModalOpen(true)}
-              className="w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold bg-[#092B63] hover:bg-[#164B9B] text-white shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4 text-amber-300" />
-              <span>ඔබගේ ඇගයීම එක් කරන්න</span>
-            </button>
-          </div>
-
-          {/* Testimonial Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {visibleReviews.map((rev, index) => {
-              const bgGradients = [
-                'from-blue-600 to-indigo-700',
-                'from-emerald-600 to-teal-700',
-                'from-amber-600 to-orange-700',
-                'from-purple-600 to-pink-700',
-                'from-rose-600 to-red-700',
-              ];
-              const gradient = bgGradients[index % bgGradients.length];
-
-              return (
-                <div
-                  key={rev.id}
-                  className="bg-white rounded-2xl border border-slate-200/90 shadow-sm hover:shadow-md transition-all p-4 sm:p-6 space-y-4 flex flex-col justify-between group"
-                >
-                  <div className="space-y-3">
-                    {/* Stars and verified badge */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-1 text-amber-400">
-                        {Array.from({ length: 5 }).map((_, i) => (
-                          <Star
-                            key={i}
-                            className={`w-4 h-4 ${
-                              i < rev.rating
-                                ? 'fill-amber-400 text-amber-400'
-                                : 'text-slate-200'
-                            }`}
-                          />
-                        ))}
-                      </div>
-
-                      {rev.isVerified && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                          <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                          <span>තහවුරු කළ සිසුවෙක්</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Review text */}
-                    <p className="text-xs sm:text-sm text-slate-700 leading-relaxed italic">
-                      "{rev.description}"
-                    </p>
-                  </div>
-
-                  {/* Student details footer */}
-                  <div className="pt-4 border-t border-slate-100 flex items-center gap-3">
-                    <div
-                      className={`w-10 h-10 rounded-full bg-[#092B63] bg-gradient-to-br ${gradient} text-white font-black text-sm flex items-center justify-center shadow-xs shrink-0`}
+            {visibleReviews.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-between sm:justify-end">
+                {!showAllReviews && visibleReviews.length > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-bold text-slate-500 tabular-nums mr-1">
+                      {activeSlideIndex + 1} / {visibleReviews.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handlePrevSlide}
+                      aria-label="Previous student feedback"
+                      className="w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center shadow-2xs transition-colors cursor-pointer"
                     >
-                      {rev.studentName.charAt(0)}
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold text-xs text-slate-900 truncate">
-                        {rev.studentName}
-                      </div>
-                      <div className="flex items-center gap-2 text-[11px] text-slate-600">
-                        {rev.district && (
-                          <span className="inline-flex items-center gap-0.5">
-                            <MapPin className="w-2.5 h-2.5 text-slate-500" />
-                            <span>{rev.district}</span>
-                          </span>
-                        )}
-                        {rev.koreanStatus && (
-                          <>
-                            <span>•</span>
-                            <span className="text-blue-700 font-semibold truncate">
-                              {rev.koreanStatus}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
+                      <ChevronLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleNextSlide}
+                      aria-label="Next student feedback"
+                      className="w-9 h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center shadow-2xs transition-colors cursor-pointer"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
+                )}
 
+                <button
+                  type="button"
+                  onClick={() => setShowAllReviews((prev) => !prev)}
+                  className="px-4 py-2.5 rounded-xl text-xs font-bold bg-[#092B63] hover:bg-[#164B9B] text-white shadow-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {showAllReviews
+                    ? 'ස්ලයිඩරයට ආපසු යන්න (Back to Slider)'
+                    : `See More • සියල්ල බලන්න (${visibleReviews.length})`}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {visibleReviews.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+              ශිෂ්‍ය අදහස් ඉක්මනින් යාවත්කාලීන වනු ඇත.
+            </div>
+          ) : showAllReviews ? (
+            /* Expanded All Comments Grid View */
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {visibleReviews.map((rev, index) => (
+                  <button
+                    key={rev.id}
+                    type="button"
+                    onClick={() => setSelectedReview(rev)}
+                    className="text-left bg-white rounded-2xl border border-slate-200/90 hover:border-[#092B63]/40 shadow-sm hover:shadow-md transition-all p-5 sm:p-6 space-y-4 flex flex-col justify-between group cursor-pointer"
+                  >
+                    {renderReviewCardContent(rev, index, true)}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAllReviews(false)}
+                  className="px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  See Less • ස්ලයිඩර් දසුනට ආපසු යන්න
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* 1-by-1 Smooth Animated Auto-Slider (changes every 4 seconds) */
+            <div
+              className="space-y-6"
+              onMouseEnter={() => setIsPaused(true)}
+              onMouseLeave={() => setIsPaused(false)}
+              onFocusCapture={() => setIsPaused(true)}
+              onBlurCapture={() => setIsPaused(false)}
+            >
+              <div className="overflow-hidden py-1">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                  <AnimatePresence initial={false} mode="popLayout">
+                    {windowedSliderReviews.map(({ review: rev, originalIndex }) => (
+                      <motion.button
+                        key={rev.id}
+                        type="button"
+                        layout="position"
+                        initial={{ opacity: 0, x: 48 }}
+                        animate={{ opacity: 1, x: 0 }}
+                        exit={{ opacity: 0, x: -48 }}
+                        transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+                        onClick={() => setSelectedReview(rev)}
+                        className="text-left bg-white rounded-2xl border border-slate-200/90 hover:border-[#092B63]/40 shadow-sm hover:shadow-md p-5 sm:p-6 space-y-4 flex flex-col justify-between group cursor-pointer h-full"
+                      >
+                        {renderReviewCardContent(rev, originalIndex, true)}
+                      </motion.button>
+                    ))}
+                  </AnimatePresence>
+                </div>
+              </div>
+
+              {/* Bottom See More & Quick Indicator Row */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pt-1">
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <MessageSquareQuote className="w-4 h-4 text-[#092B63] shrink-0" />
+                  <span>
+                    සෑම තත්පර 4කට වරක් ස්වයංක්‍රීයව මාරු වේ • කමෙන්ට් එකක් මත ටච් කර සම්පූර්ණ විස්තර කියවන්න.
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowAllReviews(true)}
+                  className="px-5 py-2.5 rounded-xl border border-[#092B63]/25 bg-blue-50/80 hover:bg-[#092B63] text-[#092B63] hover:text-white text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  See More ({visibleReviews.length} Comments)
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* ================= MODAL: SUBMIT STUDENT REVIEW ================= */}
-      {reviewModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-4 sm:p-8 shadow-2xl border border-slate-200 space-y-5 animate-in fade-in zoom-in-95 duration-200 max-h-[92dvh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <Star className="w-5 h-5 text-amber-500 fill-amber-500" />
-                <h3 className="font-black text-lg text-slate-900">ඔබගේ ඇගයීම සහ අදහස් එක් කරන්න</h3>
+      {/* ================= POPUP WINDOW MODAL: READ FULL STUDENT COMMENT ================= */}
+      {selectedReview && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setSelectedReview(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="student-review-modal-title"
+            className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-7 shadow-2xl border border-slate-200 space-y-5 max-h-[90dvh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[#092B63] to-indigo-700 text-white font-black text-base flex items-center justify-center shrink-0">
+                  {selectedReview.studentName.charAt(0)}
+                </div>
+                <div className="min-w-0">
+                  <h4
+                    id="student-review-modal-title"
+                    className="font-black text-base sm:text-lg text-slate-900 truncate"
+                  >
+                    {selectedReview.studentName}
+                  </h4>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 mt-0.5">
+                    {selectedReview.district && (
+                      <span className="inline-flex items-center gap-1">
+                        <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                        <span>{selectedReview.district}</span>
+                      </span>
+                    )}
+                    {selectedReview.koreanStatus && (
+                      <span className="text-[#092B63] font-bold">
+                        • {selectedReview.koreanStatus}
+                      </span>
+                    )}
+                  </div>
+                </div>
               </div>
+
               <button
                 type="button"
-                onClick={() => setReviewModalOpen(false)}
-                className="p-1.5 text-slate-600 bg-slate-100 hover:text-slate-900 hover:bg-slate-200 rounded-full cursor-pointer"
+                onClick={() => setSelectedReview(null)}
+                aria-label="Close comment modal"
+                className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center shrink-0 cursor-pointer transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitReview} className="space-y-4 text-xs font-semibold">
-              <div>
-                <label className="block text-slate-700 mb-1">ඔබගේ සම්පූර්ණ නම *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="උදා: කසුන් මධුසංක"
-                  value={newStudentName}
-                  onChange={(e) => setNewStudentName(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:border-[#092B63]"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-700 mb-1">දිස්ත්‍රික්කය</label>
-                  <select
-                    value={newDistrict}
-                    onChange={(e) => setNewDistrict(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:border-[#092B63] bg-white"
-                  >
-                    {DISTRICTS.map((d) => (
-                      <option key={d} value={d}>
-                        {d}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-slate-700 mb-1">තත්ත්වය / විභාග මට්ටම</label>
-                  <input
-                    type="text"
-                    placeholder="උදා: EPS-TOPIK Pass 185/200"
-                    value={newStatus}
-                    onChange={(e) => setNewStatus(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:border-[#092B63]"
+            {/* Rating + Verified + Date */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 text-amber-400">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <Star
+                    key={i}
+                    className={`w-5 h-5 ${
+                      i < selectedReview.rating
+                        ? 'fill-amber-400 text-amber-400'
+                        : 'text-slate-200'
+                    }`}
                   />
-                </div>
+                ))}
+                <span className="text-xs font-extrabold text-slate-700 ml-1.5">
+                  {selectedReview.rating} / 5
+                </span>
               </div>
 
-              <div>
-                <label className="block text-slate-700 mb-1.5">තරු ශ්‍රේණිගත කිරීම (Rating)</label>
-                <div className="flex items-center gap-2">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      type="button"
-                      key={star}
-                      onClick={() => setNewRating(star)}
-                      className="p-1 hover:scale-110 transition-transform"
-                    >
-                      <Star
-                        className={`w-7 h-7 ${
-                          star <= newRating
-                            ? 'text-amber-400 fill-amber-400'
-                            : 'text-slate-300'
-                        }`}
-                      />
-                    </button>
-                  ))}
-                  <span className="text-amber-700 font-black text-sm ml-2">
-                    {newRating} / 5 තරු
+              <div className="flex items-center gap-3 text-xs">
+                {selectedReview.isVerified && (
+                  <span className="inline-flex items-center gap-1 font-bold text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    <span>තහවුරු කළ සිසුවෙක්</span>
                   </span>
-                </div>
+                )}
+                {selectedReview.date && (
+                  <span className="text-slate-500 tabular-nums">{selectedReview.date}</span>
+                )}
               </div>
+            </div>
 
-              <div>
-                <label className="block text-slate-700 mb-1">ඔබගේ අදහස / විස්තරය (Review Description) *</label>
-                <textarea
-                  required
-                  rows={4}
-                  placeholder="EPS Sri Lanka වෙබ් අඩවියේ UBT Exams, ඩික්ෂනරිය, සහ පොත් වලින් ඔබේ අධ්‍යාපනයට ලැබුණු සහය පිළිබඳව ලියන්න..."
-                  value={newDescription}
-                  onChange={(e) => setNewDescription(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:border-[#092B63]"
-                />
-              </div>
+            {/* Full Untruncated Review Quote */}
+            <div className="bg-slate-50 rounded-2xl border border-slate-200/80 p-4 sm:p-5">
+              <p className="text-sm sm:text-base text-slate-800 leading-relaxed whitespace-pre-line">
+                "{selectedReview.description}"
+              </p>
+            </div>
 
-              <div className="pt-2 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setReviewModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
-                >
-                  අවලංගු කරන්න
-                </button>
-                <button
-                  type="submit"
-                  className="px-6 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-bold flex items-center gap-1.5 shadow-md cursor-pointer"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>ඇගයීම පළ කරන්න</span>
-                </button>
-              </div>
-            </form>
+            {/* Footer Close Button */}
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setSelectedReview(null)}
+                className="px-6 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+              >
+                වසන්න (Close)
+              </button>
+            </div>
           </div>
         </div>
       )}

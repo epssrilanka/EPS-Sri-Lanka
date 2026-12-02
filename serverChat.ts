@@ -1,6 +1,7 @@
 import type { IncomingMessage } from 'http';
 import type http from 'http';
 import type express from 'express';
+import { createClient } from '@supabase/supabase-js';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
   PackageTier,
@@ -37,6 +38,102 @@ const SUPABASE_URL =
 const SUPABASE_KEY =
   process.env.VITE_SUPABASE_ANON_KEY ||
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+const STORAGE_BUCKET = 'payment-slips';
+const supabaseServerClient = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+function extractChatStoragePath(urlOrPath?: string | null): string | null {
+  if (!urlOrPath || typeof urlOrPath !== 'string') return null;
+  const trimmed = urlOrPath.trim();
+  if (!trimmed || trimmed.startsWith('data:')) return null;
+  const match = trimmed.match(/\/storage\/v1\/object\/public\/payment-slips\/(.+)$/);
+  if (match?.[1]) {
+    return decodeURIComponent(match[1].split('?')[0]);
+  }
+  if (/^live-chat\//.test(trimmed)) {
+    return trimmed.split('?')[0];
+  }
+  return null;
+}
+
+function buildSafeChatFileName(rawName: string, mimeType: string): string {
+  const ext =
+    mimeType === 'application/pdf'
+      ? 'pdf'
+      : mimeType === 'image/png'
+      ? 'png'
+      : mimeType === 'image/webp'
+      ? 'webp'
+      : 'jpg';
+  const base = (rawName || 'attachment')
+    .replace(/\.[^/.]+$/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 48);
+  return `${base || 'file'}.${ext}`;
+}
+
+async function uploadChatAttachmentToStorage(params: {
+  sessionId: string;
+  msgId: string;
+  attachmentName: string;
+  attachmentType: string;
+  dataUrl: string;
+}): Promise<string | null> {
+  const match = params.dataUrl.match(/^data:([^;]+);base64,(.*)$/);
+  if (!match) return null;
+  const contentType = match[1] || params.attachmentType || 'application/octet-stream';
+  const buffer = Buffer.from(match[2], 'base64');
+  const safeSession = params.sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeName = buildSafeChatFileName(params.attachmentName, contentType);
+  const storagePath = `live-chat/${safeSession}/${params.msgId}_${safeName}`;
+
+  const { error } = await supabaseServerClient.storage
+    .from(STORAGE_BUCKET)
+    .upload(storagePath, buffer, {
+      contentType,
+      cacheControl: '3600',
+      upsert: true,
+    });
+  if (error) {
+    console.warn('[SupportChat Storage] Upload error:', error.message);
+    return null;
+  }
+  const { data } = supabaseServerClient.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath);
+  return data?.publicUrl || null;
+}
+
+async function deleteChatAttachmentsFromStorage(
+  sessionId: string,
+  urls: Array<string | null | undefined>
+): Promise<void> {
+  const paths = new Set<string>();
+  for (const u of urls) {
+    const p = extractChatStoragePath(u);
+    if (p) paths.add(p);
+  }
+  const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  try {
+    const { data: listed } = await supabaseServerClient.storage
+      .from(STORAGE_BUCKET)
+      .list(`live-chat/${safeSession}`);
+    if (Array.isArray(listed)) {
+      for (const obj of listed) {
+        if (obj?.name) paths.add(`live-chat/${safeSession}/${obj.name}`);
+      }
+    }
+  } catch {
+    // ignore listing errors
+  }
+
+  if (paths.size === 0) return;
+  const { error } = await supabaseServerClient.storage
+    .from(STORAGE_BUCKET)
+    .remove(Array.from(paths));
+  if (error) {
+    console.warn('[SupportChat Storage] Remove error:', error.message);
+  }
+}
 
 const DEMO_PAID_FALLBACKS: Record<string, VerifiedStudentRecord> = {
   user_student_premium: {
@@ -156,25 +253,30 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
           const email = String(row.email || '');
           const username = String(row.username || phone || cleanId);
 
-          if (!hasVideo && (phoneTail || email)) {
+          if (phoneTail || email) {
             const ordRes = await fetch(
-              `${SUPABASE_URL}/rest/v1/payment_orders?select=package_tier,whatsapp,email,admin_notes,status&status=eq.approved&limit=50`,
+              `${SUPABASE_URL}/rest/v1/payment_orders?select=package_tier,whatsapp,email,admin_notes,status,submitted_at&status=eq.approved&order=submitted_at.desc&limit=300`,
               { headers: sbHeaders() }
             );
             if (ordRes.ok) {
               const ordRows = (await ordRes.json()) as Array<Record<string, unknown>>;
-              hasVideo = ordRows.some((o) => {
-                const isVid =
-                  o.package_tier === 'video_course' ||
-                  String(o.admin_notes || '').includes('[VIDEO_COURSE_ADDON]');
-                if (!isVid) return false;
+              const matchesStudent = (o: Record<string, unknown>) => {
                 const oTail = String(o.whatsapp || '').replace(/\D/g, '').slice(-9);
                 const oEmail = String(o.email || '').trim().toLowerCase();
                 return (
                   (phoneTail && oTail === phoneTail) ||
                   (email && oEmail === email.trim().toLowerCase())
                 );
-              });
+              };
+
+              if (!hasVideo) {
+                hasVideo = ordRows.some(
+                  (o) =>
+                    matchesStudent(o) &&
+                    (o.package_tier === 'video_course' ||
+                      String(o.admin_notes || '').includes('[VIDEO_COURSE_ADDON]'))
+                );
+              }
             }
           }
 
@@ -274,22 +376,49 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
 
   async function syncMessageInsertToDb(msg: SupportChatMessage) {
     if (!supabaseChatTablesAvailable) return;
-    await sbFetch('support_chat_messages', {
+    const basePayload: Record<string, unknown> = {
+      id: msg.id,
+      session_id: msg.sessionId,
+      sender_role: msg.senderRole,
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      message: msg.message,
+      delivery_status: msg.status,
+      created_at: msg.createdAt,
+      delivered_at: msg.deliveredAt || null,
+      read_at: msg.readAt || null,
+    };
+
+    const withAttachmentPayload: Record<string, unknown> = {
+      ...basePayload,
+      attachment_name: msg.attachmentName || null,
+      attachment_type: msg.attachmentType || null,
+      attachment_data: msg.attachmentData || null,
+    };
+
+    const res = await sbFetch('support_chat_messages', {
       method: 'POST',
       headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({
-        id: msg.id,
-        session_id: msg.sessionId,
-        sender_role: msg.senderRole,
-        sender_id: msg.senderId,
-        sender_name: msg.senderName,
-        message: msg.message,
-        delivery_status: msg.status,
-        created_at: msg.createdAt,
-        delivered_at: msg.deliveredAt || null,
-        read_at: msg.readAt || null,
-      }),
+      body: JSON.stringify(withAttachmentPayload),
     });
+
+    // If attachment columns have not been added via SQL yet, gracefully fall back to embedding in message column
+    if (res && !res.ok && msg.attachmentData) {
+      const packedMsg = `__EPS_ATT__${JSON.stringify({
+        t: msg.message,
+        n: msg.attachmentName || 'file',
+        y: msg.attachmentType || 'application/octet-stream',
+        d: msg.attachmentData,
+      })}`;
+      await sbFetch('support_chat_messages', {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          ...basePayload,
+          message: packedMsg,
+        }),
+      });
+    }
   }
 
   async function syncMessagesStatusToDb(
@@ -411,13 +540,29 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
             const sid = String(m.session_id);
             if (!activeSessions.has(sid)) continue;
             const list = sessionMessages.get(sid) || [];
+            let parsedText = String(m.message || '');
+            let attName = m.attachment_name ? String(m.attachment_name) : undefined;
+            let attType = m.attachment_type ? String(m.attachment_type) : undefined;
+            let attData = m.attachment_data ? String(m.attachment_data) : undefined;
+            if (!attData && parsedText.startsWith('__EPS_ATT__')) {
+              try {
+                const packed = JSON.parse(parsedText.slice('__EPS_ATT__'.length));
+                parsedText = String(packed.t || '');
+                attName = packed.n ? String(packed.n) : undefined;
+                attType = packed.y ? String(packed.y) : undefined;
+                attData = packed.d ? String(packed.d) : undefined;
+              } catch {}
+            }
             list.push({
               id: String(m.id),
               sessionId: sid,
               senderRole: m.sender_role === 'admin' ? 'admin' : 'student',
               senderId: String(m.sender_id),
               senderName: String(m.sender_name),
-              message: String(m.message),
+              message: parsedText,
+              attachmentName: attName,
+              attachmentType: attType,
+              attachmentData: attData,
               status: (String(m.delivery_status || 'sent') as SupportChatMessageStatus),
               createdAt: String(m.created_at),
               deliveredAt: m.delivered_at ? String(m.delivered_at) : undefined,
@@ -532,6 +677,9 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
     senderId: string;
     senderName: string;
     rawMessage: string;
+    attachmentName?: string;
+    attachmentType?: string;
+    attachmentData?: string;
   }): Promise<SupportChatMessage | null> {
     const sess = activeSessions.get(params.sessionId);
     if (!sess || sess.status !== 'active') return null;
@@ -541,7 +689,35 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
     }
 
     const cleanMessage = params.rawMessage.trim().slice(0, 2000);
-    if (!cleanMessage) return null;
+    const isDataUri =
+      typeof params.attachmentData === 'string' &&
+      params.attachmentData.startsWith('data:') &&
+      params.attachmentData.length <= 6_000_000;
+    const isStorageUrl =
+      typeof params.attachmentData === 'string' &&
+      params.attachmentData.startsWith(`${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/`);
+    const hasAttachment = isDataUri || isStorageUrl;
+    if (!cleanMessage && !hasAttachment) return null;
+
+    const msgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const attachmentName = hasAttachment
+      ? String(params.attachmentName || 'attachment').slice(0, 180)
+      : undefined;
+    const attachmentType = hasAttachment
+      ? String(params.attachmentType || 'application/octet-stream').slice(0, 100)
+      : undefined;
+
+    let attachmentData: string | undefined = isStorageUrl ? params.attachmentData : undefined;
+    if (isDataUri && params.attachmentData) {
+      const uploadedUrl = await uploadChatAttachmentToStorage({
+        sessionId: sess.id,
+        msgId,
+        attachmentName: attachmentName || 'attachment',
+        attachmentType: attachmentType || 'application/octet-stream',
+        dataUrl: params.attachmentData,
+      });
+      attachmentData = uploadedUrl || params.attachmentData;
+    }
 
     const nowIso = new Date().toISOString();
     const recipientOnline =
@@ -550,12 +726,15 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
         : isStudentOnline(sess.studentId);
 
     const msg: SupportChatMessage = {
-      id: `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      id: msgId,
       sessionId: sess.id,
       senderRole: params.senderRole,
       senderId: params.senderId,
       senderName: params.senderName,
-      message: cleanMessage,
+      message: cleanMessage || (attachmentName ? `📎 ${attachmentName}` : ''),
+      attachmentName,
+      attachmentType,
+      attachmentData,
       status: recipientOnline ? 'delivered' : 'sent',
       createdAt: nowIso,
       deliveredAt: recipientOnline ? nowIso : undefined,
@@ -567,7 +746,7 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
       sessionMessages.set(sess.id, existingList);
     }
 
-    sess.lastMessageText = cleanMessage;
+    sess.lastMessageText = cleanMessage || (attachmentName ? `📎 ${attachmentName}` : 'Attachment');
     sess.lastMessageAt = nowIso;
     if (params.senderRole === 'student') {
       sess.unreadForAdmin += 1;
@@ -651,6 +830,35 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
     sess.unreadForStudent = 0;
     sess.lastMessageText = undefined;
 
+    // Collect all attachment Storage URLs from memory & DB before deleting
+    const attachmentUrlsToDelete: string[] = [];
+    for (const m of sessionMessages.get(sessionId) || []) {
+      if (m.attachmentData) attachmentUrlsToDelete.push(m.attachmentData);
+    }
+
+    if (supabaseChatTablesAvailable) {
+      try {
+        const dbMsgsRes = await sbFetch(
+          `support_chat_messages?select=attachment_data,message&session_id=eq.${encodeURIComponent(sessionId)}`
+        );
+        if (dbMsgsRes && dbMsgsRes.ok) {
+          const rows = (await dbMsgsRes.json()) as Array<{
+            attachment_data?: string | null;
+            message?: string | null;
+          }>;
+          for (const r of rows) {
+            if (r.attachment_data) attachmentUrlsToDelete.push(r.attachment_data);
+            if (r.message && r.message.startsWith('__EPS_ATT__')) {
+              try {
+                const packed = JSON.parse(r.message.slice('__EPS_ATT__'.length));
+                if (packed?.d) attachmentUrlsToDelete.push(String(packed.d));
+              } catch {}
+            }
+          }
+        }
+      } catch {}
+    }
+
     // 1. Delete chat history from server memory immediately
     sessionMessages.delete(sessionId);
     activeSessions.delete(sessionId);
@@ -664,7 +872,10 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
       }
     }
 
-    // 2. Delete chat messages from Supabase DB + mark session ended (also triggers PostgreSQL auto-delete trigger)
+    // 2. Delete uploaded PDF / Screenshot files from Supabase Storage Bucket
+    await deleteChatAttachmentsFromStorage(sessionId, attachmentUrlsToDelete);
+
+    // 3. Delete chat messages from Supabase DB + mark session ended (also triggers PostgreSQL auto-delete trigger)
     if (supabaseChatTablesAvailable) {
       await sbFetch(`support_chat_messages?session_id=eq.${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
@@ -844,7 +1055,7 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
   }
 
   // ==================== WEBSOCKET SERVER (/ws/support-chat) ====================
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 8 * 1024 * 1024 });
 
   httpServer.on('upgrade', async (req: IncomingMessage, socket, head) => {
     try {
@@ -1025,6 +1236,12 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
           if (data.type === 'message:send') {
             const sessionId = String(data.sessionId || '');
             const text = String(data.message || '');
+            const attachmentName =
+              typeof data.attachmentName === 'string' ? data.attachmentName : undefined;
+            const attachmentType =
+              typeof data.attachmentType === 'string' ? data.attachmentType : undefined;
+            const attachmentData =
+              typeof data.attachmentData === 'string' ? data.attachmentData : undefined;
             if (meta.role === 'student' && meta.studentId) {
               const verified = await verifyPaidStudent(meta.studentId);
               if (!verified || !verified.isPaidEligible) return;
@@ -1038,6 +1255,9 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
                 senderId: verified.id,
                 senderName: verified.name,
                 rawMessage: text,
+                attachmentName,
+                attachmentType,
+                attachmentData,
               });
             } else if (meta.role === 'admin') {
               await handleSendMessage({
@@ -1046,6 +1266,9 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
                 senderId: String(data.senderId || 'admin'),
                 senderName: String(data.senderName || 'EPS Sri Lanka Support'),
                 rawMessage: text,
+                attachmentName,
+                attachmentType,
+                attachmentData,
               });
             }
             return;
@@ -1142,16 +1365,25 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
     }
   );
 
-  // ==================== REST ENDPOINTS FOR BOOTSTRAP & FALLBACK ====================
+  // ==================== REST ENDPOINTS FOR BOOTSTRAP & MOBILE FALLBACK ====================
   const jsonParser = (req: express.Request, res: express.Response, next: express.NextFunction) => {
     if (req.body && typeof req.body === 'object') return next();
-    let raw = '';
-    req.setEncoding('utf8');
-    req.on('data', (chunk) => {
-      if (raw.length < 65536) raw += chunk;
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const MAX_JSON_BYTES = 7 * 1024 * 1024;
+    req.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes <= MAX_JSON_BYTES) {
+        chunks.push(chunk);
+      }
     });
     req.on('end', () => {
+      if (totalBytes > MAX_JSON_BYTES) {
+        res.status(413).json({ ok: false, error: 'Payload too large (max 6MB).' });
+        return;
+      }
       try {
+        const raw = Buffer.concat(chunks).toString('utf8');
         req.body = raw ? JSON.parse(raw) : {};
       } catch {
         req.body = {};
@@ -1197,6 +1429,69 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
       messages: sessionMessages.get(session.id) || [],
       adminPresence,
     });
+  });
+
+  app.post('/api/chat/message/send', jsonParser, async (req, res) => {
+    const senderRole = req.body?.senderRole === 'admin' ? 'admin' : 'student';
+    const sessionId = String(req.body?.sessionId || '').trim();
+    const rawMessage = String(req.body?.message || '');
+    const attachmentName =
+      typeof req.body?.attachmentName === 'string' ? req.body.attachmentName : undefined;
+    const attachmentType =
+      typeof req.body?.attachmentType === 'string' ? req.body.attachmentType : undefined;
+    const attachmentData =
+      typeof req.body?.attachmentData === 'string' ? req.body.attachmentData : undefined;
+
+    if (senderRole === 'student') {
+      const studentId = String(req.body?.studentId || '').trim();
+      const verified = await verifyPaidStudent(studentId);
+      if (!verified || !verified.isPaidEligible) {
+        res.status(403).json({ ok: false, error: 'Paid or Video package required.' });
+        return;
+      }
+      let targetSess = sessionId ? activeSessions.get(sessionId) : null;
+      if (!targetSess) {
+        targetSess = await openOrCreateStudentSession(verified);
+      }
+      const msg = await handleSendMessage({
+        sessionId: targetSess.id,
+        senderRole: 'student',
+        senderId: verified.id,
+        senderName: verified.name,
+        rawMessage,
+        attachmentName,
+        attachmentType,
+        attachmentData,
+      });
+      res.json({ ok: Boolean(msg), session: targetSess, message: msg });
+      return;
+    }
+
+    const adminHeader = String(req.headers['x-admin-id'] || req.body?.senderId || '').trim();
+    if (!adminHeader || adminHeader.startsWith('user_student')) {
+      res.status(403).json({ ok: false, error: 'Admin authorization required.' });
+      return;
+    }
+    const msg = await handleSendMessage({
+      sessionId,
+      senderRole: 'admin',
+      senderId: adminHeader,
+      senderName: String(req.body?.senderName || 'EPS Sri Lanka Support'),
+      rawMessage,
+      attachmentName,
+      attachmentType,
+      attachmentData,
+    });
+    res.json({ ok: Boolean(msg), message: msg });
+  });
+
+  app.post('/api/chat/session/:sessionId/read', jsonParser, async (req, res) => {
+    const sessionId = String(req.params.sessionId || '').trim();
+    const readerRole = req.body?.readerRole === 'admin' ? 'admin' : 'student';
+    if (sessionId) {
+      await handleMarkRead(sessionId, readerRole);
+    }
+    res.json({ ok: true });
   });
 
   app.get('/api/chat/admin/bootstrap', (req, res) => {

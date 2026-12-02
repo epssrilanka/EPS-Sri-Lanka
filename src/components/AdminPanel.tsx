@@ -45,6 +45,7 @@ import {
   Image as ImageIcon,
   Infinity as InfinityIcon,
   Layers,
+  LifeBuoy,
   LogIn,
   Megaphone,
   MessageSquare,
@@ -53,6 +54,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  Scale,
   Search,
   Send,
   Settings,
@@ -76,6 +78,8 @@ import { ProtectedQuestionImage } from './ProtectedQuestionImage';
 import { EmbeddedAudioPlayer } from './EmbeddedAudioPlayer';
 import { SingleVideoPackageViewer } from './VideoPackageSection';
 import { AdminSupportChatPanel, useAdminSupportChat } from './AdminSupportChatPanel';
+import { AdminSupportTicketsPanel } from './AdminSupportTicketsPanel';
+import { AdminLegalPoliciesEditor } from './AdminLegalPoliciesEditor';
 
 export type AdminMainCategory = 'finance' | 'curriculum' | 'students' | 'marketing';
 export type AdminTab =
@@ -89,8 +93,10 @@ export type AdminTab =
   | 'videos'
   | 'students'
   | 'support'
+  | 'tickets'
   | 'reviews'
-  | 'ads';
+  | 'ads'
+  | 'legal';
 
 export const AdminPanel: React.FC = () => {
   const {
@@ -169,6 +175,7 @@ export const AdminPanel: React.FC = () => {
     setActiveView,
     switchUserRole,
     currentUser,
+    supportTickets,
   } = useApp();
 
   // Hierarchical Navigation States
@@ -198,11 +205,11 @@ export const AdminPanel: React.FC = () => {
         setActiveTab('questions');
       }
     } else if (cat === 'students') {
-      if (!['students', 'support', 'reviews'].includes(activeTab)) {
+      if (!['students', 'support', 'tickets', 'reviews'].includes(activeTab)) {
         setActiveTab('students');
       }
     } else if (cat === 'marketing') {
-      if (activeTab !== 'ads') {
+      if (!['ads', 'legal'].includes(activeTab)) {
         setActiveTab('ads');
       }
     }
@@ -214,9 +221,9 @@ export const AdminPanel: React.FC = () => {
       setMainCategory('finance');
     } else if (['questions', 'exams', 'dictionary', 'resources', 'videos'].includes(tab)) {
       setMainCategory('curriculum');
-    } else if (['students', 'support', 'reviews'].includes(tab)) {
+    } else if (['students', 'support', 'tickets', 'reviews'].includes(tab)) {
       setMainCategory('students');
-    } else if (tab === 'ads') {
+    } else if (['ads', 'legal'].includes(tab)) {
       setMainCategory('marketing');
     }
   };
@@ -1724,9 +1731,9 @@ export const AdminPanel: React.FC = () => {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1">
                   <h4 className="font-black text-xs sm:text-sm truncate">ශිෂ්‍ය ප්‍රජාව & සජීවී සහය</h4>
-                  {adminChat.totalUnread > 0 ? (
+                  {adminChat.totalUnread > 0 || supportTickets.length > 0 ? (
                     <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 animate-pulse">
-                      {adminChat.totalUnread} Chat
+                      {adminChat.totalUnread + supportTickets.length} Open
                     </span>
                   ) : (
                     <span
@@ -1774,7 +1781,7 @@ export const AdminPanel: React.FC = () => {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1">
-                  <h4 className="font-black text-xs sm:text-sm truncate">වෙළඳ දැන්වීම් & ඇලර්ට්</h4>
+                  <h4 className="font-black text-xs sm:text-sm truncate">දැන්වීම් & නීතිමය පිටු</h4>
                   <span
                     className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
                       mainCategory === 'marketing'
@@ -1782,7 +1789,7 @@ export const AdminPanel: React.FC = () => {
                         : 'bg-slate-100 text-slate-600'
                     }`}
                   >
-                    {bannerAds.length + popupAds.length + notificationAds.length}
+                    {bannerAds.length + popupAds.length + notificationAds.length + 3}
                   </span>
                 </div>
                 <p
@@ -1790,7 +1797,7 @@ export const AdminPanel: React.FC = () => {
                     mainCategory === 'marketing' ? 'text-blue-100' : 'text-slate-600'
                   }`}
                 >
-                  Banners & Popups
+                  Ads &amp; Legal Policies
                 </p>
               </div>
               {mainCategory === 'marketing' && (
@@ -1960,6 +1967,19 @@ export const AdminPanel: React.FC = () => {
 
                 <button
                   type="button"
+                  onClick={() => handleSelectSubTab('tickets')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'tickets'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <LifeBuoy className="w-4 h-4 text-rose-500" />
+                  <span>පැමිණිලි &amp; Support ({supportTickets.length})</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => handleSelectSubTab('reviews')}
                   className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
                     activeTab === 'reviews'
@@ -1975,18 +1995,33 @@ export const AdminPanel: React.FC = () => {
 
             {/* Sub-tabs for 'marketing' */}
             {mainCategory === 'marketing' && (
-              <button
-                type="button"
-                onClick={() => handleSelectSubTab('ads')}
-                className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
-                  activeTab === 'ads'
-                    ? 'bg-[#092B63] text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                <Megaphone className="w-4 h-4 text-rose-500" />
-                <span>බැනර්, Popup & Notification දැන්වීම් ({bannerAds.length + popupAds.length + notificationAds.length})</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('ads')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'ads'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Megaphone className="w-4 h-4 text-rose-500" />
+                  <span>බැනර්, Popup & Notification දැන්වීම් ({bannerAds.length + popupAds.length + notificationAds.length})</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('legal')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'legal'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Scale className="w-4 h-4 text-amber-500" />
+                  <span>නීතිමය ප්‍රතිපත්ති (Terms / Privacy / Refund)</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -3992,6 +4027,9 @@ export const AdminPanel: React.FC = () => {
         {/* LIVE SUPPORT CHAT TAB */}
         {activeTab === 'support' && <AdminSupportChatPanel chatState={adminChat} />}
 
+        {/* FREE PLAN SUPPORT TICKETS / COMPLAINTS TAB */}
+        {activeTab === 'tickets' && <AdminSupportTicketsPanel />}
+
         {/* TAB 8: ADS & PROMOTIONS MANAGEMENT */}
         {activeTab === 'ads' && (
           <div className="space-y-6">
@@ -4341,6 +4379,9 @@ export const AdminPanel: React.FC = () => {
             </div>
           </div>
         )}
+
+        {/* TAB 9: LIVE LEGAL POLICIES EDITOR (TERMS / PRIVACY / REFUND) */}
+        {activeTab === 'legal' && <AdminLegalPoliciesEditor />}
 
       </div>
 

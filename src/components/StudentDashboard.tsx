@@ -5,7 +5,7 @@ import { QuestionsPractice } from './QuestionsPractice';
 import { DictionarySection } from './DictionarySection';
 import { FreeResourcesSection } from './FreeResourcesSection';
 import { VideoPackageSection } from './VideoPackageSection';
-import { StudentSupportChatWidget } from './StudentSupportChatWidget';
+import { SupportTicketPage } from './SupportTicketPage';
 import {
   ArrowRight,
   BookOpen,
@@ -19,6 +19,7 @@ import {
   GraduationCap,
   Headphones,
   LayoutDashboard,
+  LifeBuoy,
   LogOut,
   Menu,
   Search,
@@ -30,7 +31,7 @@ import {
 } from 'lucide-react';
 import { PackageTier, VIDEO_COURSE_PRICES } from '../types';
 
-type DashboardCategory = 'overview' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package';
+type DashboardCategory = 'overview' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package' | 'support';
 
 interface CategoryMeta {
   id: DashboardCategory;
@@ -80,6 +81,8 @@ export const StudentDashboard: React.FC = () => {
       setActiveCategory('books');
     } else if (activeView === 'videos') {
       setActiveCategory('videos');
+    } else if (activeView === 'support') {
+      setActiveCategory('support');
     } else if (activeView === 'dashboard') {
       setActiveCategory((prev) => (prev === 'package' ? 'package' : 'overview'));
     }
@@ -101,6 +104,8 @@ export const StudentDashboard: React.FC = () => {
       setActiveView('books');
     } else if (cat === 'videos') {
       setActiveView('videos');
+    } else if (cat === 'support') {
+      setActiveView('support');
     }
 
     if (typeof window !== 'undefined') {
@@ -258,6 +263,13 @@ export const StudentDashboard: React.FC = () => {
       description: 'පැකේජ වලංගු කාලය, දෛනික සීමාවන් සහ ගෙවීම් විස්තර',
       group: 'account',
     },
+    {
+      id: 'support',
+      label: 'පාරිභෝගික සහය (Support)',
+      englishLabel: 'Complaints & Help',
+      description: 'පැමිණිලි, දෝෂ වාර්තා සහ සහය ලබා ගැනීම',
+      group: 'account',
+    },
   ];
 
   const activeCategoryMeta = categories.find((c) => c.id === activeCategory) || categories[0];
@@ -279,6 +291,8 @@ export const StudentDashboard: React.FC = () => {
         return <Film className={cls} />;
       case 'package':
         return <CreditCard className={cls} />;
+      case 'support':
+        return <LifeBuoy className={cls} />;
     }
   };
 
@@ -434,6 +448,44 @@ export const StudentDashboard: React.FC = () => {
                 <LogOut className="w-3.5 h-3.5" />
                 <span>ගිණුමෙන් ඉවත් වන්න</span>
               </button>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500">
+                <a
+                  href="/terms"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    setActiveView('terms');
+                  }}
+                  className="hover:text-[#092B63] hover:underline"
+                >
+                  Terms
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="/privacy"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    setActiveView('privacy');
+                  }}
+                  className="hover:text-[#092B63] hover:underline"
+                >
+                  Privacy
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="/refund"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    setActiveView('refund');
+                  }}
+                  className="hover:text-[#092B63] hover:underline"
+                >
+                  Refund Policy
+                </a>
+              </div>
             </div>
           </aside>
 
@@ -807,6 +859,26 @@ export const StudentDashboard: React.FC = () => {
                         </p>
                       </div>
                     </button>
+
+                    <button
+                      onClick={() => handleSelectCategory('support')}
+                      className="bg-white border border-slate-200 hover:border-[#092B63] rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#092B63] flex items-center justify-center">
+                          <LifeBuoy className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-[#092B63]">Support Form</span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#092B63] transition-colors">
+                          පාරිභෝගික සහය &amp; පැමිණිලි
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          ගැටලු, දෝෂ වාර්තා හෝ Screenshot / PDF යොමු කරන්න.
+                        </p>
+                      </div>
+                    </button>
                   </div>
                 </div>
 
@@ -1148,6 +1220,13 @@ export const StudentDashboard: React.FC = () => {
             {/* ==================== CATEGORY 5B: 60-LESSON VIDEO PACKAGES ==================== */}
             {activeCategory === 'videos' && <VideoPackageSection />}
 
+            {/* ==================== CATEGORY 5C: SUPPORT & COMPLAINTS ==================== */}
+            {activeCategory === 'support' && (
+              <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0 [&>section>div]:max-w-full">
+                <SupportTicketPage />
+              </div>
+            )}
+
             {/* ==================== CATEGORY 6: MY PACKAGE & ORDERS ==================== */}
             {activeCategory === 'package' && (
               <div className="space-y-6">
@@ -1405,7 +1484,6 @@ export const StudentDashboard: React.FC = () => {
           </div>
         </div>
       </div>
-      <StudentSupportChatWidget />
     </section>
   );
 };

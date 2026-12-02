@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
@@ -19,25 +19,41 @@ import { LiveStatsAndReviewsSection } from './components/LiveStatsAndReviewsSect
 import { NotificationAdBanner } from './components/NotificationAdBanner';
 import { PopupAdModal } from './components/PopupAdModal';
 import { Footer } from './components/Footer';
+import { LegalPolicyPage } from './components/LegalPolicyPage';
+import { SupportTicketPage } from './components/SupportTicketPage';
+import { StudentSupportChatWidget } from './components/StudentSupportChatWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Lock, LogIn } from 'lucide-react';
+import { lazyWithRetry } from './utils/lazyWithRetry';
+import { Loader2, Lock, LogIn } from 'lucide-react';
 
-const AdminPanel = lazy(() =>
-  import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel }))
+const AdminPanel = lazyWithRetry(
+  () => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })),
+  'AdminPanel'
+);
+
+const AdminLoadingFallback: React.FC = () => (
+  <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-8 text-center">
+    <Loader2 className="w-8 h-8 text-[#092B63] animate-spin" />
+    <p className="text-sm font-bold text-slate-700">Admin Portal පූරණය වෙමින් පවතී...</p>
+  </div>
 );
 
 const MainContent: React.FC = () => {
   const { activeView, currentUser } = useApp();
   const isStudent = currentUser?.role === 'student';
+  const isLegalView =
+    activeView === 'terms' || activeView === 'privacy' || activeView === 'refund';
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
       <Header />
-      {!isStudent && <NotificationAdBanner />}
+      {!isStudent && !isLegalView && <NotificationAdBanner />}
 
       <main className="flex-1 w-full min-w-0">
         <ErrorBoundary>
-          {isStudent ? (
+          {isLegalView ? (
+            <LegalPolicyPage policyKey={activeView} />
+          ) : isStudent ? (
             <StudentDashboard />
           ) : (
             <>
@@ -62,6 +78,8 @@ const MainContent: React.FC = () => {
 
               {activeView === 'books' && <FreeResourcesSection />}
 
+              {activeView === 'support' && <SupportTicketPage />}
+
               {activeView === 'dashboard' &&
                 (currentUser ? (
                   <StudentDashboard />
@@ -71,7 +89,7 @@ const MainContent: React.FC = () => {
 
               {activeView === 'admin' &&
                 (currentUser?.role === 'admin' ? (
-                  <Suspense fallback={null}>
+                  <Suspense fallback={<AdminLoadingFallback />}>
                     <AdminPanel />
                   </Suspense>
                 ) : (
@@ -82,13 +100,14 @@ const MainContent: React.FC = () => {
         </ErrorBoundary>
       </main>
 
-      {!isStudent && <Footer />}
+      {(!isStudent || isLegalView || activeView === 'support') && <Footer />}
 
-      {/* Global Modals & Notifications */}
+      {/* Global Modals, Live Chat & Notifications */}
       <AuthModal />
       <PackagePurchaseModal />
       <NotificationToast />
-      {!isStudent && <PopupAdModal />}
+      <StudentSupportChatWidget />
+      {!isStudent && !isLegalView && activeView !== 'support' && <PopupAdModal />}
     </div>
   );
 };

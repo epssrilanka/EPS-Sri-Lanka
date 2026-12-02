@@ -18,8 +18,13 @@ export const PopupAdModal: React.FC = () => {
   });
 
   useEffect(() => {
-    // Never show popups in Admin Panel view
-    if (activeView === 'admin') {
+    // Never show popups in Admin Panel or dedicated Legal Policy views
+    if (
+      activeView === 'admin' ||
+      activeView === 'terms' ||
+      activeView === 'privacy' ||
+      activeView === 'refund'
+    ) {
       setVisiblePopup(null);
       return;
     }

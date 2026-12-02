@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bell,
   BellOff,
   Check,
   CheckCheck,
+  Download,
+  FileText,
   Headphones,
+  Loader2,
+  Maximize2,
   MessageCircle,
+  Paperclip,
   Send,
   Star,
   X,
@@ -18,6 +24,12 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserNotification,
 } from '../utils/browserNotifications';
+import {
+  getAttachmentDownloadHref,
+  prepareSupportAttachment,
+  uploadSupportAttachmentToStorage,
+  type PreparedAttachment,
+} from '../utils/chatAttachments';
 
 interface PresenceState {
   isOnline: boolean;
@@ -52,6 +64,7 @@ const formatLastSeenDateTime = (iso?: string) => {
 export const StudentSupportChatWidget: React.FC = () => {
   const { currentUser, canDownloadPaidContent, hasVideoPackageAccess, setNotification } = useApp();
 
+  // Enabled for Silver, Gold, Premium, AND active 60-Lesson Video Package students
   const isEligiblePaidStudent = Boolean(
     currentUser?.role === 'student' && (canDownloadPaidContent || hasVideoPackageAccess)
   );
@@ -68,6 +81,11 @@ export const StudentSupportChatWidget: React.FC = () => {
   const [adminTyping, setAdminTyping] = useState(false);
 
   const [draft, setDraft] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<PreparedAttachment | null>(null);
+  const [isPreparingAttachment, setIsPreparingAttachment] = useState(false);
+  const [isSendingMessage, setIsSendingMessage] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
+
   const [isConnected, setIsConnected] = useState(false);
   const [isStartingSession, setIsStartingSession] = useState(false);
   const [notifPerm, setNotifPerm] = useState<NotificationPermission | 'unsupported'>(() =>
@@ -82,6 +100,7 @@ export const StudentSupportChatWidget: React.FC = () => {
   const [feedbackCompletedNote, setFeedbackCompletedNote] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isOpenRef = useRef(isOpen);
   const sessionRef = useRef<SupportChatSession | null>(session);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -112,7 +131,13 @@ export const StudentSupportChatWidget: React.FC = () => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'messages:read', sessionId: targetSessionId }));
+      return;
     }
+    fetch(`/api/chat/session/${encodeURIComponent(targetSessionId)}/read`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ readerRole: 'student' }),
+    }).catch(() => {});
   }, []);
 
   // Mark incoming admin messages read immediately when drawer is open
@@ -126,7 +151,42 @@ export const StudentSupportChatWidget: React.FC = () => {
     }
   }, [isOpen, session, messages, sendReadReceipt]);
 
-  // Connect authoritative WebSocket for live support chat whenever eligible paid student is signed in
+  const fetchStudentSnapshot = useCallback(async () => {
+    if (!isEligiblePaidStudent || !currentUser?.id) return;
+    try {
+      const res = await fetch(`/api/chat/student/${encodeURIComponent(currentUser.id)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.ok) return;
+      setSession(data.session || null);
+      setMessages(Array.isArray(data.messages) ? data.messages : []);
+      if (data.awaitingFeedbackSession) {
+        setAwaitingFeedbackSession(data.awaitingFeedbackSession);
+      } else if (data.session) {
+        setAwaitingFeedbackSession(null);
+      }
+      if (data.adminPresence) setAdminPresence(data.adminPresence);
+    } catch {
+      // ignore transient network errors
+    }
+  }, [isEligiblePaidStudent, currentUser?.id]);
+
+  // Initial REST snapshot load so mobile devices get state even before WS connects
+  useEffect(() => {
+    if (!isEligiblePaidStudent || !currentUser?.id) return;
+    void fetchStudentSnapshot();
+  }, [isEligiblePaidStudent, currentUser?.id, fetchStudentSnapshot]);
+
+  // Mobile REST polling fallback whenever chat drawer is open and WebSocket isn't open
+  useEffect(() => {
+    if (!isEligiblePaidStudent || !currentUser?.id || !isOpen || isConnected) return;
+    const poll = setInterval(() => {
+      void fetchStudentSnapshot();
+    }, 3000);
+    return () => clearInterval(poll);
+  }, [isEligiblePaidStudent, currentUser?.id, isOpen, isConnected, fetchStudentSnapshot]);
+
+  // Connect authoritative WebSocket for live support chat whenever eligible student is signed in
   useEffect(() => {
     if (!isEligiblePaidStudent || !currentUser?.id) {
       return;
@@ -255,6 +315,7 @@ export const StudentSupportChatWidget: React.FC = () => {
               const endedSess: SupportChatSession | undefined = data.session;
               setSession(null);
               setMessages([]);
+              setPendingAttachment(null);
               setAdminTyping(false);
               setDraft('');
               if (endedSess) {
@@ -318,8 +379,8 @@ export const StudentSupportChatWidget: React.FC = () => {
     };
   }, [isEligiblePaidStudent, currentUser?.id, sendReadReceipt]);
 
-  const openOrStartSession = useCallback(async () => {
-    if (!currentUser?.id) return;
+  const openOrStartSession = useCallback(async (): Promise<SupportChatSession | null> => {
+    if (!currentUser?.id) return null;
     setIsStartingSession(true);
     setFeedbackCompletedNote(null);
 
@@ -338,8 +399,10 @@ export const StudentSupportChatWidget: React.FC = () => {
         const data = await res.json();
         if (data.session) {
           setSession(data.session);
+          sessionRef.current = data.session;
           if (Array.isArray(data.messages)) setMessages(data.messages);
           if (data.adminPresence) setAdminPresence(data.adminPresence);
+          return data.session as SupportChatSession;
         }
       }
     } catch {
@@ -347,18 +410,27 @@ export const StudentSupportChatWidget: React.FC = () => {
     } finally {
       setIsStartingSession(false);
     }
+    return sessionRef.current;
   }, [currentUser?.id]);
 
-  const handleToggleChat = async () => {
+  // Synchronous UI open on touch/click (never await Notification.requestPermission before opening on Android/iOS!)
+  const handleToggleChat = () => {
     const nextOpen = !isOpen;
     setIsOpen(nextOpen);
 
     if (nextOpen) {
-      const perm = await requestBrowserNotificationPermission();
-      setNotifPerm(perm);
+      try {
+        void requestBrowserNotificationPermission()
+          .then(setNotifPerm)
+          .catch(() => {});
+      } catch {
+        // iOS Safari may throw on permission API
+      }
 
       if (!session && !awaitingFeedbackSession) {
-        await openOrStartSession();
+        void openOrStartSession();
+      } else {
+        void fetchStudentSnapshot();
       }
     }
   };
@@ -387,39 +459,111 @@ export const StudentSupportChatWidget: React.FC = () => {
     }, 2000);
   };
 
+  const handleSelectFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setIsPreparingAttachment(true);
+    try {
+      const prepared = await prepareSupportAttachment(file);
+      setPendingAttachment(prepared);
+    } catch (err: any) {
+      setNotification(
+        err?.message || 'PDF හෝ Screenshot ගොනුව සැකසීමේදී දෝෂයක් ඇති විය.'
+      );
+    } finally {
+      setIsPreparingAttachment(false);
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = draft.trim();
-    if (!clean || !currentUser?.id) return;
+    const att = pendingAttachment;
+    if ((!clean && !att) || !currentUser?.id || isSendingMessage) return;
 
-    if (notifPerm === 'default') {
-      requestBrowserNotificationPermission().then(setNotifPerm);
-    }
+    try {
+      if (notifPerm === 'default') {
+        void requestBrowserNotificationPermission()
+          .then(setNotifPerm)
+          .catch(() => {});
+      }
+    } catch {}
 
-    let activeSess = session;
-    if (!activeSess) {
-      await openOrStartSession();
-      activeSess = sessionRef.current;
-    }
+    setIsSendingMessage(true);
+    try {
+      let activeSess = sessionRef.current;
+      if (!activeSess) {
+        activeSess = await openOrStartSession();
+      }
 
-    if (typingStopTimerRef.current) {
-      clearTimeout(typingStopTimerRef.current);
-    }
-    emitTyping(false);
+      if (typingStopTimerRef.current) {
+        clearTimeout(typingStopTimerRef.current);
+      }
+      emitTyping(false);
 
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'message:send',
-          sessionId: activeSess?.id || '',
-          message: clean,
-        })
-      );
-      setDraft('');
-      scrollToBottom();
-    } else {
-      setNotification('සම්බන්ධතාවය නැවත සැකසෙමින් පවතී. මොහොතකින් උත්සාහ කරන්න.');
+      let uploadedAtt = att;
+      if (att && att.attachmentData.startsWith('data:')) {
+        try {
+          uploadedAtt = await uploadSupportAttachmentToStorage({
+            folder: 'live-chat',
+            entityId: activeSess?.id || currentUser.id,
+            prepared: att,
+          });
+        } catch {
+          uploadedAtt = att;
+        }
+      }
+
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'message:send',
+            sessionId: activeSess?.id || '',
+            message: clean,
+            attachmentName: uploadedAtt?.attachmentName,
+            attachmentType: uploadedAtt?.attachmentType,
+            attachmentData: uploadedAtt?.attachmentData,
+          })
+        );
+        setDraft('');
+        setPendingAttachment(null);
+        scrollToBottom();
+      } else {
+        // Mobile / sleeping connection automatic HTTP REST fallback
+        const res = await fetch('/api/chat/message/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            senderRole: 'student',
+            studentId: currentUser.id,
+            sessionId: activeSess?.id || '',
+            message: clean,
+            attachmentName: uploadedAtt?.attachmentName,
+            attachmentType: uploadedAtt?.attachmentType,
+            attachmentData: uploadedAtt?.attachmentData,
+          }),
+        });
+        if (!res.ok) {
+          throw new Error('Failed to send');
+        }
+        const data = await res.json();
+        if (data?.session) setSession(data.session);
+        if (data?.message) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+          );
+        }
+        setDraft('');
+        setPendingAttachment(null);
+        scrollToBottom();
+      }
+    } catch {
+      setNotification('පණිවිඩය යැවීමට නොහැකි විය. අන්තර්ජාල සම්බන්ධතාවය පරීක්ෂා කර නැවත උත්සාහ කරන්න.');
+    } finally {
+      setIsSendingMessage(false);
     }
   };
 
@@ -464,318 +608,487 @@ export const StudentSupportChatWidget: React.FC = () => {
     );
   }, [session, messages]);
 
-  if (!isEligiblePaidStudent) {
+  if (!isEligiblePaidStudent || typeof document === 'undefined') {
     return null;
   }
 
-  return (
-    <div className="fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-40 flex flex-col items-end gap-2.5 sm:gap-3 max-w-[calc(100vw-1.5rem)]">
-      {/* Floating Live Support Chat Window */}
-      {isOpen && (
-        <div
-          role="dialog"
-          aria-label="Live Support Chat"
-          className="w-[calc(100vw-1.5rem)] sm:w-[400px] max-w-[400px] h-[min(530px,calc(100dvh-5.5rem))] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
-        >
-          {/* Chat Header */}
-          <div className="bg-[#092B63] text-white px-4 py-3.5 flex items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-                <Headphones className="w-4 h-4 text-amber-300" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-black truncate flex items-center gap-2">
-                  <span>සජීවී පාරිභෝගික සහය</span>
-                  {currentUser?.packageTier === 'premium' && (
-                    <span className="text-[10px] font-bold text-amber-300 uppercase">
-                      Priority
-                    </span>
-                  )}
+  return createPortal(
+    <>
+      <div className="fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-[80] flex flex-col items-end gap-2.5 sm:gap-3 pointer-events-none">
+        {/* Floating Live Support Chat Window — Mobile bottom-sheet & Desktop floating card */}
+        {isOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Live Support Chat"
+            className="pointer-events-auto fixed inset-x-2 bottom-2 top-[calc(env(safe-area-inset-top,0px)+4.5rem)] sm:static sm:w-[400px] sm:max-w-[400px] sm:h-[min(560px,calc(100dvh-6rem))] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+          >
+            {/* Chat Header */}
+            <div className="bg-[#092B63] text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <Headphones className="w-4 h-4 text-amber-300" />
                 </div>
-                <div className="text-[11px] text-blue-100 truncate flex items-center gap-1.5 tabular-nums">
-                  {adminTyping ? (
-                    <span className="text-emerald-300 font-bold">
-                      සපෝර්ට් ටීම් ටයිප් කරමින් පවතී...
-                    </span>
-                  ) : adminPresence.isOnline ? (
-                    <>
-                      <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                      <span className="text-emerald-200 font-semibold">Online · සජීවීයි</span>
-                    </>
-                  ) : (
-                    <span>
-                      අවසන් වරට Online: {formatLastSeenDateTime(adminPresence.lastSeenAt)}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              {notifPerm !== 'unsupported' && (
-                <button
-                  type="button"
-                  onClick={() => requestBrowserNotificationPermission().then(setNotifPerm)}
-                  title={
-                    notifPerm === 'granted'
-                      ? 'Browser Notifications සක්‍රියයි'
-                      : 'Browser Notifications සක්‍රිය කරන්න'
-                  }
-                  className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                    notifPerm === 'granted'
-                      ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
-                      : 'bg-white/10 text-amber-300 hover:bg-white/20'
-                  }`}
-                >
-                  {notifPerm === 'granted' ? (
-                    <Bell className="w-4 h-4" />
-                  ) : (
-                    <BellOff className="w-4 h-4" />
-                  )}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsOpen(false)}
-                title="වසන්න"
-                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Post-Session Feedback & Rating Mode */}
-          {awaitingFeedbackSession ? (
-            <div className="flex-1 overflow-y-auto p-5 flex flex-col justify-between bg-slate-50">
-              <div className="space-y-4">
-                <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 leading-relaxed">
-                  <div className="font-extrabold text-slate-900 mb-1">
-                    චැට් සෙෂන් එක අවසන් කරන ලදී
+                <div className="min-w-0">
+                  <div className="text-sm font-black truncate flex items-center gap-2">
+                    <span>සජීවී පාරිභෝගික සහය</span>
+                    {currentUser?.packageTier === 'premium' && (
+                      <span className="text-[10px] font-bold text-amber-300 uppercase shrink-0">
+                        Priority
+                      </span>
+                    )}
                   </div>
-                  <span>
-                    ඔබගේ පෞද්ගලිකත්වය සඳහා මෙම සෙෂන් එකේ සම්පූර්ණ චැට් ඉතිහාසය ඩේටාබේස් එකෙන් ඉවත් කර ඇත.
-                  </span>
-                </div>
-
-                <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
-                  <div>
-                    <h4 className="text-sm font-black text-slate-900">
-                      අපගේ පාරිභෝගික සේවාව කෙසේද?
-                    </h4>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      තරු 1 සිට 5 දක්වා ඔබගේ ඇගයීම ලබා දෙන්න
-                    </p>
+                  <div className="text-[11px] text-blue-100 truncate flex items-center gap-1.5 tabular-nums">
+                    {adminTyping ? (
+                      <span className="text-emerald-300 font-bold">
+                        සපෝර්ට් ටීම් ටයිප් කරමින් පවතී...
+                      </span>
+                    ) : adminPresence.isOnline ? (
+                      <>
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                        <span className="text-emerald-200 font-semibold">Online · සජීවීයි</span>
+                      </>
+                    ) : (
+                      <span>
+                        අවසන් වරට Online: {formatLastSeenDateTime(adminPresence.lastSeenAt)}
+                      </span>
+                    )}
                   </div>
-
-                  <div className="flex items-center justify-center gap-2 py-2">
-                    {[1, 2, 3, 4, 5].map((starVal) => {
-                      const filled = starVal <= (hoverRating || rating);
-                      return (
-                        <button
-                          key={starVal}
-                          type="button"
-                          onMouseEnter={() => setHoverRating(starVal)}
-                          onMouseLeave={() => setHoverRating(0)}
-                          onClick={() => setRating(starVal)}
-                          aria-label={`Rate ${starVal} stars`}
-                          className="p-1.5 rounded-lg hover:bg-amber-50 transition-transform hover:scale-110 cursor-pointer"
-                        >
-                          <Star
-                            className={`w-7 h-7 ${
-                              filled
-                                ? 'fill-amber-400 text-amber-400'
-                                : 'text-slate-300'
-                            }`}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <textarea
-                    value={feedbackText}
-                    onChange={(e) => setFeedbackText(e.target.value)}
-                    rows={3}
-                    maxLength={800}
-                    placeholder="සේවාව පිළිබඳ ඔබගේ අදහස් මෙහි ලියන්න (විකල්ප)..."
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63] resize-none"
-                  />
                 </div>
               </div>
 
-              <div className="pt-4 space-y-2">
-                <button
-                  type="button"
-                  disabled={isSubmittingFeedback || rating === 0}
-                  onClick={() => handleSubmitFeedback(false)}
-                  className="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 transition-colors cursor-pointer"
-                >
-                  {isSubmittingFeedback
-                    ? 'යවමින් පවතී...'
-                    : rating === 0
-                    ? 'කරුණාකර තරු ප්‍රමාණයක් (★) තෝරන්න'
-                    : 'ඇගයීම යවන්න (Submit Feedback)'}
-                </button>
-                <button
-                  type="button"
-                  disabled={isSubmittingFeedback}
-                  onClick={() => handleSubmitFeedback(true)}
-                  className="w-full py-2 px-4 rounded-xl text-xs font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
-                >
-                  මගහරින්න (Skip)
-                </button>
-              </div>
-            </div>
-          ) : !session && feedbackCompletedNote ? (
-            /* Fresh Post-Feedback Screen to Start Brand-New Session */
-            <div className="flex-1 p-6 flex flex-col items-center justify-center text-center bg-slate-50 space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center">
-                <MessageCircle className="w-6 h-6" />
-              </div>
-              <div className="space-y-1.5">
-                <h4 className="text-sm font-black text-slate-900">නව සහය සෙෂන් එකක්</h4>
-                <p className="text-xs text-slate-600 leading-relaxed max-w-xs">
-                  {feedbackCompletedNote}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={isStartingSession}
-                onClick={openOrStartSession}
-                className="px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors cursor-pointer"
-              >
-                {isStartingSession ? 'ආරම්භ වෙමින්...' : 'නව චැට් සෙෂන් එකක් අරඹන්න →'}
-              </button>
-            </div>
-          ) : (
-            /* Active Live Chat Thread */
-            <>
-              <div className="flex-1 overflow-y-auto px-4 py-3 bg-slate-50 space-y-3">
-                {/* Session Started Meta */}
-                {session && (
-                  <div className="text-center text-[11px] text-slate-600 font-medium tabular-nums py-1">
-                    නව සෙෂන් එක ආරම්භ කළේ · {formatChatTime(session.startedAt)}
-                    {!isConnected && ' · Reconnecting...'}
-                  </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {notifPerm !== 'unsupported' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        void requestBrowserNotificationPermission()
+                          .then(setNotifPerm)
+                          .catch(() => {});
+                      } catch {}
+                    }}
+                    title={
+                      notifPerm === 'granted'
+                        ? 'Browser Notifications සක්‍රියයි'
+                        : 'Browser Notifications සක්‍රිය කරන්න'
+                    }
+                    className={`min-w-10 min-h-10 sm:min-w-8 sm:min-h-8 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                      notifPerm === 'granted'
+                        ? 'bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                        : 'bg-white/10 text-amber-300 hover:bg-white/20'
+                    }`}
+                  >
+                    {notifPerm === 'granted' ? (
+                      <Bell className="w-4 h-4" />
+                    ) : (
+                      <BellOff className="w-4 h-4" />
+                    )}
+                  </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setIsOpen(false)}
+                  aria-label="චැට් කවුළුව වසන්න"
+                  title="වසන්න"
+                  className="min-w-10 min-h-10 sm:min-w-8 sm:min-h-8 flex items-center justify-center rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                >
+                  <X className="w-5 h-5 sm:w-4 sm:h-4" />
+                </button>
+              </div>
+            </div>
 
-                {messages.length === 0 ? (
-                  <div className="bg-white border border-slate-200 rounded-xl p-4 text-xs text-slate-600 space-y-1.5">
-                    <div className="font-extrabold text-slate-900">
-                      ආයුබෝවන් {currentUser?.name}!
+            {/* Post-Session Feedback & Rating Mode */}
+            {awaitingFeedbackSession ? (
+              <div className="flex-1 overflow-y-auto p-5 flex flex-col justify-between bg-slate-50">
+                <div className="space-y-4">
+                  <div className="p-3.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 leading-relaxed">
+                    <div className="font-extrabold text-slate-900 mb-1">
+                      චැට් සෙෂන් එක අවසන් කරන ලදී
                     </div>
-                    <p className="leading-relaxed">
-                      ඔබගේ ගැටලුව හෝ විමසීම පහතින් ටයිප් කර යවන්න. අපගේ කණ්ඩායම සජීවීව පිළිතුරු ලබා දෙනු ඇත.
-                    </p>
+                    <span>
+                      ඔබගේ පෞද්ගලිකත්වය සඳහා මෙම සෙෂන් එකේ සම්පූර්ණ චැට් ඉතිහාසය සහ සියලුම PDF / Screenshot ගොනු ඩේටාබේස් එකෙන් ස්ථිරවම ඉවත් කර ඇත.
+                    </span>
                   </div>
-                ) : (
-                  messages.map((m) => {
-                    const isMine = m.senderRole === 'student';
-                    return (
-                      <div
-                        key={m.id}
-                        className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                      >
-                        {!isMine && (
-                          <span className="text-[10px] font-bold text-slate-500 mb-0.5 px-1">
-                            Support Team
-                          </span>
-                        )}
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900">
+                        අපගේ පාරිභෝගික සේවාව කෙසේද?
+                      </h4>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        තරු 1 සිට 5 දක්වා ඔබගේ ඇගයීම ලබා දෙන්න
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-center gap-2 py-2">
+                      {[1, 2, 3, 4, 5].map((starVal) => {
+                        const filled = starVal <= (hoverRating || rating);
+                        return (
+                          <button
+                            key={starVal}
+                            type="button"
+                            onMouseEnter={() => setHoverRating(starVal)}
+                            onMouseLeave={() => setHoverRating(0)}
+                            onClick={() => setRating(starVal)}
+                            aria-label={`Rate ${starVal} stars`}
+                            className="p-2 rounded-lg hover:bg-amber-50 transition-transform hover:scale-110 cursor-pointer"
+                          >
+                            <Star
+                              className={`w-7 h-7 ${
+                                filled ? 'fill-amber-400 text-amber-400' : 'text-slate-300'
+                              }`}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <textarea
+                      value={feedbackText}
+                      onChange={(e) => setFeedbackText(e.target.value)}
+                      rows={3}
+                      maxLength={800}
+                      placeholder="සේවාව පිළිබඳ ඔබගේ අදහස් මෙහි ලියන්න (විකල්ප)..."
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm sm:text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63] resize-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-4 space-y-2 pb-[env(safe-area-inset-bottom,0px)]">
+                  <button
+                    type="button"
+                    disabled={isSubmittingFeedback || rating === 0}
+                    onClick={() => handleSubmitFeedback(false)}
+                    className="w-full py-3 px-4 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {isSubmittingFeedback
+                      ? 'යවමින් පවතී...'
+                      : rating === 0
+                      ? 'කරුණාකර තරු ප්‍රමාණයක් (★) තෝරන්න'
+                      : 'ඇගයීම යවන්න (Submit Feedback)'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmittingFeedback}
+                    onClick={() => handleSubmitFeedback(true)}
+                    className="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 transition-colors cursor-pointer"
+                  >
+                    මගහරින්න (Skip)
+                  </button>
+                </div>
+              </div>
+            ) : !session && feedbackCompletedNote ? (
+              /* Fresh Post-Feedback Screen to Start Brand-New Session */
+              <div className="flex-1 p-6 flex flex-col items-center justify-center text-center bg-slate-50 space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center">
+                  <MessageCircle className="w-6 h-6" />
+                </div>
+                <div className="space-y-1.5">
+                  <h4 className="text-sm font-black text-slate-900">නව සහය සෙෂන් එකක්</h4>
+                  <p className="text-xs text-slate-600 leading-relaxed max-w-xs">
+                    {feedbackCompletedNote}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isStartingSession}
+                  onClick={() => void openOrStartSession()}
+                  className="px-5 py-3 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors cursor-pointer"
+                >
+                  {isStartingSession ? 'ආරම්භ වෙමින්...' : 'නව චැට් සෙෂන් එකක් අරඹන්න →'}
+                </button>
+              </div>
+            ) : (
+              /* Active Live Chat Thread */
+              <>
+                <div className="flex-1 overflow-y-auto overscroll-contain px-3.5 sm:px-4 py-3 bg-slate-50 space-y-3">
+                  {/* Session Started Meta */}
+                  {session && (
+                    <div className="text-center text-[11px] text-slate-600 font-medium tabular-nums py-1">
+                      නව සෙෂන් එක ආරම්භ කළේ · {formatChatTime(session.startedAt)}
+                      {!isConnected && ' · Live Sync Active'}
+                    </div>
+                  )}
+
+                  {messages.length === 0 ? (
+                    <div className="bg-white border border-slate-200 rounded-xl p-4 text-xs text-slate-600 space-y-1.5">
+                      <div className="font-extrabold text-slate-900">
+                        ආයුබෝවන් {currentUser?.name}!
+                      </div>
+                      <p className="leading-relaxed">
+                        ඔබගේ ගැටලුව, Screenshot හෝ PDF ගොනුව පහතින් එක් කර යවන්න. සෙෂන් එක අවසන් කළ පසු සියලුම දත්ත සහ ගොනු ඩේටාබේස් එකෙන් ඉවත් වේ.
+                      </p>
+                    </div>
+                  ) : (
+                    messages.map((m) => {
+                      const isMine = m.senderRole === 'student';
+                      const isImageAtt = Boolean(
+                        m.attachmentData && m.attachmentType?.startsWith('image/')
+                      );
+                      const isPdfAtt = Boolean(
+                        m.attachmentData &&
+                          (m.attachmentType === 'application/pdf' ||
+                            m.attachmentName?.toLowerCase().endsWith('.pdf'))
+                      );
+
+                      return (
                         <div
-                          className={`max-w-[82%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed shadow-2xs break-words whitespace-pre-wrap ${
-                            isMine
-                              ? 'bg-[#092B63] text-white rounded-br-sm'
-                              : 'bg-white text-slate-800 border border-slate-200 rounded-bl-sm'
-                          }`}
+                          key={m.id}
+                          className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                         >
-                          <div>{m.message}</div>
+                          {!isMine && (
+                            <span className="text-[10px] font-bold text-slate-500 mb-0.5 px-1">
+                              Support Team
+                            </span>
+                          )}
                           <div
-                            className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${
-                              isMine ? 'text-blue-100' : 'text-slate-600'
+                            className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed shadow-2xs break-words whitespace-pre-wrap space-y-2 ${
+                              isMine
+                                ? 'bg-[#092B63] text-white rounded-br-sm'
+                                : 'bg-white text-slate-800 border border-slate-200 rounded-bl-sm'
                             }`}
                           >
-                            <span>{formatChatTime(m.createdAt)}</span>
-                            {isMine && (
-                              <span
-                                title={
-                                  m.status === 'read'
-                                    ? 'කියවා ඇත (Read)'
-                                    : m.status === 'delivered'
-                                    ? 'ලැබී ඇත (Online)'
-                                    : 'යවා ඇත (Offline)'
+                            {isImageAtt && m.attachmentData && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewImage({
+                                    src: m.attachmentData!,
+                                    name: m.attachmentName || 'Screenshot',
+                                  })
                                 }
-                                className="inline-flex items-center"
+                                className="relative block rounded-xl overflow-hidden border border-black/10 group cursor-pointer w-full text-left"
                               >
-                                {m.status === 'sent' ? (
-                                  <Check className="w-3.5 h-3.5 text-slate-300" />
-                                ) : m.status === 'delivered' ? (
-                                  <CheckCheck className="w-3.5 h-3.5 text-slate-300" />
-                                ) : (
-                                  <CheckCheck className="w-3.5 h-3.5 text-sky-400" />
-                                )}
-                              </span>
+                                <img
+                                  src={m.attachmentData}
+                                  alt={m.attachmentName || 'Attachment'}
+                                  className="max-h-52 w-full object-cover bg-slate-100"
+                                />
+                                <span className="absolute bottom-1.5 right-1.5 bg-slate-900/75 text-white text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
+                                  <Maximize2 className="w-3 h-3" />
+                                  <span>විශාල කරන්න</span>
+                                </span>
+                              </button>
                             )}
+
+                            {isPdfAtt && m.attachmentData && (
+                              <a
+                                href={getAttachmentDownloadHref(m.attachmentData, m.attachmentName)}
+                                download={m.attachmentName || 'attachment.pdf'}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`flex items-center justify-between gap-2.5 p-2.5 rounded-xl border text-[11px] font-bold transition-colors ${
+                                  isMine
+                                    ? 'bg-white/10 border-white/20 text-white hover:bg-white/20'
+                                    : 'bg-slate-50 border-slate-200 text-[#092B63] hover:bg-slate-100'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <FileText className="w-4 h-4 shrink-0 text-amber-400" />
+                                  <span className="truncate">{m.attachmentName || 'Document.pdf'}</span>
+                                </span>
+                                <Download className="w-4 h-4 shrink-0" />
+                              </a>
+                            )}
+
+                            {m.message && !(m.attachmentData && m.message.startsWith('📎 ')) && (
+                              <div>{m.message}</div>
+                            )}
+
+                            <div
+                              className={`flex items-center justify-end gap-1 text-[10px] tabular-nums ${
+                                isMine ? 'text-blue-100' : 'text-slate-600'
+                              }`}
+                            >
+                              <span>{formatChatTime(m.createdAt)}</span>
+                              {isMine && (
+                                <span
+                                  title={
+                                    m.status === 'read'
+                                      ? 'කියවා ඇත (Read)'
+                                      : m.status === 'delivered'
+                                      ? 'ලැබී ඇත (Online)'
+                                      : 'යවා ඇත (Offline)'
+                                  }
+                                  className="inline-flex items-center"
+                                >
+                                  {m.status === 'sent' ? (
+                                    <Check className="w-3.5 h-3.5 text-slate-300" />
+                                  ) : m.status === 'delivered' ? (
+                                    <CheckCheck className="w-3.5 h-3.5 text-slate-300" />
+                                  ) : (
+                                    <CheckCheck className="w-3.5 h-3.5 text-sky-400" />
+                                  )}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    );
-                  })
-                )}
+                      );
+                    })
+                  )}
 
-                {adminTyping && (
-                  <div className="flex items-start">
-                    <div className="bg-white border border-slate-200 rounded-2xl rounded-bl-sm px-3.5 py-2 text-[11px] font-semibold text-slate-500">
-                      ටයිප් කරමින් පවතී...
+                  {adminTyping && (
+                    <div className="flex items-start">
+                      <div className="bg-white border border-slate-200 rounded-2xl rounded-bl-sm px-3.5 py-2 text-[11px] font-semibold text-slate-500">
+                        ටයිප් කරමින් පවතී...
+                      </div>
                     </div>
+                  )}
+                  <div ref={messagesEndRef} />
+                </div>
+
+                {/* Pending PDF / Screenshot Preview Bar */}
+                {pendingAttachment && (
+                  <div className="px-3 py-2 bg-blue-50 border-t border-blue-200 flex items-center justify-between gap-2 text-xs shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {pendingAttachment.attachmentType.startsWith('image/') ? (
+                        <img
+                          src={pendingAttachment.attachmentData}
+                          alt="Preview"
+                          className="w-9 h-9 rounded-lg object-cover border border-blue-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-[#092B63] text-white flex items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-bold text-[#092B63] truncate">
+                          {pendingAttachment.attachmentName}
+                        </div>
+                        <div className="text-[10px] text-slate-600">
+                          යැවීමට සූදානම් (PDF / Screenshot)
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingAttachment(null)}
+                      aria-label="ගොනුව ඉවත් කරන්න"
+                      className="min-w-8 min-h-8 flex items-center justify-center rounded-lg text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
                   </div>
                 )}
-                <div ref={messagesEndRef} />
-              </div>
 
-              {/* Message Composer */}
-              <form
-                onSubmit={handleSendMessage}
-                className="p-3 bg-white border-t border-slate-200 flex items-center gap-2 shrink-0"
-              >
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => handleDraftChange(e.target.value)}
-                  onBlur={() => emitTyping(false)}
-                  placeholder="ඔබගේ පණිවිඩය ටයිප් කරන්න..."
-                  maxLength={1500}
-                  className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-[#092B63]"
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim()}
-                  aria-label="පණිවිඩය යවන්න"
-                  className="w-10 h-10 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-45 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                {/* Message Composer */}
+                <form
+                  onSubmit={handleSendMessage}
+                  className="p-2.5 sm:p-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.65rem)] sm:pb-3 bg-white border-t border-slate-200 flex items-center gap-1.5 sm:gap-2 shrink-0"
                 >
-                  <Send className="w-4 h-4" />
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,application/pdf,.pdf"
+                    onChange={handleSelectFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={isPreparingAttachment || isSendingMessage}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Screenshot හෝ PDF ගොනුවක් අමුණන්න"
+                    aria-label="Screenshot හෝ PDF අමුණන්න"
+                    className="min-w-11 min-h-11 sm:min-w-10 sm:min-h-10 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {isPreparingAttachment ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#092B63]" />
+                    ) : (
+                      <Paperclip className="w-4 h-4" />
+                    )}
+                  </button>
+                  <input
+                    type="text"
+                    value={draft}
+                    onChange={(e) => handleDraftChange(e.target.value)}
+                    onBlur={() => emitTyping(false)}
+                    placeholder="පණිවිඩය හෝ ගැටලුව ටයිප් කරන්න..."
+                    maxLength={1500}
+                    className="flex-1 min-w-0 min-h-11 sm:min-h-10 px-3 sm:px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm sm:text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-[#092B63]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={(!draft.trim() && !pendingAttachment) || isSendingMessage}
+                    aria-label="පණිවිඩය යවන්න"
+                    className="min-w-11 min-h-11 sm:min-w-10 sm:min-h-10 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-45 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                  >
+                    {isSendingMessage ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Send className="w-4 h-4" />
+                    )}
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Floating Support Trigger Button */}
+        {!isOpen && (
+          <button
+            type="button"
+            onClick={handleToggleChat}
+            aria-label="සජීවී චැට් සහය"
+            className="pointer-events-auto min-h-12 px-4 rounded-full bg-[#092B63] hover:bg-[#164B9B] text-white shadow-xl border border-blue-800 flex items-center gap-2 text-xs font-extrabold transition-transform active:scale-95 cursor-pointer whitespace-nowrap touch-manipulation"
+          >
+            <Headphones className="w-4 h-4 text-amber-300 shrink-0" />
+            <span>සජීවී සහය (Live Chat)</span>
+            {unreadCount > 0 && (
+              <span className="min-w-5 h-5 px-1.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black flex items-center justify-center tabular-nums">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+        )}
+      </div>
+
+      {/* Fullscreen Image Preview Lightbox */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[95] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative max-w-3xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#092B63] text-white flex items-center justify-between gap-3">
+              <span className="text-xs font-bold truncate">{previewImage.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={getAttachmentDownloadHref(previewImage.src, previewImage.name)}
+                  download={previewImage.name}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>බාගන්න</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
                 </button>
-              </form>
-            </>
-          )}
+              </div>
+            </div>
+            <div className="p-3 bg-slate-900 flex items-center justify-center max-h-[78dvh] overflow-auto">
+              <img
+                src={previewImage.src}
+                alt={previewImage.name}
+                className="max-h-[72dvh] w-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
         </div>
       )}
-
-      {/* Floating Support Trigger Button */}
-      <button
-        type="button"
-        onClick={handleToggleChat}
-        aria-label="සජීවී චැට් සහය"
-        className="h-11 sm:h-12 px-3.5 sm:px-4 rounded-full bg-[#092B63] hover:bg-[#164B9B] text-white shadow-xl border border-blue-800 flex items-center gap-2 sm:gap-2.5 text-xs font-extrabold transition-transform active:scale-95 cursor-pointer whitespace-nowrap max-w-full"
-      >
-        <Headphones className="w-4 h-4 text-amber-300 shrink-0" />
-        <span>සජීවී සහය (Live Chat)</span>
-        {unreadCount > 0 && (
-          <span className="min-w-5 h-5 px-1.5 rounded-full bg-amber-400 text-slate-950 text-[11px] font-black flex items-center justify-center tabular-nums">
-            {unreadCount}
-          </span>
-        )}
-      </button>
-    </div>
+    </>,
+    document.body
   );
 };

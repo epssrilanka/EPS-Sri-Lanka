@@ -12,6 +12,7 @@ import {
   X,
   FileQuestion,
   Search,
+  LifeBuoy,
 } from 'lucide-react';
 
 export const Header: React.FC = () => {
@@ -26,7 +27,7 @@ export const Header: React.FC = () => {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const handleNav = (view: 'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio') => {
+  const handleNav = (view: 'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'support') => {
     setActiveView(view);
     setMobileMenuOpen(false);
   };
@@ -109,6 +110,15 @@ export const Header: React.FC = () => {
                   <BookOpen className="w-4 h-4 text-blue-600" />
                   <span>පොත් & ශබ්ද</span>
                 </button>
+                <button
+                  onClick={() => handleNav('support')}
+                  className={`hover:text-[#092B63] transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                    activeView === 'support' ? 'text-[#092B63] font-bold border-b-2 border-[#092B63] pb-1' : ''
+                  }`}
+                >
+                  <LifeBuoy className="w-4 h-4 text-rose-600" />
+                  <span>Support</span>
+                </button>
               </>
             ) : (
               <>
@@ -172,6 +182,15 @@ export const Header: React.FC = () => {
                 >
                   පැකේජ
                 </a>
+                <button
+                  onClick={() => handleNav('support')}
+                  className={`hover:text-[#092B63] transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                    activeView === 'support' ? 'text-[#092B63] font-bold border-b-2 border-[#092B63] pb-1' : ''
+                  }`}
+                >
+                  <LifeBuoy className="w-4 h-4 text-rose-600" />
+                  <span>Support</span>
+                </button>
               </>
             )}
           </nav>
@@ -311,6 +330,13 @@ export const Header: React.FC = () => {
             >
               <BookOpen className="w-4 h-4 text-blue-600" />
               <span>නොමිලේ පොත් & Audio Pack</span>
+            </button>
+            <button
+              onClick={() => handleNav('support')}
+              className="w-full text-left px-3 py-2 font-medium text-slate-800 hover:bg-slate-50 rounded flex items-center gap-2"
+            >
+              <LifeBuoy className="w-4 h-4 text-rose-600" />
+              <span>Support &amp; පැමිණිලි</span>
             </button>
 
             {currentUser && (

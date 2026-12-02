@@ -306,6 +306,9 @@ export interface SupportChatMessage {
   senderId: string;
   senderName: string;
   message: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentData?: string;
   status: SupportChatMessageStatus;
   createdAt: string;
   deliveredAt?: string;
@@ -345,5 +348,23 @@ export interface SupportChatFeedback {
   rating: number | null;
   feedbackText?: string;
   skipped: boolean;
+  createdAt: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  studentId?: string;
+  studentUsername?: string;
+  fullName: string;
+  nic: string;
+  whatsapp: string;
+  email: string;
+  title: string;
+  description: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentData?: string;
+  packageTier: PackageTier;
+  status: 'open' | 'ended';
   createdAt: string;
 }

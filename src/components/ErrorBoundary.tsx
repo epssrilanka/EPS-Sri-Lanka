@@ -1,4 +1,5 @@
 import React from 'react';
+import { isDynamicImportError, triggerGuardedChunkReload } from '../utils/lazyWithRetry';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -21,6 +22,9 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   componentDidCatch(error: unknown) {
     console.error('[App ErrorBoundary]', error);
+    if (isDynamicImportError(error)) {
+      triggerGuardedChunkReload('boundary');
+    }
   }
 
   private handleReload = () => {

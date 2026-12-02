@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import {
   PackageTier,
   STUDY_RESOURCE_CATEGORIES,
@@ -6,6 +7,7 @@ import {
   inferStudyResourceCategory,
 } from '../types';
 import {
+  ArrowRight,
   BookOpen,
   Download,
   Eye,
@@ -34,8 +36,9 @@ import {
   probeAudioTracksCached,
   scoreAudioTrackMatch,
 } from './EmbeddedAudioPlayer';
-const PdfViewerModal = lazy(() =>
-  import('./PdfViewerModal').then((m) => ({ default: m.PdfViewerModal }))
+const PdfViewerModal = lazyWithRetry(
+  () => import('./PdfViewerModal').then((m) => ({ default: m.PdfViewerModal })),
+  'PdfViewerModal'
 );
 
 const safeNaturalCompare = (() => {
@@ -61,6 +64,7 @@ export const FreeResourcesSection: React.FC = () => {
     studyResources,
     currentUser,
     activeView,
+    setActiveView,
     canDownloadPaidContent,
     setNotification,
     setSelectedCheckoutPackage,
@@ -84,7 +88,20 @@ export const FreeResourcesSection: React.FC = () => {
   } | null>(null);
 
   const isStudentView = currentUser?.role === 'student' && activeView !== 'home';
+  const isHomepagePreview = activeView === 'home' && currentUser?.role !== 'student';
   const studentTier: PackageTier = currentUser?.packageTier || 'free';
+
+  // Sync jumped category when user clicks one of the 3 homepage book category thumbnails
+  useEffect(() => {
+    if (isHomepagePreview || typeof window === 'undefined') return;
+    try {
+      const jumpedCategory = window.sessionStorage.getItem('eps_books_category_jump');
+      if (jumpedCategory) {
+        setSelectedCategory(jumpedCategory);
+        window.sessionStorage.removeItem('eps_books_category_jump');
+      }
+    } catch {}
+  }, [activeView, isHomepagePreview]);
 
   const { unlockedResources, lockedResources } = useMemo(() => {
     const activeOnly = studyResources.filter((r) => r.isActive);
@@ -103,7 +120,7 @@ export const FreeResourcesSection: React.FC = () => {
 
   // Defer PDF worker pre-warming cleanly on desktop / non-mobile devices so mobile page load stays lightweight
   useEffect(() => {
-    if (unlockedResources.length === 0 || typeof window === 'undefined') return;
+    if (isHomepagePreview || unlockedResources.length === 0 || typeof window === 'undefined') return;
     const isNarrowMobile = typeof window.innerWidth === 'number' && window.innerWidth < 768;
     const saveData = Boolean(
       (navigator as unknown as { connection?: { saveData?: boolean } }).connection?.saveData
@@ -132,10 +149,11 @@ export const FreeResourcesSection: React.FC = () => {
     }, 1200);
 
     return () => window.clearTimeout(timer);
-  }, [unlockedResources]);
+  }, [unlockedResources, isHomepagePreview]);
 
   // Background-probe all audio collections (Drive ZIPs & Drive Folders) so typing in Search works across all devices even before scrolling to cards
   useEffect(() => {
+    if (isHomepagePreview) return;
     let cancelled = false;
     const probeTargets = unlockedResources
       .map((res) => ({ res, cleanAudioUrl: extractCleanMediaUrl(res.audioUrl) }))
@@ -175,7 +193,7 @@ export const FreeResourcesSection: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [unlockedResources]);
+  }, [unlockedResources, isHomepagePreview]);
 
   const isProbingAnyAudio = Object.keys(probingResourceIds).length > 0;
 
@@ -464,6 +482,233 @@ export const FreeResourcesSection: React.FC = () => {
     return <FolderOpen className="w-4 h-4 text-slate-700" />;
   };
 
+  // Build top 3 homepage featured book category cards with thumbnail artwork
+  const homepageFeaturedCategories = useMemo(() => {
+    const byCat = new Map<string, StudyResource[]>();
+    for (const res of unlockedResources) {
+      const cat = inferStudyResourceCategory(res);
+      const list = byCat.get(cat) || [];
+      list.push(res);
+      byCat.set(cat, list);
+    }
+
+    const priorityOrder = [
+      'පෙළපොත් (Standard Textbooks)',
+      'ව්‍යාකරණ සහ වචන (Grammar & Vocabulary)',
+      'විභාග ප්‍රශ්න පත්‍ර (Past & Model Papers)',
+      'ශ්‍රව්‍ය පුහුණු (Listening & Audio)',
+      'වැඩබිම් සහ වෙනත් (Workplace & Other)',
+    ];
+
+    const sortedNames: string[] = [];
+    for (const p of priorityOrder) {
+      if ((byCat.get(p) || []).length > 0) sortedNames.push(p);
+    }
+    for (const k of byCat.keys()) {
+      if (!sortedNames.includes(k)) sortedNames.push(k);
+    }
+
+    const metaForCategory = (catName: string) => {
+      if (catName.includes('පෙළපොත්') || catName.includes('Textbooks')) {
+        return {
+          variant: 'textbooks' as const,
+          sinhalaTitle: 'නිල EPS-TOPIK පෙළපොත් සහ ශබ්ද පට',
+          englishSubtitle: 'Standard Textbooks & Audio',
+          description:
+            'HRD Korea නිල පෙළපොත් (Book 1 & Book 2) සමඟ සම්පූර්ණ සවන්දීමේ ශබ්ද පට එකතුව.',
+        };
+      }
+      if (catName.includes('ව්‍යාකරණ') || catName.includes('Grammar')) {
+        return {
+          variant: 'grammar' as const,
+          sinhalaTitle: 'ව්‍යාකරණ, සමාන පද සහ වචන පොත්',
+          englishSubtitle: 'Grammar, Synonyms & Vocabulary',
+          description:
+            'සරල සිංහල පැහැදිලි කිරීම් සහිත කොරියානු ව්‍යාකරණ නීති, සමාන/විරුද්ධ පද සහ වචන මාලා.',
+        };
+      }
+      if (catName.includes('ශ්‍රව්‍ය') || catName.includes('Listening')) {
+        return {
+          variant: 'audio' as const,
+          sinhalaTitle: 'ශ්‍රව්‍ය පුහුණු සහ ශබ්ද පට එකතුව',
+          englishSubtitle: 'Listening & Audio Training',
+          description:
+            'පාඩම් 60ට අදාළ පැහැදිලි කොරියානු ශබ්ද පට සහ සවන්දීමේ පුහුණු අභ්‍යාස.',
+        };
+      }
+      return {
+        variant: 'papers' as const,
+        sinhalaTitle: 'විභාග ප්‍රශ්න පත්‍ර සහ වැඩබිම් පොත්',
+        englishSubtitle: 'Exam Papers & Workplace Guides',
+        description:
+          'ප්‍රස්ථාර, දැන්වීම් පුවරු, කර්මාන්තශාලා සංඥා සහ UBT අනුමාන ප්‍රශ්න පත්‍ර පොත්.',
+      };
+    };
+
+    return sortedNames.slice(0, 3).map((catName) => {
+      const items = [...(byCat.get(catName) || [])].sort((a, b) =>
+        safeNaturalCompare(a.title, b.title)
+      );
+      const audioCount = items.filter((item) => Boolean(item.audioUrl)).length;
+      return {
+        category: catName,
+        items,
+        audioCount,
+        ...metaForCategory(catName),
+      };
+    });
+  }, [unlockedResources]);
+
+  const handleOpenBooksLibrary = (categoryFilter: string = 'ALL') => {
+    try {
+      if (categoryFilter === 'ALL') {
+        window.sessionStorage.removeItem('eps_books_category_jump');
+      } else {
+        window.sessionStorage.setItem('eps_books_category_jump', categoryFilter);
+      }
+    } catch {}
+    setSelectedCategory(categoryFilter);
+    setActiveView('books');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const renderCategoryThumbnail = (variant: 'textbooks' | 'grammar' | 'papers' | 'audio') => {
+    if (variant === 'textbooks') {
+      return (
+        <div className="aspect-[16/10] w-full rounded-xl overflow-hidden bg-gradient-to-br from-[#092B63] via-[#123D85] to-[#1D4ED8] relative p-5 flex items-center justify-between text-white">
+          <div className="absolute -right-8 -top-8 w-36 h-36 rounded-full bg-white/10 pointer-events-none" />
+          <div className="space-y-1.5 z-10 max-w-[58%]">
+            <div className="text-[11px] font-bold tracking-wider uppercase text-amber-300">
+              표준교재 1 &amp; 2
+            </div>
+            <div className="text-lg font-black leading-tight">
+              EPS-TOPIK
+              <br />
+              Textbooks
+            </div>
+            <div className="text-[11px] text-blue-100">PDF + MP3 Audio</div>
+          </div>
+          <svg
+            viewBox="0 0 120 96"
+            className="w-28 h-24 shrink-0 z-10 drop-shadow-md"
+            aria-hidden="true"
+          >
+            <rect x="14" y="14" width="46" height="64" rx="5" fill="#F8FAFC" />
+            <rect x="14" y="14" width="9" height="64" rx="2" fill="#C51D3A" />
+            <rect x="28" y="25" width="24" height="5" rx="2" fill="#092B63" />
+            <rect x="28" y="34" width="18" height="3.5" rx="1.5" fill="#94A3B8" />
+            <text x="29" y="57" fontSize="14" fontWeight="800" fill="#092B63">가나다</text>
+
+            <rect x="52" y="22" width="48" height="62" rx="5" fill="#FFFFFF" stroke="#DBEAFE" strokeWidth="1.5" />
+            <rect x="52" y="22" width="9" height="62" rx="2" fill="#F59E0B" />
+            <rect x="66" y="33" width="26" height="5" rx="2" fill="#092B63" />
+            <rect x="66" y="42" width="20" height="3.5" rx="1.5" fill="#94A3B8" />
+            <circle cx="80" cy="64" r="10" fill="#EFF6FF" />
+            <path d="M77 60v8l7-4-7-4z" fill="#092B63" />
+          </svg>
+        </div>
+      );
+    }
+
+    if (variant === 'grammar') {
+      return (
+        <div className="aspect-[16/10] w-full rounded-xl overflow-hidden bg-gradient-to-br from-amber-600 via-orange-600 to-rose-700 relative p-5 flex items-center justify-between text-white">
+          <div className="absolute -right-8 -top-8 w-36 h-36 rounded-full bg-white/10 pointer-events-none" />
+          <div className="space-y-1.5 z-10 max-w-[58%]">
+            <div className="text-[11px] font-bold tracking-wider uppercase text-amber-100">
+              문법 &amp; 어휘 마스터
+            </div>
+            <div className="text-lg font-black leading-tight">
+              Grammar &amp;
+              <br />
+              Vocabulary
+            </div>
+            <div className="text-[11px] text-amber-50">Sinhala Explanations</div>
+          </div>
+          <svg
+            viewBox="0 0 120 96"
+            className="w-28 h-24 shrink-0 z-10 drop-shadow-md"
+            aria-hidden="true"
+          >
+            <rect x="18" y="16" width="66" height="58" rx="6" fill="#FFFBEB" />
+            <rect x="18" y="16" width="12" height="58" rx="2" fill="#78350F" />
+            <rect x="37" y="27" width="38" height="5" rx="2" fill="#B45309" />
+            <rect x="37" y="37" width="32" height="4" rx="2" fill="#D97706" opacity="0.6" />
+            <rect x="37" y="45" width="28" height="4" rx="2" fill="#D97706" opacity="0.45" />
+            <circle cx="88" cy="62" r="16" fill="#FFFFFF" />
+            <text x="77" y="67" fontSize="13" fontWeight="800" fill="#B45309">문법</text>
+          </svg>
+        </div>
+      );
+    }
+
+    if (variant === 'audio') {
+      return (
+        <div className="aspect-[16/10] w-full rounded-xl overflow-hidden bg-gradient-to-br from-indigo-700 via-violet-700 to-slate-900 relative p-5 flex items-center justify-between text-white">
+          <div className="space-y-1.5 z-10 max-w-[58%]">
+            <div className="text-[11px] font-bold tracking-wider uppercase text-indigo-200">
+              듣기 연습 60과
+            </div>
+            <div className="text-lg font-black leading-tight">
+              Listening
+              <br />
+              Audio Pack
+            </div>
+            <div className="text-[11px] text-indigo-100">Native Korean Audio</div>
+          </div>
+          <svg
+            viewBox="0 0 120 96"
+            className="w-28 h-24 shrink-0 z-10 drop-shadow-md"
+            aria-hidden="true"
+          >
+            <path
+              d="M32 54v-6a28 28 0 0 1 56 0v6"
+              fill="none"
+              stroke="#FFFFFF"
+              strokeWidth="6"
+              strokeLinecap="round"
+            />
+            <rect x="24" y="48" width="14" height="26" rx="6" fill="#FBBF24" />
+            <rect x="82" y="48" width="14" height="26" rx="6" fill="#FBBF24" />
+            <rect x="46" y="46" width="5" height="22" rx="2.5" fill="#A5B4FC" />
+            <rect x="57" y="38" width="5" height="30" rx="2.5" fill="#FFFFFF" />
+            <rect x="68" y="48" width="5" height="20" rx="2.5" fill="#A5B4FC" />
+          </svg>
+        </div>
+      );
+    }
+
+    return (
+      <div className="aspect-[16/10] w-full rounded-xl overflow-hidden bg-gradient-to-br from-emerald-700 via-teal-700 to-slate-900 relative p-5 flex items-center justify-between text-white">
+        <div className="absolute -right-8 -top-8 w-36 h-36 rounded-full bg-white/10 pointer-events-none" />
+        <div className="space-y-1.5 z-10 max-w-[58%]">
+          <div className="text-[11px] font-bold tracking-wider uppercase text-emerald-200">
+            기출 &amp; 모의고사
+          </div>
+          <div className="text-lg font-black leading-tight">
+            Exam Papers
+            <br />
+            &amp; Guides
+          </div>
+          <div className="text-[11px] text-emerald-50">Signs, Graphs &amp; Mock PDFs</div>
+        </div>
+        <svg
+          viewBox="0 0 120 96"
+          className="w-28 h-24 shrink-0 z-10 drop-shadow-md"
+          aria-hidden="true"
+        >
+          <rect x="24" y="14" width="60" height="68" rx="6" fill="#FFFFFF" />
+          <rect x="33" y="25" width="32" height="5" rx="2" fill="#047857" />
+          <rect x="33" y="36" width="42" height="4" rx="2" fill="#94A3B8" />
+          <rect x="33" y="46" width="38" height="4" rx="2" fill="#94A3B8" />
+          <rect x="33" y="56" width="28" height="4" rx="2" fill="#94A3B8" />
+          <circle cx="84" cy="64" r="15" fill="#F59E0B" />
+          <path d="M78 64l4 4 8-9" fill="none" stroke="#FFFFFF" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </div>
+    );
+  };
+
   return (
     <section className="py-16 bg-white border-b border-slate-200" id="resources">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
@@ -481,15 +726,85 @@ export const FreeResourcesSection: React.FC = () => {
               EPS-TOPIK PDF පොත් සහ අදාළ ශබ්ද පට (Books & Audio)
             </h2>
             <p className="text-slate-600 text-sm">
-              සියලුම පෙළපොත්, ව්‍යාකරණ, ප්‍රශ්න පත්‍ර සහ ශ්‍රවණ ගොනු කාණ්ඩ අනුව පහතින් සොයාගෙන කියවීමට සහ සවන් දීමට හැකිය.
+              {isHomepagePreview
+                ? 'ප්‍රධාන EPS-TOPIK පොත් වර්ග 3 ක් පහතින් දැක්වේ. සියලුම PDF පොත්, ශ්‍රව්‍ය ගොනු සහ පාඩම් බැලීමට See More ක්ලික් කරන්න.'
+                : 'සියලුම පෙළපොත්, ව්‍යාකරණ, ප්‍රශ්න පත්‍ර සහ ශ්‍රවණ ගොනු කාණ්ඩ අනුව පහතින් සොයාගෙන කියවීමට සහ සවන් දීමට හැකිය.'}
               {!canDownloadPaidContent &&
                 ' (PDF හා ශබ්ද ගොනු Download කිරීම සඳහා Silver, Gold හෝ Premium පැකේජයක් අවශ්‍ය වේ.)'}
             </p>
           </div>
 
-          {/* Search Bar + Category Filter Bar + Instant Audio Result */}
-          {unlockedResources.length > 0 && (
-            <div className="max-w-5xl mx-auto mb-9 space-y-4">
+          {isHomepagePreview ? (
+            /* HOMEPAGE COMPACT VIEW: 3 Main Book Categories with Thumbnails + See More Button */
+            <div className="max-w-6xl mx-auto space-y-8">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                {homepageFeaturedCategories.map((catItem) => (
+                  <button
+                    key={catItem.category}
+                    type="button"
+                    onClick={() => handleOpenBooksLibrary(catItem.category)}
+                    className="text-left bg-white rounded-2xl border border-slate-200 hover:border-[#092B63]/40 shadow-sm hover:shadow-lg transition-all p-4 sm:p-5 flex flex-col justify-between gap-4 group cursor-pointer"
+                  >
+                    <div className="space-y-4">
+                      {renderCategoryThumbnail(catItem.variant)}
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#092B63]">
+                          <span className="uppercase tracking-wider">{catItem.englishSubtitle}</span>
+                          <span className="tabular-nums text-slate-600">
+                            PDF {catItem.items.length}ක්
+                            {catItem.audioCount > 0 ? ` · Audio ${catItem.audioCount}` : ''}
+                          </span>
+                        </div>
+                        <h3 className="text-base sm:text-lg font-black text-slate-900 group-hover:text-[#092B63] transition-colors leading-snug">
+                          {catItem.sinhalaTitle}
+                        </h3>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {catItem.description}
+                        </p>
+                      </div>
+
+                      {/* Sample included book titles */}
+                      <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                        {catItem.items.slice(0, 2).map((book) => (
+                          <div
+                            key={book.id}
+                            className="flex items-center gap-2 text-xs font-semibold text-slate-700 truncate"
+                          >
+                            <BookOpen className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
+                            <span className="truncate">{book.title}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 flex items-center justify-between text-xs font-extrabold text-[#092B63] group-hover:text-[#164B9B]">
+                      <span>මෙම කාණ්ඩයේ පොත් බලන්න</span>
+                      <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => handleOpenBooksLibrary('ALL')}
+                  className="px-7 py-3.5 rounded-2xl bg-[#092B63] hover:bg-[#164B9B] text-white text-sm font-extrabold shadow-md hover:shadow-lg transition-all inline-flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+                >
+                  <BookOpen className="w-4 h-4 text-amber-300" />
+                  <span>
+                    See More · සියලුම පොත් සහ ශබ්ද පට බලන්න ({unlockedResources.length})
+                  </span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Search Bar + Category Filter Bar + Instant Audio Result */}
+              {unlockedResources.length > 0 && (
+                <div className="max-w-5xl mx-auto mb-9 space-y-4">
               <div className="max-w-3xl mx-auto relative">
                 <Search className="w-4 h-4 text-[#092B63] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
@@ -906,6 +1221,8 @@ export const FreeResourcesSection: React.FC = () => {
                 ))}
               </div>
             </div>
+          )}
+            </>
           )}
         </div>
       </div>

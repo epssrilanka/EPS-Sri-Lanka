@@ -7,16 +7,22 @@ import {
   CheckCheck,
   Clock,
   Crown,
+  Download,
+  FileText,
   GraduationCap,
   Headphones,
+  Loader2,
   Mail,
+  Maximize2,
   MessageSquare,
+  Paperclip,
   Phone,
   Power,
   Search,
   Send,
   Star,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type {
@@ -31,6 +37,12 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserNotification,
 } from '../utils/browserNotifications';
+import {
+  getAttachmentDownloadHref,
+  prepareSupportAttachment,
+  uploadSupportAttachmentToStorage,
+  type PreparedAttachment,
+} from '../utils/chatAttachments';
 
 interface PresenceEntry {
   isOnline: boolean;
@@ -73,7 +85,11 @@ export interface AdminSupportChatState {
   totalUnread: number;
   notifPerm: NotificationPermission | 'unsupported';
   requestNotifications: () => Promise<void>;
-  sendReply: (sessionId: string, text: string) => void;
+  sendReply: (
+    sessionId: string,
+    text: string,
+    attachment?: PreparedAttachment | null
+  ) => Promise<void>;
   emitTyping: (sessionId: string, isTyping: boolean) => void;
   markSessionRead: (sessionId: string) => void;
   endSession: (sessionId: string) => Promise<void>;
@@ -129,11 +145,55 @@ export function useAdminSupportChat(options: {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'messages:read', sessionId }));
+    } else {
+      fetch(`/api/chat/session/${encodeURIComponent(sessionId)}/read`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ readerRole: 'admin' }),
+      }).catch(() => {});
     }
     setSessions((prev) =>
       prev.map((s) => (s.id === sessionId ? { ...s, unreadForAdmin: 0 } : s))
     );
   }, []);
+
+  const fetchAdminBootstrap = useCallback(async () => {
+    if (!enabled) return;
+    try {
+      const res = await fetch('/api/chat/admin/bootstrap', {
+        headers: { 'x-admin-id': adminId || 'admin_master' },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.ok) return;
+      const incomingSessions: SupportChatSession[] = Array.isArray(data.sessions)
+        ? data.sessions
+        : [];
+      setSessions(incomingSessions);
+      setMessagesBySession(data.messagesBySession || {});
+      setFeedbackList(Array.isArray(data.feedbackList) ? data.feedbackList : []);
+      setStudentsPresence(data.studentsPresence || {});
+      if (!selectedSessionIdRef.current && incomingSessions.length > 0) {
+        setSelectedSessionId(incomingSessions[0].id);
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, [enabled, adminId]);
+
+  // Initial REST bootstrap + fallback polling when WS is disconnected
+  useEffect(() => {
+    if (!enabled) return;
+    void fetchAdminBootstrap();
+  }, [enabled, fetchAdminBootstrap]);
+
+  useEffect(() => {
+    if (!enabled || isConnected) return;
+    const poll = setInterval(() => {
+      void fetchAdminBootstrap();
+    }, 3500);
+    return () => clearInterval(poll);
+  }, [enabled, isConnected, fetchAdminBootstrap]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -422,9 +482,23 @@ export function useAdminSupportChat(options: {
   }, [isViewingChatTab, selectedSessionId, messagesBySession, sessions, markSessionRead]);
 
   const sendReply = useCallback(
-    (sessionId: string, text: string) => {
+    async (sessionId: string, text: string, attachment?: PreparedAttachment | null) => {
       const clean = text.trim();
-      if (!clean || !sessionId) return;
+      if ((!clean && !attachment) || !sessionId) return;
+
+      let uploadedAtt = attachment;
+      if (attachment && attachment.attachmentData.startsWith('data:')) {
+        try {
+          uploadedAtt = await uploadSupportAttachmentToStorage({
+            folder: 'live-chat',
+            entityId: sessionId,
+            prepared: attachment,
+          });
+        } catch {
+          uploadedAtt = attachment;
+        }
+      }
+
       const ws = wsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(
@@ -434,8 +508,41 @@ export function useAdminSupportChat(options: {
             message: clean,
             senderId: adminId || 'admin',
             senderName: adminName || 'EPS Sri Lanka Support',
+            attachmentName: uploadedAtt?.attachmentName,
+            attachmentType: uploadedAtt?.attachmentType,
+            attachmentData: uploadedAtt?.attachmentData,
           })
         );
+        return;
+      }
+
+      // HTTP REST fallback when WS isn't open
+      const res = await fetch('/api/chat/message/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-id': adminId || 'admin_master',
+        },
+        body: JSON.stringify({
+          senderRole: 'admin',
+          sessionId,
+          senderId: adminId || 'admin_master',
+          senderName: adminName || 'EPS Sri Lanka Support',
+          message: clean,
+          attachmentName: uploadedAtt?.attachmentName,
+          attachmentType: uploadedAtt?.attachmentType,
+          attachmentData: uploadedAtt?.attachmentData,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.message) {
+          setMessagesBySession((prev) => {
+            const existing = prev[sessionId] || [];
+            if (existing.some((m) => m.id === data.message.id)) return prev;
+            return { ...prev, [sessionId]: [...existing, data.message] };
+          });
+        }
       }
     },
     [adminId, adminName]
@@ -465,7 +572,9 @@ export function useAdminSupportChat(options: {
         delete copy[sessionId];
         return copy;
       });
-      setNotification('චැට් සෙෂන් එක අවසන් කර සියලුම චැට් ඉතිහාසය ඩේටාබේස් එකෙන් ඉවත් කරන ලදී.');
+      setNotification(
+        'චැට් සෙෂන් එක අවසන් කර සියලුම චැට් ඉතිහාසය සහ PDF/Screenshot ගොනු ඩේටාබේස් එකෙන් ඉවත් කරන ලදී.'
+      );
     },
     [adminId, setNotification]
   );
@@ -499,7 +608,7 @@ interface AdminSupportChatPanelProps {
 }
 
 export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ chatState }) => {
-  const { users, examAttempts, orders, studentHasVideoAccess } = useApp();
+  const { users, examAttempts, orders, studentHasVideoAccess, setNotification } = useApp();
   const {
     isConnected,
     sessions,
@@ -519,9 +628,15 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
   const [subMode, setSubMode] = useState<'chats' | 'feedback'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
   const [replyDraft, setReplyDraft] = useState('');
+  const [pendingAttachment, setPendingAttachment] = useState<PreparedAttachment | null>(null);
+  const [isPreparingAttachment, setIsPreparingAttachment] = useState(false);
+  const [isSendingReply, setIsSendingReply] = useState(false);
+  const [previewImage, setPreviewImage] = useState<{ src: string; name: string } | null>(null);
+
   const [showProfilePane, setShowProfilePane] = useState(true);
   const [isEndingSession, setIsEndingSession] = useState(false);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTypingSentRef = useRef(0);
@@ -537,7 +652,6 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
             s.studentPackageTier.toLowerCase().includes(q)
         );
     return [...list].sort((a, b) => {
-      // Prioritize unread / premium requests at top
       const aPrem = a.studentPackageTier === 'premium' ? 1 : 0;
       const bPrem = b.studentPackageTier === 'premium' ? 1 : 0;
       if (a.unreadForAdmin !== b.unreadForAdmin) {
@@ -615,13 +729,36 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
     }, 2000);
   };
 
-  const handleSendReply = (e: React.FormEvent) => {
+  const handleSelectAttachment = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsPreparingAttachment(true);
+    try {
+      const prepared = await prepareSupportAttachment(file);
+      setPendingAttachment(prepared);
+    } catch (err: any) {
+      setNotification(
+        err?.message || 'PDF හෝ Screenshot ගොනුව සැකසීමේදී දෝෂයක් ඇති විය.'
+      );
+    } finally {
+      setIsPreparingAttachment(false);
+    }
+  };
+
+  const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSession || !replyDraft.trim()) return;
+    if (!selectedSession || (!replyDraft.trim() && !pendingAttachment) || isSendingReply) return;
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     emitTyping(selectedSession.id, false);
-    sendReply(selectedSession.id, replyDraft);
-    setReplyDraft('');
+    setIsSendingReply(true);
+    try {
+      await sendReply(selectedSession.id, replyDraft, pendingAttachment);
+      setReplyDraft('');
+      setPendingAttachment(null);
+    } finally {
+      setIsSendingReply(false);
+    }
   };
 
   const handleEndSelectedSession = async () => {
@@ -662,14 +799,14 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
             <span>සජීවී පාරිභෝගික සහය මධ්‍යස්ථානය (Live Support Console)</span>
           </h3>
           <p className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2">
-            <span>පැකේජ ලබාගත් සිසුන් සමඟ සජීවීව සම්බන්ධ වී සහය දෙන්න.</span>
+            <span>Silver, Gold, Premium හා වීඩියෝ පැකේජ ලබාගත් සිසුන් සමඟ සජීවීව සම්බන්ධ වන්න.</span>
             <span>·</span>
             <span
               className={`font-bold ${
                 isConnected ? 'text-emerald-700' : 'text-amber-700'
               }`}
             >
-              {isConnected ? 'WebSocket සම්බන්ධයි (Online)' : 'සම්බන්ධ වෙමින්...'}
+              {isConnected ? 'WebSocket සම්බන්ධයි (Online)' : 'Live Sync Active'}
             </span>
           </p>
         </div>
@@ -893,6 +1030,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                               }`}
                             >
                               {sess.studentPackageTier}
+                              {sess.hasVideoPackageAccess ? ' + Video' : ''}
                             </span>
                           </div>
                         </div>
@@ -1024,21 +1162,76 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                   ) : (
                     selectedMessages.map((m) => {
                       const isAdmin = m.senderRole === 'admin';
+                      const isImageAtt = Boolean(
+                        m.attachmentData && m.attachmentType?.startsWith('image/')
+                      );
+                      const isPdfAtt = Boolean(
+                        m.attachmentData &&
+                          (m.attachmentType === 'application/pdf' ||
+                            m.attachmentName?.toLowerCase().endsWith('.pdf'))
+                      );
+
                       return (
                         <div
                           key={m.id}
                           className={`flex flex-col ${isAdmin ? 'items-end' : 'items-start'}`}
                         >
                           <div
-                            className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed break-words whitespace-pre-wrap shadow-2xs ${
+                            className={`max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed break-words whitespace-pre-wrap shadow-2xs space-y-2 ${
                               isAdmin
                                 ? 'bg-[#092B63] text-white rounded-br-sm'
                                 : 'bg-white text-slate-900 border border-slate-200 rounded-bl-sm'
                             }`}
                           >
-                            <div>{m.message}</div>
+                            {isImageAtt && m.attachmentData && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPreviewImage({
+                                    src: m.attachmentData!,
+                                    name: m.attachmentName || 'Screenshot',
+                                  })
+                                }
+                                className="relative block rounded-xl overflow-hidden border border-black/10 cursor-pointer w-full text-left"
+                              >
+                                <img
+                                  src={m.attachmentData}
+                                  alt={m.attachmentName || 'Screenshot'}
+                                  className="max-h-56 w-full object-cover bg-slate-100"
+                                />
+                                <span className="absolute bottom-1.5 right-1.5 bg-slate-900/75 text-white text-[10px] font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
+                                  <Maximize2 className="w-3 h-3" />
+                                  <span>විශාල කරන්න</span>
+                                </span>
+                              </button>
+                            )}
+
+                            {isPdfAtt && m.attachmentData && (
+                              <a
+                                href={getAttachmentDownloadHref(m.attachmentData, m.attachmentName)}
+                                download={m.attachmentName || 'attachment.pdf'}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={`flex items-center justify-between gap-2.5 p-2.5 rounded-xl border text-[11px] font-bold transition-colors ${
+                                  isAdmin
+                                    ? 'bg-white/10 border-white/20 text-white hover:bg-white/20'
+                                    : 'bg-slate-50 border-slate-200 text-[#092B63] hover:bg-slate-100'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <FileText className="w-4 h-4 shrink-0 text-amber-500" />
+                                  <span className="truncate">{m.attachmentName || 'Document.pdf'}</span>
+                                </span>
+                                <Download className="w-4 h-4 shrink-0" />
+                              </a>
+                            )}
+
+                            {m.message && !(m.attachmentData && m.message.startsWith('📎 ')) && (
+                              <div>{m.message}</div>
+                            )}
+
                             <div
-                              className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${
+                              className={`flex items-center justify-end gap-1 text-[10px] tabular-nums ${
                                 isAdmin ? 'text-blue-200' : 'text-slate-500'
                               }`}
                             >
@@ -1080,11 +1273,60 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                   <div ref={messagesEndRef} />
                 </div>
 
+                {/* Pending Attachment Bar */}
+                {pendingAttachment && (
+                  <div className="px-3.5 py-2 bg-blue-50 border-t border-blue-200 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {pendingAttachment.attachmentType.startsWith('image/') ? (
+                        <img
+                          src={pendingAttachment.attachmentData}
+                          alt="Preview"
+                          className="w-9 h-9 rounded-lg object-cover border border-blue-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-[#092B63] text-white flex items-center justify-center shrink-0">
+                          <FileText className="w-4 h-4" />
+                        </div>
+                      )}
+                      <span className="font-bold text-[#092B63] truncate">
+                        {pendingAttachment.attachmentName}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPendingAttachment(null)}
+                      className="p-1.5 rounded-lg text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+
                 {/* Admin Reply Form */}
                 <form
                   onSubmit={handleSendReply}
                   className="p-3 bg-white border-t border-slate-200 flex items-center gap-2"
                 >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,application/pdf,.pdf"
+                    onChange={handleSelectAttachment}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={isPreparingAttachment || isSendingReply}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Screenshot හෝ PDF ගොනුවක් අමුණන්න"
+                    className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    {isPreparingAttachment ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#092B63]" />
+                    ) : (
+                      <Paperclip className="w-4 h-4" />
+                    )}
+                  </button>
                   <input
                     type="text"
                     value={replyDraft}
@@ -1092,14 +1334,18 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                     onBlur={() => emitTyping(selectedSession.id, false)}
                     placeholder="සිසුවාට පිළිතුරක් ටයිප් කරන්න..."
                     maxLength={1500}
-                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:bg-white focus:border-[#092B63]"
+                    className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:bg-white focus:border-[#092B63]"
                   />
                   <button
                     type="submit"
-                    disabled={!replyDraft.trim()}
-                    className="px-4 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-45 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                    disabled={(!replyDraft.trim() && !pendingAttachment) || isSendingReply}
+                    className="px-4 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-45 text-white text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    {isSendingReply ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
                     <span>යවන්න</span>
                   </button>
                 </form>
@@ -1248,6 +1494,49 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Lightbox Image Viewer Modal */}
+      {previewImage && (
+        <div
+          className="fixed inset-0 z-[95] bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewImage(null)}
+        >
+          <div
+            className="relative max-w-3xl w-full bg-white rounded-2xl overflow-hidden shadow-2xl border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#092B63] text-white flex items-center justify-between gap-3">
+              <span className="text-xs font-bold truncate">{previewImage.name}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={getAttachmentDownloadHref(previewImage.src, previewImage.name)}
+                  download={previewImage.name}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-bold flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>බාගන්න</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewImage(null)}
+                  className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-3 bg-slate-900 flex items-center justify-center max-h-[78dvh] overflow-auto">
+              <img
+                src={previewImage.src}
+                alt={previewImage.name}
+                className="max-h-[72dvh] w-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -41,11 +41,19 @@ CREATE TABLE IF NOT EXISTS public.support_chat_messages (
   sender_id TEXT NOT NULL,
   sender_name TEXT NOT NULL,
   message TEXT NOT NULL,
+  attachment_name TEXT,
+  attachment_type TEXT,
+  attachment_data TEXT,
   delivery_status TEXT NOT NULL DEFAULT 'sent' CHECK (delivery_status IN ('sent', 'delivered', 'read')),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   delivered_at TIMESTAMPTZ,
   read_at TIMESTAMPTZ
 );
+
+ALTER TABLE public.support_chat_messages
+  ADD COLUMN IF NOT EXISTS attachment_name TEXT,
+  ADD COLUMN IF NOT EXISTS attachment_type TEXT,
+  ADD COLUMN IF NOT EXISTS attachment_data TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_support_chat_messages_session_created
   ON public.support_chat_messages (session_id, created_at ASC);

@@ -28,8 +28,8 @@ export function buildQuestionContentFingerprint(
 
 export function buildSyncedUbtQuestionId(examId: string, q: Question, idx: number): string {
   const rawId = String(q.id || '').trim();
-  // Preserve original Question Bank IDs (e.g., q_1, q_173000...) so pre-populated bank questions map 1:1
-  if (/^q_\d+/i.test(rawId) || /^ubtq_/i.test(rawId)) {
+  // Preserve original Question Bank IDs (e.g., q_1, q_pdf_1, ubtq_*) so bank questions map 1:1 without clones
+  if (/^q_/i.test(rawId) || /^ubtq_/i.test(rawId)) {
     return rawId;
   }
   const safeExam = examId.replace(/[^a-zA-Z0-9_-]/g, '_');
