@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
-import { formatGoogleDriveUrl } from '../utils/imageUtils';
+import { formatGoogleDriveUrl, openSafeExternalLink } from '../utils/imageUtils';
 
 export const HomeBannerSlider: React.FC = () => {
   const { bannerAds, setActiveView } = useApp();
@@ -35,7 +35,7 @@ export const HomeBannerSlider: React.FC = () => {
     } else if (banner.targetUrl === 'ubt_exam') {
       setActiveView('ubt_exam');
     } else if (banner.targetUrl.startsWith('http')) {
-      window.open(banner.targetUrl, '_blank', 'noopener,noreferrer');
+      openSafeExternalLink(banner.targetUrl);
     }
   };
 

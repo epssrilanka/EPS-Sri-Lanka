@@ -6,6 +6,8 @@ import {
   DictionaryWord,
   ExamAttempt,
   PackageTier,
+  PayHereNotificationRecord,
+  PayHerePaymentLink,
   PaymentOrder,
   PaymentQrMethod,
   Question,
@@ -20,6 +22,11 @@ import {
   VideoPackage,
   SupportTicket,
 } from '../types';
+import {
+  extractPayIdFromUrl,
+  LIVE_PAYHERE_PAYMENT_LINKS,
+  sanitizePayHereUrl,
+} from '../utils/payhereUtils';
 import {
   INITIAL_BANK_SETTINGS,
   INITIAL_QUESTIONS,
@@ -66,7 +73,7 @@ interface SubmitOrderPayload {
   city?: string;
   packageTier: CheckoutPackageSelection;
   amount: number;
-  paymentMethod: 'bank' | 'qr';
+  paymentMethod: 'bank' | 'qr' | 'payhere';
   transactionId: string;
   slipUrl?: string;
   slipRawFile?: File | null;
@@ -110,6 +117,37 @@ interface AppContextType {
   addPaymentQrMethod: (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => void;
   updatePaymentQrMethod: (id: string, updates: Partial<PaymentQrMethod>) => void;
   deletePaymentQrMethod: (id: string) => void;
+
+  // PayHere Payment Links (100% Admin-Locked in Supabase DB)
+  payherePaymentLinks: PayHerePaymentLink[];
+  payhereNotifications: PayHereNotificationRecord[];
+  payhereSecurityActive: boolean;
+  needsAdminPaymentUnlock: boolean;
+  setNeedsAdminPaymentUnlock: (open: boolean) => void;
+  unlockAdminPaymentSession: (password: string) => Promise<{ success: boolean; error?: string }>;
+  addPayHerePaymentLink: (link: Omit<PayHerePaymentLink, 'id' | 'createdAt' | 'updatedAt'>) => Promise<boolean>;
+  updatePayHerePaymentLink: (id: string, updates: Partial<PayHerePaymentLink>) => Promise<boolean>;
+  deletePayHerePaymentLink: (id: string) => Promise<boolean>;
+  refreshPayHereNotifications: () => Promise<void>;
+  registerPayHereCheckoutIntent: (payload: {
+    intentToken: string;
+    fullName: string;
+    whatsapp: string;
+    email?: string;
+    nic?: string;
+    city?: string;
+    packageTier: CheckoutPackageSelection;
+    amount: number;
+    linkId?: string;
+    linkTitle?: string;
+    payId?: string;
+  }) => Promise<boolean>;
+  invokeAdminPayHereApi: (payload: Record<string, unknown>) => Promise<{
+    ok: boolean;
+    status?: number;
+    error?: string;
+    [key: string]: unknown;
+  }>;
 
   // Package Configuration & Limits
   packages: PackageConfig[];
@@ -171,6 +209,7 @@ interface AppContextType {
     | 'audio'
     | 'videos'
     | 'support'
+    | 'thankyou'
     | 'terms'
     | 'privacy'
     | 'refund';
@@ -186,6 +225,7 @@ interface AppContextType {
       | 'audio'
       | 'videos'
       | 'support'
+      | 'thankyou'
       | 'terms'
       | 'privacy'
       | 'refund'
@@ -397,12 +437,74 @@ const mapPackageToDb = (p: PackageConfig) => ({
 });
 
 const VIDEO_ORDER_MARKER = '[VIDEO_COURSE_ADDON]';
+const PAYHERE_METHOD_MARKER = '[PAYHERE_METHOD]';
+
+const mapPayHereLinkFromDb = (row: any): PayHerePaymentLink => {
+  const urlStr = String(row.payhere_url || '');
+  return {
+    id: String(row.id),
+    packageTier: (row.package_tier as CheckoutPackageSelection) || 'silver',
+    title: String(row.title || ''),
+    amount: Number(row.amount ?? 0),
+    payhereUrl: urlStr,
+    payId: row.pay_id || extractPayIdFromUrl(urlStr) || undefined,
+    description: row.description || undefined,
+    isActive: Boolean(row.is_active),
+    sortOrder: Number(row.sort_order ?? 1),
+    createdAt: row.created_at || undefined,
+    updatedAt: row.updated_at || undefined,
+  };
+};
+
+const mapPayHereNotifFromDb = (row: any): PayHereNotificationRecord => ({
+  id: String(row.id),
+  merchantId: row.merchant_id || undefined,
+  orderId: String(row.order_id || ''),
+  paymentId: row.payment_id || undefined,
+  payhereAmount:
+    row.payhere_amount !== null && row.payhere_amount !== undefined
+      ? Number(row.payhere_amount)
+      : undefined,
+  payhereCurrency: row.payhere_currency || undefined,
+  statusCode:
+    row.status_code !== null && row.status_code !== undefined ? Number(row.status_code) : undefined,
+  statusMessage: row.status_message || undefined,
+  method: row.method || undefined,
+  md5sigVerified: Boolean(row.md5sig_verified),
+  custom1: row.custom_1 || undefined,
+  custom2: row.custom_2 || undefined,
+  receivedAt: String(row.received_at || new Date().toISOString()),
+});
+
+const mapBankAccountFromDb = (row: any): BankAccount => ({
+  id: String(row.id),
+  bankName: String(row.bank_name || ''),
+  accountName: String(row.account_name || ''),
+  accountNumber: String(row.account_number || ''),
+  branch: String(row.branch || ''),
+  logoUrl: String(row.logo_url || ''),
+  qrCodeUrl: String(row.qr_code_url || ''),
+  isActive: Boolean(row.is_active),
+  createdAt: row.created_at || undefined,
+});
+
+const mapPaymentQrFromDb = (row: any): PaymentQrMethod => ({
+  id: String(row.id),
+  title: String(row.title || 'LankaQR'),
+  merchantName: row.merchant_name || undefined,
+  qrCodeUrl: String(row.qr_code_url || ''),
+  isActive: Boolean(row.is_active),
+  createdAt: row.created_at || undefined,
+});
 
 const mapOrderFromDb = (row: any): PaymentOrder => {
   const rawNotes: string | undefined = row.admin_notes || undefined;
   const isVideoTagged =
     row.package_tier === 'video_course' ||
     (typeof rawNotes === 'string' && rawNotes.includes(VIDEO_ORDER_MARKER));
+  const isPayHereTagged =
+    row.payment_method === 'payhere' ||
+    (typeof rawNotes === 'string' && rawNotes.includes(PAYHERE_METHOD_MARKER));
 
   return {
     id: row.id,
@@ -413,7 +515,7 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
     city: row.city || undefined,
     packageTier: (isVideoTagged ? 'video_course' : row.package_tier) as CheckoutPackageSelection,
     amount: Number(row.amount ?? 0),
-    paymentMethod: (row.payment_method as 'bank' | 'qr') || 'bank',
+    paymentMethod: (isPayHereTagged ? 'payhere' : row.payment_method || 'bank') as PaymentOrder['paymentMethod'],
     transactionId: row.transaction_id,
     slipUrl: row.slip_url || undefined,
     slipStoragePath: row.slip_storage_path || undefined,
@@ -423,6 +525,9 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
     reviewedAt: row.reviewed_at || undefined,
     slipDeleteAt: row.slip_delete_at || undefined,
     assignedUsername: row.assigned_username || undefined,
+    autoActivated:
+      Boolean(row.auto_activated) ||
+      (typeof rawNotes === 'string' && rawNotes.includes('[PAYHERE_AUTO_ACTIVATED]')),
     adminNotes: rawNotes,
   };
 };
@@ -1065,6 +1170,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     paymentQrMethodsRef.current = paymentQrMethods;
   }, [paymentQrMethods]);
 
+  const [payherePaymentLinks, setPayherePaymentLinks] = useState<PayHerePaymentLink[]>(LIVE_PAYHERE_PAYMENT_LINKS);
+  const payherePaymentLinksRef = useRef<PayHerePaymentLink[]>(payherePaymentLinks);
+  useEffect(() => {
+    payherePaymentLinksRef.current = payherePaymentLinks;
+  }, [payherePaymentLinks]);
+  const [payhereNotifications, setPayhereNotifications] = useState<PayHereNotificationRecord[]>([]);
+  const [payhereSecurityActive, setPayhereSecurityActive] = useState(false);
+  const [needsAdminPaymentUnlock, setNeedsAdminPaymentUnlock] = useState(false);
+  const hasDedicatedPayHereTableRef = useRef(false);
+  const adminPaymentTokenRef = useRef<string | null>(null);
+
   const DEFAULT_CATEGORIES = [
     'සුබ පැතුම් (Greetings)',
     'ආරක්ෂිත උපකරණ (Safety Gear)',
@@ -1119,17 +1235,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'audio'
     | 'videos'
     | 'support'
+    | 'thankyou'
     | 'terms'
     | 'privacy'
     | 'refund';
 
-  const getSpecialRouteFromPathname = (): 'terms' | 'privacy' | 'refund' | 'support' | null => {
+  const getSpecialRouteFromPathname = (): 'terms' | 'privacy' | 'refund' | 'support' | 'thankyou' | null => {
     try {
       const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       if (normalized === '/terms') return 'terms';
       if (normalized === '/privacy') return 'privacy';
       if (normalized === '/refund') return 'refund';
       if (normalized === '/support') return 'support';
+      if (normalized === '/thankyou' || normalized === '/payhere-return') return 'thankyou';
     } catch {}
     return null;
   };
@@ -1156,7 +1274,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nextView === 'terms' ||
         nextView === 'privacy' ||
         nextView === 'refund' ||
-        nextView === 'support'
+        nextView === 'support' ||
+        nextView === 'thankyou'
       ) {
         const targetPath = `/${nextView}`;
         if (window.location.pathname !== targetPath) {
@@ -1181,7 +1300,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             prev === 'terms' ||
             prev === 'privacy' ||
             prev === 'refund' ||
-            prev === 'support'
+            prev === 'support' ||
+            prev === 'thankyou'
           ) {
             if (currentUser?.role === 'admin') return 'admin';
             if (currentUser?.role === 'student') return 'dashboard';
@@ -1370,9 +1490,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let studentSelfRes: any;
       let studentAttemptsRes: any;
       let checkoutStoreRes: any;
+      let payhereLinksTableRes: any;
+      let bankAccountsTableRes: any;
+      let qrMethodsTableRes: any;
 
       if (isAdminContext) {
-        [pkgRes, ordersRes, studentsRes, bankRes, videoTableRes, resourceTableRes, examsRes] = await Promise.all([
+        [
+          pkgRes,
+          ordersRes,
+          studentsRes,
+          bankRes,
+          videoTableRes,
+          resourceTableRes,
+          examsRes,
+          payhereLinksTableRes,
+          bankAccountsTableRes,
+          qrMethodsTableRes,
+        ] = await Promise.all([
           supabase.from('package_configs').select('*'),
           supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
           supabase.from('students').select('*').order('created_at', { ascending: false }),
@@ -1380,6 +1514,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
           supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
           supabase.from('ubt_exams').select('*'),
+          supabase.from('payhere_payment_links').select('*').order('sort_order', { ascending: true }),
+          supabase.from('bank_accounts').select('*').order('sort_order', { ascending: true }),
+          supabase.from('payment_qr_methods').select('*').order('sort_order', { ascending: true }),
         ]);
         applyPackages(pkgRes);
         applyOrders(ordersRes);
@@ -1388,17 +1525,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
           setExams(examsRes.data.map(mapExamFromDb));
         }
+        hasDedicatedPayHereTableRef.current = !payhereLinksTableRes.error;
+        setPayhereSecurityActive(!payhereLinksTableRes.error);
+        if (!payhereLinksTableRes.error && Array.isArray(payhereLinksTableRes.data) && payhereLinksTableRes.data.length > 0) {
+          setPayherePaymentLinks(payhereLinksTableRes.data.map(mapPayHereLinkFromDb));
+        }
+        if (!bankAccountsTableRes.error && Array.isArray(bankAccountsTableRes.data)) {
+          if (bankAccountsTableRes.data.length > 0) {
+            setBankAccounts(bankAccountsTableRes.data.map(mapBankAccountFromDb));
+          }
+        }
+        if (!qrMethodsTableRes.error && Array.isArray(qrMethodsTableRes.data)) {
+          if (qrMethodsTableRes.data.length > 0) {
+            setPaymentQrMethods(qrMethodsTableRes.data.map(mapPaymentQrFromDb));
+          }
+        }
       } else if (isCheckoutContext) {
-        [pkgRes, bankRes, checkoutStoreRes, resourceTableRes, bannersRes, popupsRes] = await Promise.all([
+        [
+          pkgRes,
+          bankRes,
+          checkoutStoreRes,
+          resourceTableRes,
+          bannersRes,
+          popupsRes,
+          payhereLinksTableRes,
+          bankAccountsTableRes,
+          qrMethodsTableRes,
+        ] = await Promise.all([
           supabase.from('package_configs').select('*'),
           supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
           supabase
             .from('notification_ads')
             .select('*')
-            .in('id', ['eps_bank_accounts_store', 'eps_payment_qr_store']),
+            .in('id', ['eps_bank_accounts_store', 'eps_payment_qr_store', 'eps_payhere_links_store']),
           supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
           supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
           supabase.from('popup_ads').select('*'),
+          supabase.from('payhere_payment_links').select('*').order('sort_order', { ascending: true }),
+          supabase.from('bank_accounts').select('*').order('sort_order', { ascending: true }),
+          supabase.from('payment_qr_methods').select('*').order('sort_order', { ascending: true }),
         ]);
         applyPackages(pkgRes);
         if (!bankRes.error && bankRes.data) setBankSettings(mapBankFromDb(bankRes.data));
@@ -1408,20 +1573,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!popupsRes.error && popupsRes.data && popupsRes.data.length > 0) {
           setPopupAds(popupsRes.data.map(mapPopupFromDb));
         }
+        hasDedicatedPayHereTableRef.current = !payhereLinksTableRes.error;
+        setPayhereSecurityActive(!payhereLinksTableRes.error);
+        if (!payhereLinksTableRes.error && Array.isArray(payhereLinksTableRes.data) && payhereLinksTableRes.data.length > 0) {
+          setPayherePaymentLinks(payhereLinksTableRes.data.map(mapPayHereLinkFromDb));
+        }
+        if (!bankAccountsTableRes.error && Array.isArray(bankAccountsTableRes.data) && bankAccountsTableRes.data.length > 0) {
+          setBankAccounts(bankAccountsTableRes.data.map(mapBankAccountFromDb));
+        }
+        if (!qrMethodsTableRes.error && Array.isArray(qrMethodsTableRes.data) && qrMethodsTableRes.data.length > 0) {
+          setPaymentQrMethods(qrMethodsTableRes.data.map(mapPaymentQrFromDb));
+        }
         if (!checkoutStoreRes.error && Array.isArray(checkoutStoreRes.data)) {
-          const bankStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
-          if (bankStoreRow && typeof bankStoreRow.message === 'string') {
-            try {
-              const parsed = JSON.parse(bankStoreRow.message) as BankAccount[];
-              if (Array.isArray(parsed)) setBankAccounts(parsed);
-            } catch {}
+          if (bankAccountsTableRes?.error || !bankAccountsTableRes?.data?.length) {
+            const bankStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
+            if (bankStoreRow && typeof bankStoreRow.message === 'string') {
+              try {
+                const parsed = JSON.parse(bankStoreRow.message) as BankAccount[];
+                if (Array.isArray(parsed)) setBankAccounts(parsed);
+              } catch {}
+            }
           }
-          const qrStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
-          if (qrStoreRow && typeof qrStoreRow.message === 'string') {
-            try {
-              const parsed = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
-              if (Array.isArray(parsed)) setPaymentQrMethods(parsed);
-            } catch {}
+          if (qrMethodsTableRes?.error || !qrMethodsTableRes?.data?.length) {
+            const qrStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
+            if (qrStoreRow && typeof qrStoreRow.message === 'string') {
+              try {
+                const parsed = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
+                if (Array.isArray(parsed)) setPaymentQrMethods(parsed);
+              } catch {}
+            }
+          }
+          if (payhereLinksTableRes?.error) {
+            const payhereStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_payhere_links_store');
+            if (payhereStoreRow && typeof payhereStoreRow.message === 'string') {
+              try {
+                const parsed = JSON.parse(payhereStoreRow.message) as PayHerePaymentLink[];
+                if (Array.isArray(parsed) && parsed.length > 0) setPayherePaymentLinks(parsed);
+              } catch {}
+            }
           }
         }
       } else if (isStudentContext && user) {
@@ -1524,6 +1713,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bgVideoTableRes,
         legalTableRes,
         ticketsTableRes,
+        bgPayhereLinksRes,
+        bgBankAccountsRes,
+        bgQrMethodsRes,
       ] = await Promise.all([
         fetchAllQuestionsFromDb(),
         supabase.from('dictionary_words').select('*').order('date_added', { ascending: false }),
@@ -1551,9 +1743,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
         supabase.from('legal_policies').select('*'),
         supabase.from('support_tickets').select('*').order('created_at', { ascending: false }),
+        payhereLinksTableRes
+          ? Promise.resolve(payhereLinksTableRes)
+          : supabase.from('payhere_payment_links').select('*').order('sort_order', { ascending: true }),
+        bankAccountsTableRes
+          ? Promise.resolve(bankAccountsTableRes)
+          : supabase.from('bank_accounts').select('*').order('sort_order', { ascending: true }),
+        qrMethodsTableRes
+          ? Promise.resolve(qrMethodsTableRes)
+          : supabase.from('payment_qr_methods').select('*').order('sort_order', { ascending: true }),
       ]);
 
       if (seq !== refreshSeqRef.current) return;
+
+      hasDedicatedPayHereTableRef.current = !bgPayhereLinksRes.error;
+      setPayhereSecurityActive(!bgPayhereLinksRes.error);
+      if (!bgPayhereLinksRes.error && Array.isArray(bgPayhereLinksRes.data) && bgPayhereLinksRes.data.length > 0) {
+        setPayherePaymentLinks(bgPayhereLinksRes.data.map(mapPayHereLinkFromDb));
+      }
+      if (!bgBankAccountsRes.error && Array.isArray(bgBankAccountsRes.data) && bgBankAccountsRes.data.length > 0) {
+        setBankAccounts(bgBankAccountsRes.data.map(mapBankAccountFromDb));
+      }
+      if (!bgQrMethodsRes.error && Array.isArray(bgQrMethodsRes.data) && bgQrMethodsRes.data.length > 0) {
+        setPaymentQrMethods(bgQrMethodsRes.data.map(mapPaymentQrFromDb));
+      }
 
       if (!bankRes && !bgBankRes.error && bgBankRes.data) {
         const mappedBank = mapBankFromDb(bgBankRes.data);
@@ -1563,8 +1776,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           !notifsRes.error &&
           Array.isArray(notifsRes.data) &&
           notifsRes.data.some((r: any) => r.id === 'eps_bank_accounts_store');
+        const hasNormalizedBanks =
+          !bgBankAccountsRes.error &&
+          Array.isArray(bgBankAccountsRes.data) &&
+          bgBankAccountsRes.data.length > 0;
 
-        if (!hasStoreRow) {
+        if (!hasStoreRow && !hasNormalizedBanks) {
           setBankAccounts([
             {
               id: 'bank_default',
@@ -1670,8 +1887,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         legacyVidRows = notifsRes.data.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('vid_'));
 
         let parsedBanksFromDb: BankAccount[] = [];
+        const hasNormalizedBanks =
+          !bgBankAccountsRes.error &&
+          Array.isArray(bgBankAccountsRes.data) &&
+          bgBankAccountsRes.data.length > 0;
+        const hasNormalizedQrs =
+          !bgQrMethodsRes.error &&
+          Array.isArray(bgQrMethodsRes.data) &&
+          bgQrMethodsRes.data.length > 0;
+
         const bankStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
-        if (bankStoreRow && typeof bankStoreRow.message === 'string') {
+        if (!hasNormalizedBanks && bankStoreRow && typeof bankStoreRow.message === 'string') {
           try {
             const parsedBanks = JSON.parse(bankStoreRow.message) as BankAccount[];
             if (Array.isArray(parsedBanks)) {
@@ -1682,14 +1908,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const qrStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
-        if (qrStoreRow && typeof qrStoreRow.message === 'string') {
+        if (!hasNormalizedQrs && qrStoreRow && typeof qrStoreRow.message === 'string') {
           try {
             const parsedQrs = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
             if (Array.isArray(parsedQrs)) {
               setPaymentQrMethods(parsedQrs);
             }
           } catch {}
-        } else {
+        } else if (!hasNormalizedQrs && !qrStoreRow) {
           const legacyQrs: PaymentQrMethod[] = [];
           const seenQrUrls = new Set<string>();
           for (const b of parsedBanksFromDb) {
@@ -1720,6 +1946,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
+        if (bgPayhereLinksRes.error) {
+          const payhereStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_payhere_links_store');
+          if (payhereStoreRow && typeof payhereStoreRow.message === 'string') {
+            try {
+              const parsedLinks = JSON.parse(payhereStoreRow.message) as PayHerePaymentLink[];
+              if (Array.isArray(parsedLinks) && parsedLinks.length > 0) {
+                setPayherePaymentLinks(parsedLinks);
+              }
+            } catch {}
+          }
+        }
+
         const adRows = notifsRes.data.filter(
           (r: any) =>
             !(
@@ -1730,6 +1968,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 r.id === 'dict_trending_counts' ||
                 r.id === 'eps_bank_accounts_store' ||
                 r.id === 'eps_payment_qr_store' ||
+                r.id === 'eps_payhere_links_store' ||
                 r.id === 'eps_legal_policies_store' ||
                 r.id === 'eps_dict_device_usage')
             )
@@ -1925,6 +2164,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, triggerDebouncedRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'notification_ads' }, triggerDebouncedRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'student_reviews' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payhere_payment_links' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'bank_accounts' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_qr_methods' }, triggerDebouncedRefresh)
       .subscribe();
 
     return () => {
@@ -2211,6 +2453,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           totalQuestionsSolved: 0,
           lastActiveDate: new Date().toISOString().split('T')[0],
         };
+        try {
+          const { data: sessionRes } = await supabase.rpc('admin_create_payment_session', {
+            p_username: adminUser.username || cleanIdentifier,
+            p_password: cleanPassword,
+          });
+          if (sessionRes?.success && typeof sessionRes.token === 'string') {
+            adminPaymentTokenRef.current = sessionRes.token;
+            setNeedsAdminPaymentUnlock(false);
+          }
+        } catch {
+          // Safe fallback before security SQL is executed
+        }
         setCurrentUser(adminUser);
         setActiveView('admin');
         setNotification(`සාදරයෙන් පිළිගනිමු, ${adminUser.name}! Admin Panel විවෘත කරන ලදී.`);
@@ -2314,6 +2568,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
+    adminPaymentTokenRef.current = null;
+    setNeedsAdminPaymentUnlock(false);
+    setPayhereNotifications([]);
     setCurrentUser(null);
     setActiveView('home');
     setNotification('ගිණුමෙන් ඉවත් විය.');
@@ -2396,23 +2653,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             (newOrder.nic && u.username?.toLowerCase() === newOrder.nic.toLowerCase())
         );
 
-      if (orderErr && newOrder.packageTier === 'video_course') {
+      if (orderErr) {
+        const isVideoOrder = newOrder.packageTier === 'video_course';
+        const isPayHereOrder = newOrder.paymentMethod === 'payhere';
         const fallbackTier: 'silver' | 'gold' | 'premium' =
-          existingStudent &&
-          (existingStudent.packageTier === 'silver' ||
-            existingStudent.packageTier === 'gold' ||
-            existingStudent.packageTier === 'premium')
-            ? existingStudent.packageTier
-            : 'silver';
-        const taggedNotes = `${VIDEO_ORDER_MARKER} 60-Lesson Lifetime Video Course`;
-        const retryRes = await supabase.from('payment_orders').insert({
-          ...dbOrderPayload,
-          package_tier: fallbackTier,
-          admin_notes: taggedNotes,
-        });
-        orderErr = retryRes.error;
-        if (!orderErr) {
-          newOrder.adminNotes = taggedNotes;
+          isVideoOrder
+            ? existingStudent &&
+              (existingStudent.packageTier === 'silver' ||
+                existingStudent.packageTier === 'gold' ||
+                existingStudent.packageTier === 'premium')
+              ? existingStudent.packageTier
+              : 'silver'
+            : (newOrder.packageTier as 'silver' | 'gold' | 'premium');
+        const fallbackMethod: 'bank' | 'qr' | 'payhere' = isPayHereOrder
+          ? 'qr'
+          : newOrder.paymentMethod;
+        const noteTags: string[] = [];
+        if (isVideoOrder) noteTags.push(`${VIDEO_ORDER_MARKER} 60-Lesson Lifetime Video Course`);
+        if (isPayHereOrder) noteTags.push(`${PAYHERE_METHOD_MARKER} PayHere Online Payment`);
+
+        if (isVideoOrder || isPayHereOrder) {
+          const taggedNotes = noteTags.join(' | ');
+          const retryRes = await supabase.from('payment_orders').insert({
+            ...dbOrderPayload,
+            package_tier: fallbackTier,
+            payment_method: fallbackMethod,
+            admin_notes: taggedNotes || dbOrderPayload.admin_notes,
+          });
+          orderErr = retryRes.error;
+          if (!orderErr && taggedNotes) {
+            newOrder.adminNotes = taggedNotes;
+          }
         }
       }
 
@@ -2959,7 +3230,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return newAttempt;
   };
 
-  const persistBankAccountsToDb = (nextAccounts: BankAccount[]) => {
+  const unlockAdminPaymentSession = useCallback(
+    async (password: string): Promise<{ success: boolean; error?: string }> => {
+      const username = currentUserRef.current?.username || 'admin';
+      if (!password) {
+        return { success: false, error: 'කරුණාකර Admin මුරපදය ඇතුළත් කරන්න.' };
+      }
+      try {
+        const { data, error } = await supabase.rpc('admin_create_payment_session', {
+          p_username: username,
+          p_password: password,
+        });
+        if (!error && data?.success && typeof data.token === 'string') {
+          adminPaymentTokenRef.current = data.token;
+          setNeedsAdminPaymentUnlock(false);
+          setNotification('Admin ගෙවීම් ආරක්ෂණ සැසිය සාර්ථකව සක්‍රිය කරන ලදී!');
+          return { success: true };
+        }
+        return {
+          success: false,
+          error: data?.error || error?.message || 'Admin මුරපදය වැරදියි.',
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          error: err?.message || 'සත්‍යාපනය අසාර්ථකයි.',
+        };
+      }
+    },
+    []
+  );
+
+  const requireAdminTokenForSecuredWrite = (): string | null => {
+    if (adminPaymentTokenRef.current) {
+      return adminPaymentTokenRef.current;
+    }
+    setNeedsAdminPaymentUnlock(true);
+    setNotification(
+      'ආරක්ෂක පියවරක් ලෙස Admin මුරපදය තහවුරු කරන්න (වෙනස්කම් සුරැකීමට).'
+    );
+    return null;
+  };
+
+  const handleSecuredRpcError = (error: any): boolean => {
+    const msg = String(error?.message || '');
+    if (msg.includes('ADMIN_SESSION_REQUIRED') || msg.includes('Unauthorized')) {
+      adminPaymentTokenRef.current = null;
+      setNeedsAdminPaymentUnlock(true);
+      setNotification('Admin සැසිය කල් ඉකුත් වී ඇත. කරුණාකර Admin මුරපදය නැවත තහවුරු කරන්න.');
+      void refreshData();
+      return true;
+    }
+    return false;
+  };
+
+  const persistBankAccountsToDb = (nextAccounts: BankAccount[], adminToken?: string | null) => {
     const primary = nextAccounts.find((a) => a.isActive) || nextAccounts[0];
     const primaryQr = paymentQrMethodsRef.current.find((q) => q.isActive) || paymentQrMethodsRef.current[0];
     if (primary) {
@@ -2973,9 +3298,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         supportPhone: '',
       };
       setBankSettings(nextSettings);
+    }
+
+    if (hasDedicatedPayHereTableRef.current && adminToken) {
+      supabase
+        .rpc('admin_save_bank_accounts', {
+          p_admin_token: adminToken,
+          p_accounts: nextAccounts,
+        })
+        .then(({ error }) => {
+          if (error) {
+            if (!handleSecuredRpcError(error)) {
+              console.error('[Supabase] admin_save_bank_accounts error:', error);
+            }
+          }
+        });
+      return;
+    }
+
+    if (primary) {
       supabase
         .from('bank_settings')
-        .upsert(mapBankToDb(nextSettings))
+        .upsert(
+          mapBankToDb({
+            bankName: primary.bankName,
+            accountName: primary.accountName,
+            accountNumber: primary.accountNumber,
+            branch: primary.branch,
+            qrCodeUrl: primaryQr?.qrCodeUrl || bankSettings.qrCodeUrl || primary.qrCodeUrl || '',
+            whatsappAdminNumber: '',
+            supportPhone: '',
+          })
+        )
         .then(({ error }) => {
           if (error) console.error('[Supabase] bank_settings sync error:', error);
         });
@@ -3000,6 +3354,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addBankAccount = (account: Omit<BankAccount, 'id' | 'createdAt'>) => {
+    let token: string | null = null;
+    if (hasDedicatedPayHereTableRef.current) {
+      token = requireAdminTokenForSecuredWrite();
+      if (!token) return;
+    }
     const newAcc: BankAccount = {
       ...account,
       id: `bank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -3007,32 +3366,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setBankAccounts((prev) => {
       const next = [...prev, newAcc];
-      persistBankAccountsToDb(next);
+      persistBankAccountsToDb(next, token);
       return next;
     });
     setNotification('නව බැංකු ගිණුම ඩේටාබේස් එකට සාර්ථකව එක් කළා.');
   };
 
   const updateBankAccount = (id: string, updates: Partial<BankAccount>) => {
+    let token: string | null = null;
+    if (hasDedicatedPayHereTableRef.current) {
+      token = requireAdminTokenForSecuredWrite();
+      if (!token) return;
+    }
     setBankAccounts((prev) => {
       const next = prev.map((b) => (b.id === id ? { ...b, ...updates } : b));
-      persistBankAccountsToDb(next);
+      persistBankAccountsToDb(next, token);
       return next;
     });
     setNotification('බැංකු ගිණුම් තොරතුරු යාවත්කාලීන කර ඩේටාබේස් එකේ සුරැකුණි.');
   };
 
   const deleteBankAccount = (id: string) => {
+    let token: string | null = null;
+    if (hasDedicatedPayHereTableRef.current) {
+      token = requireAdminTokenForSecuredWrite();
+      if (!token) return;
+    }
     setBankAccounts((prev) => {
       const next = prev.filter((b) => b.id !== id);
-      persistBankAccountsToDb(next);
+      persistBankAccountsToDb(next, token);
       return next;
     });
     setNotification('බැංකු ගිණුම ඉවත් කරන ලදී.');
   };
 
-  const persistPaymentQrMethodsToDb = (nextQrs: PaymentQrMethod[]) => {
+  const persistPaymentQrMethodsToDb = (nextQrs: PaymentQrMethod[], adminToken?: string | null) => {
     const primaryQr = nextQrs.find((q) => q.isActive) || nextQrs[0];
+    let updatedSettings: BankSettings | null = null;
     setBankSettings((prev) => {
       const nextSettings: BankSettings = {
         ...prev,
@@ -3040,14 +3410,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         whatsappAdminNumber: '',
         supportPhone: '',
       };
+      updatedSettings = nextSettings;
+      return nextSettings;
+    });
+
+    if (hasDedicatedPayHereTableRef.current && adminToken) {
+      supabase
+        .rpc('admin_save_payment_qr_methods', {
+          p_admin_token: adminToken,
+          p_qr_methods: nextQrs,
+        })
+        .then(({ error }) => {
+          if (error) {
+            if (!handleSecuredRpcError(error)) {
+              console.error('[Supabase] admin_save_payment_qr_methods error:', error);
+            }
+          }
+        });
+      return;
+    }
+
+    if (updatedSettings) {
       supabase
         .from('bank_settings')
-        .upsert(mapBankToDb(nextSettings))
+        .upsert(mapBankToDb(updatedSettings))
         .then(({ error }) => {
           if (error) console.error('[Supabase] bank_settings qr sync error:', error);
         });
-      return nextSettings;
-    });
+    }
 
     supabase
       .from('notification_ads')
@@ -3068,6 +3458,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const addPaymentQrMethod = (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => {
+    let token: string | null = null;
+    if (hasDedicatedPayHereTableRef.current) {
+      token = requireAdminTokenForSecuredWrite();
+      if (!token) return;
+    }
     const newQr: PaymentQrMethod = {
       ...qr,
       id: `qr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -3075,39 +3470,304 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setPaymentQrMethods((prev) => {
       const next = [...prev, newQr];
-      persistPaymentQrMethodsToDb(next);
+      persistPaymentQrMethodsToDb(next, token);
       return next;
     });
     setNotification('නව QR ගෙවීම් ක්‍රමය (.png) ඩේටාබේස් එකට සාර්ථකව එක් කළා.');
   };
 
   const updatePaymentQrMethod = (id: string, updates: Partial<PaymentQrMethod>) => {
+    let token: string | null = null;
+    if (hasDedicatedPayHereTableRef.current) {
+      token = requireAdminTokenForSecuredWrite();
+      if (!token) return;
+    }
     setPaymentQrMethods((prev) => {
       const next = prev.map((q) => (q.id === id ? { ...q, ...updates } : q));
-      persistPaymentQrMethodsToDb(next);
+      persistPaymentQrMethodsToDb(next, token);
       return next;
     });
     setNotification('QR ගෙවීම් ක්‍රමය යාවත්කාලීන කර ඩේටාබේස් එකේ සුරැකුණි.');
   };
 
   const deletePaymentQrMethod = (id: string) => {
+    let token: string | null = null;
+    if (hasDedicatedPayHereTableRef.current) {
+      token = requireAdminTokenForSecuredWrite();
+      if (!token) return;
+    }
     setPaymentQrMethods((prev) => {
       const next = prev.filter((q) => q.id !== id);
-      persistPaymentQrMethodsToDb(next);
+      persistPaymentQrMethodsToDb(next, token);
       return next;
     });
     setNotification('QR ගෙවීම් ක්‍රමය ඉවත් කරන ලදී.');
   };
 
+  const persistPayHereFallbackStore = async (nextLinks: PayHerePaymentLink[]) => {
+    const { error } = await supabase.from('notification_ads').upsert({
+      id: 'eps_payhere_links_store',
+      title: 'EPS PayHere Links Store',
+      message: JSON.stringify(nextLinks),
+      image_url: null,
+      action_text: null,
+      action_url: null,
+      target_placement: 'home',
+      type: 'info',
+      is_active: false,
+    });
+    if (error) console.error('[Supabase] payhere fallback store error:', error);
+  };
+
+  const addPayHerePaymentLink = async (
+    link: Omit<PayHerePaymentLink, 'id' | 'createdAt' | 'updatedAt'>
+  ): Promise<boolean> => {
+    const cleanUrl = sanitizePayHereUrl(link.payhereUrl);
+    if (!cleanUrl) {
+      setNotification('වලංගු PayHere Payment Link URL එකක් ඇතුළත් කරන්න (https://payhere.lk/...).');
+      return false;
+    }
+
+    const newLink: PayHerePaymentLink = {
+      ...link,
+      payhereUrl: cleanUrl,
+      id: `ph_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (hasDedicatedPayHereTableRef.current) {
+      const token = requireAdminTokenForSecuredWrite();
+      if (!token) return false;
+      const { data, error } = await supabase.rpc('admin_upsert_payhere_link', {
+        p_admin_token: token,
+        p_id: newLink.id,
+        p_package_tier: newLink.packageTier,
+        p_title: newLink.title,
+        p_amount: newLink.amount,
+        p_payhere_url: newLink.payhereUrl,
+        p_description: newLink.description || null,
+        p_is_active: newLink.isActive,
+        p_sort_order: newLink.sortOrder,
+      });
+      if (error) {
+        if (!handleSecuredRpcError(error)) {
+          setNotification(`දෝෂයකි: ${error.message}`);
+        }
+        return false;
+      }
+      const savedRow = data?.link ? mapPayHereLinkFromDb(data.link) : newLink;
+      setPayherePaymentLinks((prev) => [...prev, savedRow]);
+      setNotification('නව PayHere Payment Link එක ආරක්ෂිතව ඩේටාබේස් එකට එක් කළා!');
+      return true;
+    }
+
+    const next = [...payherePaymentLinksRef.current, newLink];
+    setPayherePaymentLinks(next);
+    await persistPayHereFallbackStore(next);
+    setNotification('නව PayHere Payment Link එක එක් කළා (100% DB ආරක්ෂාව සඳහා SQL Run කරන්න).');
+    return true;
+  };
+
+  const updatePayHerePaymentLink = async (
+    id: string,
+    updates: Partial<PayHerePaymentLink>
+  ): Promise<boolean> => {
+    const existing = payherePaymentLinksRef.current.find((l) => l.id === id);
+    if (!existing) return false;
+
+    const merged: PayHerePaymentLink = {
+      ...existing,
+      ...updates,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const cleanUrl = sanitizePayHereUrl(merged.payhereUrl);
+    if (!cleanUrl) {
+      setNotification('වලංගු PayHere Payment Link URL එකක් ඇතුළත් කරන්න (https://payhere.lk/...).');
+      return false;
+    }
+    merged.payhereUrl = cleanUrl;
+
+    if (hasDedicatedPayHereTableRef.current) {
+      const token = requireAdminTokenForSecuredWrite();
+      if (!token) return false;
+      const { data, error } = await supabase.rpc('admin_upsert_payhere_link', {
+        p_admin_token: token,
+        p_id: merged.id,
+        p_package_tier: merged.packageTier,
+        p_title: merged.title,
+        p_amount: merged.amount,
+        p_payhere_url: merged.payhereUrl,
+        p_description: merged.description || null,
+        p_is_active: merged.isActive,
+        p_sort_order: merged.sortOrder,
+      });
+      if (error) {
+        if (!handleSecuredRpcError(error)) {
+          setNotification(`දෝෂයකි: ${error.message}`);
+        }
+        return false;
+      }
+      const savedRow = data?.link ? mapPayHereLinkFromDb(data.link) : merged;
+      setPayherePaymentLinks((prev) => prev.map((l) => (l.id === id ? savedRow : l)));
+      setNotification('PayHere Payment Link තොරතුරු ආරක්ෂිතව යාවත්කාලීන කරන ලදී.');
+      return true;
+    }
+
+    const next = payherePaymentLinksRef.current.map((l) => (l.id === id ? merged : l));
+    setPayherePaymentLinks(next);
+    await persistPayHereFallbackStore(next);
+    setNotification('PayHere Payment Link යාවත්කාලීන කරන ලදී.');
+    return true;
+  };
+
+  const deletePayHerePaymentLink = async (id: string): Promise<boolean> => {
+    if (hasDedicatedPayHereTableRef.current) {
+      const token = requireAdminTokenForSecuredWrite();
+      if (!token) return false;
+      const { error } = await supabase.rpc('admin_delete_payhere_link', {
+        p_admin_token: token,
+        p_id: id,
+      });
+      if (error) {
+        if (!handleSecuredRpcError(error)) {
+          setNotification(`දෝෂයකි: ${error.message}`);
+        }
+        return false;
+      }
+      setPayherePaymentLinks((prev) => prev.filter((l) => l.id !== id));
+      setNotification('PayHere Payment Link එක ඉවත් කරන ලදී.');
+      return true;
+    }
+
+    const next = payherePaymentLinksRef.current.filter((l) => l.id !== id);
+    setPayherePaymentLinks(next);
+    await persistPayHereFallbackStore(next);
+    setNotification('PayHere Payment Link එක ඉවත් කරන ලදී.');
+    return true;
+  };
+
+  const refreshPayHereNotifications = useCallback(async () => {
+    if (!hasDedicatedPayHereTableRef.current || !adminPaymentTokenRef.current) return;
+    try {
+      const { data, error } = await supabase.rpc('admin_list_payhere_notifications', {
+        p_admin_token: adminPaymentTokenRef.current,
+        p_limit: 50,
+      });
+      if (!error && data?.success && Array.isArray(data.items)) {
+        setPayhereNotifications(data.items.map(mapPayHereNotifFromDb));
+      }
+    } catch {
+      // ignore if RPC not ready
+    }
+  }, []);
+
+  const registerPayHereCheckoutIntent = useCallback(
+    async (payload: {
+      intentToken: string;
+      fullName: string;
+      whatsapp: string;
+      email?: string;
+      nic?: string;
+      city?: string;
+      packageTier: CheckoutPackageSelection;
+      amount: number;
+      linkId?: string;
+      linkTitle?: string;
+      payId?: string;
+    }): Promise<boolean> => {
+      try {
+        const { data, error } = await supabase.rpc('register_payhere_checkout_intent', {
+          p_intent_token: payload.intentToken,
+          p_full_name: payload.fullName || 'EPS Student',
+          p_whatsapp: payload.whatsapp,
+          p_email: payload.email || null,
+          p_nic: payload.nic || null,
+          p_city: payload.city || null,
+          p_package_tier: payload.packageTier,
+          p_amount: payload.amount || 0,
+          p_link_id: payload.linkId || null,
+          p_link_title: payload.linkTitle || null,
+          p_pay_id: payload.payId || null,
+        });
+        return Boolean(!error && data?.success);
+      } catch {
+        return false;
+      }
+    },
+    []
+  );
+
+  const invokeAdminPayHereApi = useCallback(
+    async (
+      payload: Record<string, unknown>
+    ): Promise<{ ok: boolean; status?: number; error?: string; [key: string]: unknown }> => {
+      const token = adminPaymentTokenRef.current;
+      if (!token) {
+        setNeedsAdminPaymentUnlock(true);
+        return {
+          ok: false,
+          status: 401,
+          error: 'PayHere API භාවිතයට පෙර Admin මුරපදය තහවුරු කරන්න (Unlock Security Session).',
+        };
+      }
+
+      try {
+        const res = await fetch('/api/payhere/merchant-api', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (res.status === 401) {
+          adminPaymentTokenRef.current = null;
+          setNeedsAdminPaymentUnlock(true);
+          return {
+            ok: false,
+            status: 401,
+            error:
+              (typeof data.error === 'string' && data.error) ||
+              'Admin සැසිය කල් ඉකුත් වී ඇත. කරුණාකර Admin මුරපදය නැවත තහවුරු කරන්න.',
+          };
+        }
+
+        const actRes = data.autoActivationResult as Record<string, unknown> | undefined;
+        if (actRes && (actRes.activated || actRes.already_activated)) {
+          void refreshData();
+          void refreshPayHereNotifications();
+        }
+
+        return {
+          ...data,
+          ok: Boolean(res.ok && data.ok !== false),
+          status: res.status,
+        };
+      } catch (err: unknown) {
+        return {
+          ok: false,
+          status: 500,
+          error: err instanceof Error ? err.message : 'PayHere Merchant API හා සම්බන්ධ වීම අසාර්ථකයි.',
+        };
+      }
+    },
+    [refreshData, refreshPayHereNotifications]
+  );
+
   const updateBankSettings = (settings: Partial<BankSettings>) => {
     setBankSettings((prev) => {
       const next = { ...prev, ...settings, whatsappAdminNumber: '', supportPhone: '' };
-      supabase
-        .from('bank_settings')
-        .upsert(mapBankToDb(next))
-        .then(({ error }) => {
-          if (error) console.error('[Supabase] updateBankSettings error:', error);
-        });
+      if (!hasDedicatedPayHereTableRef.current) {
+        supabase
+          .from('bank_settings')
+          .upsert(mapBankToDb(next))
+          .then(({ error }) => {
+            if (error) console.error('[Supabase] updateBankSettings error:', error);
+          });
+      }
       return next;
     });
     setNotification('බැංකු සහ ගෙවීම් සැකසුම් යාවත්කාලීන විය.');
@@ -3946,6 +4606,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addPaymentQrMethod,
         updatePaymentQrMethod,
         deletePaymentQrMethod,
+        payherePaymentLinks,
+        payhereNotifications,
+        payhereSecurityActive,
+        needsAdminPaymentUnlock,
+        setNeedsAdminPaymentUnlock,
+        unlockAdminPaymentSession,
+        addPayHerePaymentLink,
+        updatePayHerePaymentLink,
+        deletePayHerePaymentLink,
+        refreshPayHereNotifications,
+        registerPayHereCheckoutIntent,
+        invokeAdminPayHereApi,
         packages,
         updatePackageConfig,
         liveMembersCount,

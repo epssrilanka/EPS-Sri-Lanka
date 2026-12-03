@@ -3,19 +3,27 @@
 @layer base {
   :root,
   html,
-  body,
-  #root {
+  body {
     color-scheme: light only;
     background-color: #ffffff;
     color: #0f172a;
     -webkit-text-size-adjust: 100%;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    overflow-x: clip;
     width: 100%;
     max-width: 100%;
     font-family: 'Plus Jakarta Sans', 'Noto Sans Sinhala', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
+  }
+
+  #root {
+    color-scheme: light only;
+    background-color: #ffffff;
+    color: #0f172a;
+    overflow-x: hidden;
+    overflow-x: clip;
+    width: 100%;
+    max-width: 100%;
   }
 
   img,

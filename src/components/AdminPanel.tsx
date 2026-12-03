@@ -3,9 +3,11 @@ import { useApp } from '../context/AppContext';
 import {
   BankAccount,
   BankSettings,
+  CheckoutPackageSelection,
   DictionaryWord,
   PackageConfig,
   PackageTier,
+  PayHerePaymentLink,
   PaymentOrder,
   PaymentQrMethod,
   Question,
@@ -23,6 +25,7 @@ import {
 } from '../types';
 import {
   AlertCircle,
+  BarChart3,
   Bell,
   BookOpen,
   Building,
@@ -30,6 +33,7 @@ import {
   CheckCheck,
   CheckCircle,
   Clock,
+  Copy,
   CreditCard,
   DollarSign,
   Download,
@@ -44,8 +48,11 @@ import {
   Headphones,
   Image as ImageIcon,
   Infinity as InfinityIcon,
+  KeyRound,
   Layers,
   LifeBuoy,
+  Link2,
+  Lock,
   LogIn,
   Megaphone,
   MessageSquare,
@@ -59,6 +66,7 @@ import {
   Send,
   Settings,
   Shield,
+  ShieldCheck,
   Smartphone,
   Sparkles,
   Star,
@@ -73,19 +81,31 @@ import {
   XCircle,
   Zap,
 } from 'lucide-react';
-import { formatGoogleDriveUrl, extractCleanMediaUrl, getPdfResourceLinks } from '../utils/imageUtils';
+import {
+  formatGoogleDriveUrl,
+  extractCleanMediaUrl,
+  getPdfResourceLinks,
+  openSafeExternalLink,
+} from '../utils/imageUtils';
+import {
+  extractPayIdFromUrl,
+  getCheckoutPackageDisplayName,
+  parsePayHereLinkOrCode,
+} from '../utils/payhereUtils';
 import { ProtectedQuestionImage } from './ProtectedQuestionImage';
 import { EmbeddedAudioPlayer } from './EmbeddedAudioPlayer';
 import { SingleVideoPackageViewer } from './VideoPackageSection';
 import { AdminSupportChatPanel, useAdminSupportChat } from './AdminSupportChatPanel';
 import { AdminSupportTicketsPanel } from './AdminSupportTicketsPanel';
 import { AdminLegalPoliciesEditor } from './AdminLegalPoliciesEditor';
+import { PayHereAnalyticsAndControlPanel } from './PayHereAnalyticsAndControlPanel';
 
 export type AdminMainCategory = 'finance' | 'curriculum' | 'students' | 'marketing';
 export type AdminTab =
   | 'orders'
   | 'packages'
   | 'bank'
+  | 'payhere_reports'
   | 'questions'
   | 'exams'
   | 'dictionary'
@@ -130,6 +150,16 @@ export const AdminPanel: React.FC = () => {
     addPaymentQrMethod,
     updatePaymentQrMethod,
     deletePaymentQrMethod,
+    payherePaymentLinks,
+    payhereNotifications,
+    payhereSecurityActive,
+    needsAdminPaymentUnlock,
+    setNeedsAdminPaymentUnlock,
+    unlockAdminPaymentSession,
+    addPayHerePaymentLink,
+    updatePayHerePaymentLink,
+    deletePayHerePaymentLink,
+    refreshPayHereNotifications,
     users,
     updateStudentUser,
     deleteStudentUser,
@@ -197,7 +227,7 @@ export const AdminPanel: React.FC = () => {
   const handleSelectMainCategory = (cat: AdminMainCategory) => {
     setMainCategory(cat);
     if (cat === 'finance') {
-      if (!['orders', 'packages', 'bank'].includes(activeTab)) {
+      if (!['orders', 'packages', 'bank', 'payhere_reports'].includes(activeTab)) {
         setActiveTab('orders');
       }
     } else if (cat === 'curriculum') {
@@ -217,7 +247,7 @@ export const AdminPanel: React.FC = () => {
 
   const handleSelectSubTab = (tab: AdminTab) => {
     setActiveTab(tab);
-    if (['orders', 'packages', 'bank'].includes(tab)) {
+    if (['orders', 'packages', 'bank', 'payhere_reports'].includes(tab)) {
       setMainCategory('finance');
     } else if (['questions', 'exams', 'dictionary', 'resources', 'videos'].includes(tab)) {
       setMainCategory('curriculum');
@@ -1071,8 +1101,8 @@ export const AdminPanel: React.FC = () => {
     setUpgradingStudent(null);
   };
 
-  // ==================== 5. MULTI-BANK ACCOUNTS (OPTION 1) & SEPARATE PNG QR METHOD (OPTION 2) ====================
-  const [bankAdminOption, setBankAdminOption] = useState<'bank_accounts' | 'qr_payment'>('bank_accounts');
+  // ==================== 5. MULTI-BANK ACCOUNTS (OPTION 1), PNG QR METHOD (OPTION 2) & PAYHERE LINKS (OPTION 3) ====================
+  const [bankAdminOption, setBankAdminOption] = useState<'bank_accounts' | 'qr_payment' | 'payhere_links'>('bank_accounts');
   const [bankFormOpen, setBankFormOpen] = useState(false);
   const [editingBankId, setEditingBankId] = useState<string | null>(null);
   const [bBankName, setBBankName] = useState('');
@@ -1088,6 +1118,25 @@ export const AdminPanel: React.FC = () => {
   const [qMerchantName, setQMerchantName] = useState('');
   const [qrCodeImageUrl, setQrCodeImageUrl] = useState('');
   const [qIsActive, setQIsActive] = useState(true);
+
+  // PayHere Payment Links (Option 3)
+  const [payhereFormOpen, setPayhereFormOpen] = useState(false);
+  const [editingPayHereId, setEditingPayHereId] = useState<string | null>(null);
+  const [phTier, setPhTier] = useState<CheckoutPackageSelection>('silver');
+  const [phTitle, setPhTitle] = useState('');
+  const [phAmount, setPhAmount] = useState('');
+  const [phUrl, setPhUrl] = useState('');
+  const [phDesc, setPhDesc] = useState('');
+  const [phIsActive, setPhIsActive] = useState(true);
+  const [phSortOrder, setPhSortOrder] = useState<number>(1);
+  const [phSaving, setPhSaving] = useState(false);
+  const [phRefreshingLogs, setPhRefreshingLogs] = useState(false);
+  const [copiedPortalUrlKey, setCopiedPortalUrlKey] = useState<string | null>(null);
+
+  // Admin DB Payment Security Unlock Modal state
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [unlockError, setUnlockError] = useState('');
 
   const encodeImageFileForDb = (
     file: File,
@@ -1221,6 +1270,106 @@ export const AdminPanel: React.FC = () => {
     }
     setQrFormOpen(false);
     setEditingQrId(null);
+  };
+
+  const getDefaultCheckoutPrice = (tier: CheckoutPackageSelection): number => {
+    if (tier === 'video_course') return VIDEO_COURSE_PRICES.free;
+    const found = packages.find((p) => p.tier === tier);
+    if (found) return found.discountedPrice;
+    return tier === 'silver' ? 1500 : tier === 'gold' ? 4500 : 6000;
+  };
+
+  const handleOpenAddPayHere = () => {
+    setEditingPayHereId(null);
+    const defaultTier: CheckoutPackageSelection = 'silver';
+    setPhTier(defaultTier);
+    setPhTitle(`${getCheckoutPackageDisplayName(defaultTier)} - PayHere Online`);
+    setPhAmount(String(getDefaultCheckoutPrice(defaultTier)));
+    setPhUrl('');
+    setPhDesc('Visa / Mastercard / Frimi / eZ Cash / Genie මගින් ක්ෂණිකව ගෙවන්න.');
+    setPhIsActive(true);
+    setPhSortOrder(payherePaymentLinks.length + 1);
+    setPayhereFormOpen(true);
+  };
+
+  const handleOpenEditPayHere = (link: PayHerePaymentLink) => {
+    setEditingPayHereId(link.id);
+    setPhTier(link.packageTier);
+    setPhTitle(link.title);
+    setPhAmount(String(link.amount));
+    setPhUrl(link.payhereUrl);
+    setPhDesc(link.description || '');
+    setPhIsActive(link.isActive);
+    setPhSortOrder(link.sortOrder || 1);
+    setPayhereFormOpen(true);
+  };
+
+  const handleSavePayHereLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedInput = parsePayHereLinkOrCode(phUrl);
+    const cleanUrl = parsedInput.valid ? parsedInput.normalizedUrl : '';
+    const numericAmount = Number(phAmount);
+    if (!phTitle.trim()) {
+      setNotification('කරුණාකර PayHere Link එකේ නම (Title) ඇතුළත් කරන්න.');
+      return;
+    }
+    if (!cleanUrl) {
+      setNotification(
+        'වලංගු PayHere Button Code එකක් (<div data-payid="...">), PayID කේතයක් හෝ https://payhere.lk/pay/... ලින්ක් එකක් ඇතුළත් කරන්න.'
+      );
+      return;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setNotification('කරුණාකර නිවැරදි මුදල (LKR Amount) ඇතුළත් කරන්න.');
+      return;
+    }
+
+    setPhSaving(true);
+    const payload = {
+      packageTier: phTier,
+      title: phTitle.trim(),
+      amount: numericAmount,
+      payhereUrl: cleanUrl,
+      description: phDesc.trim() || undefined,
+      isActive: phIsActive,
+      sortOrder: Math.max(1, Number(phSortOrder) || 1),
+    };
+
+    const ok = editingPayHereId
+      ? await updatePayHerePaymentLink(editingPayHereId, payload)
+      : await addPayHerePaymentLink(payload);
+    setPhSaving(false);
+
+    if (ok) {
+      setPayhereFormOpen(false);
+      setEditingPayHereId(null);
+    }
+  };
+
+  const handleCopyPortalUrl = (key: string, value: string) => {
+    navigator.clipboard.writeText(value);
+    setCopiedPortalUrlKey(key);
+    setTimeout(() => {
+      setCopiedPortalUrlKey((prev) => (prev === key ? null : prev));
+    }, 2000);
+  };
+
+  const handleSubmitPaymentUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unlockPassword.trim()) {
+      setUnlockError('කරුණාකර Admin මුරපදය ඇතුළත් කරන්න.');
+      return;
+    }
+    setUnlockError('');
+    setUnlockBusy(true);
+    const res = await unlockAdminPaymentSession(unlockPassword);
+    setUnlockBusy(false);
+    if (!res.success) {
+      setUnlockError(res.error || 'Admin මුරපදය වැරදියි.');
+      return;
+    }
+    setUnlockPassword('');
+    setNeedsAdminPaymentUnlock(false);
   };
 
   // ==================== 6. REVIEWS & RATINGS MANAGEMENT ====================
@@ -1856,7 +2005,22 @@ export const AdminPanel: React.FC = () => {
                   }`}
                 >
                   <Building className="w-4 h-4" />
-                  <span>බැංකු ගිණුම් & QR ({bankAccounts.length + paymentQrMethods.length})</span>
+                  <span>
+                    බැංකු, QR & PayHere ({bankAccounts.length + paymentQrMethods.length + payherePaymentLinks.length})
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('payhere_reports')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'payhere_reports'
+                      ? 'bg-indigo-700 text-white shadow-xs'
+                      : 'bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
+                  }`}
+                >
+                  <BarChart3 className="w-4 h-4" />
+                  <span>PayHere වාර්තා, ගිණුම් & API</span>
                 </button>
               </>
             )}
@@ -2088,7 +2252,14 @@ export const AdminPanel: React.FC = () => {
                             {ord.nic && <span>NIC: <strong className="font-mono text-slate-800">{ord.nic}</strong></span>}
                             <span>Email: {ord.email}</span>
                             {ord.city && <span>නගරය: {ord.city}</span>}
-                            <span>ක්‍රමය: {ord.paymentMethod === 'bank' ? 'Bank Transfer' : 'LankaQR'}</span>
+                            <span>
+                              ක්‍රමය:{' '}
+                              {ord.paymentMethod === 'bank'
+                                ? 'Bank Transfer'
+                                : ord.paymentMethod === 'payhere'
+                                ? 'PayHere Online'
+                                : 'LankaQR'}
+                            </span>
                           </div>
 
                           <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-3">
@@ -2186,6 +2357,16 @@ export const AdminPanel: React.FC = () => {
                       <div className="text-slate-500 mt-1 flex flex-wrap gap-3">
                         <span>WhatsApp: <strong>{ord.whatsapp}</strong></span>
                         <span>මුදල: <strong>රු. {ord.amount.toLocaleString()}</strong></span>
+                        <span>
+                          ක්‍රමය:{' '}
+                          <strong className={ord.paymentMethod === 'payhere' ? 'text-indigo-700' : ''}>
+                            {ord.paymentMethod === 'bank'
+                              ? 'Bank Transfer'
+                              : ord.paymentMethod === 'payhere'
+                              ? 'PayHere Online'
+                              : 'LankaQR'}
+                          </strong>
+                        </span>
                         {ord.approvedAt && (
                           <span>අනුමත කළ දිනය: {new Date(ord.approvedAt).toLocaleDateString()}</span>
                         )}
@@ -2211,7 +2392,9 @@ export const AdminPanel: React.FC = () => {
 
                       <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 flex items-center gap-1">
                         <CheckCircle className="w-3.5 h-3.5" />
-                        Activated
+                        {ord.paymentMethod === 'payhere' && ord.autoActivated
+                          ? 'Auto-Activated (PayHere)'
+                          : 'Activated'}
                       </span>
 
                       {/* Send Login details via WhatsApp */}
@@ -3269,23 +3452,71 @@ export const AdminPanel: React.FC = () => {
           </div>
         )}
 
-        {/* TAB 6: SEPARATE BANK ACCOUNTS (OPTION 1) & PNG QR PAYMENT METHOD (OPTION 2) */}
+        {/* TAB 6: BANK ACCOUNTS (OPTION 1), PNG QR PAYMENT METHOD (OPTION 2) & PAYHERE LINKS (OPTION 3) */}
         {activeTab === 'bank' && (
           <div className="space-y-6">
             <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 shadow-sm space-y-6">
-              {/* Top Title */}
-              <div className="border-b border-slate-100 pb-4">
-                <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
-                  <Building className="w-5 h-5 text-[#092B63] shrink-0" />
-                  <span>බැංකු ගිණුම්, ලෝගෝ සහ QR කෝඩ් කළමනාකරණය</span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  පහත විකල්ප දෙක යටතේ බැංකු ගිණුම් (Bank Transfer) සහ QR කෝඩ් ගෙවීම් ක්‍රමය (QR Payment - .PNG) වෙන වෙනම කළමනාකරණය කරන්න.
-                </p>
+              {/* Top Title + DB Lock Status */}
+              <div className="border-b border-slate-100 pb-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
+                    <Building className="w-5 h-5 text-[#092B63] shrink-0" />
+                    <span>බැංකු ගිණුම්, QR කෝඩ් සහ PayHere Payment Links කළමනාකරණය</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    බැංකු ගිණුම් (Bank Transfer), QR කෝඩ් (LankaQR .PNG) සහ PayHere Online Payment Links මෙතැනින් කළමනාකරණය කරන්න.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold ${
+                      payhereSecurityActive
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      {payhereSecurityActive
+                        ? '100% Admin-Locked DB Security සක්‍රියයි'
+                        : 'SQL Security Script Run කිරීමට අවශ්‍යයි'}
+                    </span>
+                  </div>
+
+                  {payhereSecurityActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlockError('');
+                        setNeedsAdminPaymentUnlock(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-bold cursor-pointer"
+                      title="Admin Payment DB Session Token නැවත තහවුරු කරන්න"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-[#092B63]" />
+                      <span>Security Unlock</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {/* TWO SEPARATE OPTIONS SWITCHER */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {!payhereSecurityActive && (
+                <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-3.5 text-xs text-amber-950 flex items-start gap-2.5">
+                  <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <div className="font-extrabold">
+                      PayHere & Payment Security 100% සක්‍රිය කිරීමට Supabase SQL Script එක Run කරන්න:
+                    </div>
+                    <p className="text-[11px] text-amber-900 leading-relaxed">
+                      ව්‍යාපෘතියේ ඇති <code>supabase_payhere_payment_security_schema.sql</code> ගොනුව Supabase SQL Editor හි Run කළ පසු, Admin හැර වෙනත් කිසිවෙකුට Database එකෙන් Payment Links, Bank Accounts හෝ QR Codes වෙනස් කිරීමට හෝ මැකීමට නොහැකි වේ.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* THREE SEPARATE PAYMENT METHOD OPTIONS SWITCHER */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <button
                   type="button"
                   onClick={() => setBankAdminOption('bank_accounts')}
@@ -3295,7 +3526,7 @@ export const AdminPanel: React.FC = () => {
                       : 'border-slate-200 bg-white hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <div
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                         bankAdminOption === 'bank_accounts'
@@ -3305,12 +3536,12 @@ export const AdminPanel: React.FC = () => {
                     >
                       <Building className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] font-black uppercase tracking-wider text-blue-700">
                         Option 01 · Payment Method
                       </div>
-                      <div className="font-black text-sm text-slate-900">
-                        බැංකු ගිණුම් සහ ලෝගෝ (Bank Transfer)
+                      <div className="font-black text-sm text-slate-900 truncate">
+                        බැංකු ගිණුම් (Bank Transfer)
                       </div>
                     </div>
                   </div>
@@ -3328,7 +3559,7 @@ export const AdminPanel: React.FC = () => {
                       : 'border-slate-200 bg-white hover:bg-slate-50'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
                     <div
                       className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
                         bankAdminOption === 'qr_payment'
@@ -3338,17 +3569,50 @@ export const AdminPanel: React.FC = () => {
                     >
                       <QrCode className="w-5 h-5" />
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <div className="text-[10px] font-black uppercase tracking-wider text-emerald-700">
-                        Option 02 · Separate Payment Method
+                        Option 02 · Separate Method
                       </div>
-                      <div className="font-black text-sm text-slate-900">
-                        QR කෝඩ් ගෙවීම් ක්‍රමය (.PNG Upload)
+                      <div className="font-black text-sm text-slate-900 truncate">
+                        QR කෝඩ් (.PNG Upload)
                       </div>
                     </div>
                   </div>
                   <span className="text-xs font-black px-2.5 py-1 rounded-full bg-white border border-slate-200 text-emerald-700 shrink-0">
                     {paymentQrMethods.length}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setBankAdminOption('payhere_links')}
+                  className={`p-4 rounded-2xl border-2 text-left transition-all flex items-center justify-between gap-3 cursor-pointer ${
+                    bankAdminOption === 'payhere_links'
+                      ? 'border-indigo-700 bg-indigo-50/70 shadow-xs'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        bankAdminOption === 'payhere_links'
+                          ? 'bg-indigo-700 text-white'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      <Link2 className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700">
+                        Option 03 · Online Gateway
+                      </div>
+                      <div className="font-black text-sm text-slate-900 truncate">
+                        PayHere Payment Links
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-xs font-black px-2.5 py-1 rounded-full bg-white border border-slate-200 text-indigo-700 shrink-0">
+                    {payherePaymentLinks.length}
                   </span>
                 </button>
               </div>
@@ -3879,8 +4143,514 @@ export const AdminPanel: React.FC = () => {
                   )}
                 </div>
               )}
+
+              {/* OPTION 3: PAYHERE PAYMENT LINKS & MERCHANT PORTAL URLS */}
+              {bankAdminOption === 'payhere_links' && (
+                <div className="space-y-6 pt-2">
+                  {/* PayHere Merchant Portal Setup Box */}
+                  <div className="bg-gradient-to-br from-indigo-50 via-blue-50/70 to-white border border-indigo-200 rounded-2xl p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[11px] font-black uppercase tracking-wider text-indigo-700 flex items-center gap-1.5">
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>PayHere Merchant Portal Setup URLs</span>
+                        </div>
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          PayHere Dashboard හි &ldquo;Create New Link &rarr; Advance options&rdquo; තුළ පහත Notify URL සහ Return URL පිටපත් කර ඇතුළත් කරන්න.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+                      {[
+                        {
+                          key: 'notify_primary',
+                          label: 'Notify URL (Recommended)',
+                          url: 'https://eps-sri-lanka.pages.dev/api/payhere/notify',
+                        },
+                        {
+                          key: 'notify_short',
+                          label: 'Notify URL (Short Alias)',
+                          url: 'https://eps-sri-lanka.pages.dev/notify',
+                        },
+                        {
+                          key: 'return_url',
+                          label: 'Return URL (Thank You Page)',
+                          url: 'https://eps-sri-lanka.pages.dev/thankyou',
+                        },
+                      ].map((item) => (
+                        <div
+                          key={item.key}
+                          className="bg-white border border-indigo-200/80 rounded-xl p-3 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-extrabold text-indigo-900">
+                              {item.label}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyPortalUrl(item.key, item.url)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-bold cursor-pointer"
+                            >
+                              {copiedPortalUrlKey === item.key ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                  <span className="text-emerald-700">Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 break-all select-all">
+                            {item.url}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1">
+                      <span>
+                        සජීවී පෙරදසුන (Current Origin):{' '}
+                        <code className="font-mono text-indigo-900">
+                          {typeof window !== 'undefined' ? window.location.origin : 'https://eps-sri-lanka.pages.dev'}/thankyou
+                        </code>
+                      </span>
+                      <span>
+                        · Cloudflare Pages Environment Variables හි <code>PAYHERE_MERCHANT_SECRET</code> සහ{' '}
+                        <code>SUPABASE_SERVICE_ROLE_KEY</code> එක් කළ විට MD5 Signature ස්වයංක්‍රීයව තහවුරු වේ.
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Header + Add Button */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="text-sm font-black text-slate-900">
+                        පැකේජ සඳහා PayHere Payment Links ({payherePaymentLinks.length})
+                      </h4>
+                      <p className="text-xs text-slate-500">
+                        එක් එක් පැකේජය සඳහා PayHere වෙතින් සෑදූ Payment Link මෙහි එක් කරන්න. මෙම ලින්ක් වෙනස් කළ හැක්කේ Admin ට පමණි.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddPayHere}
+                      className="px-4 py-2.5 bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4 text-amber-300" />
+                      <span>නව PayHere Link එකක් එක් කරන්න</span>
+                    </button>
+                  </div>
+
+                  {/* Add / Edit PayHere Link Form */}
+                  {payhereFormOpen && (
+                    <form
+                      onSubmit={handleSavePayHereLink}
+                      className="bg-indigo-50/40 border-2 border-indigo-700/30 rounded-2xl p-5 sm:p-6 space-y-5"
+                    >
+                      <div className="flex items-center justify-between border-b border-indigo-200/70 pb-3">
+                        <h4 className="font-black text-sm text-indigo-950 flex items-center gap-2">
+                          <Link2 className="w-4 h-4" />
+                          <span>
+                            {editingPayHereId
+                              ? 'PayHere Payment Link සංශෝධනය කරන්න'
+                              : 'නව PayHere Payment Link එකක් එක් කරන්න'}
+                          </span>
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPayhereFormOpen(false);
+                            setEditingPayHereId(null);
+                          }}
+                          className="p-1 text-slate-600 hover:text-slate-800 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            අදාළ පැකේජය (Package Tier) *
+                          </label>
+                          <select
+                            value={phTier}
+                            onChange={(e) => {
+                              const nextTier = e.target.value as CheckoutPackageSelection;
+                              setPhTier(nextTier);
+                              if (!editingPayHereId) {
+                                setPhTitle(`${getCheckoutPackageDisplayName(nextTier)} - PayHere Online`);
+                                setPhAmount(String(getDefaultCheckoutPrice(nextTier)));
+                              }
+                            }}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-bold"
+                          >
+                            <option value="silver">Silver Package</option>
+                            <option value="gold">Gold Package</option>
+                            <option value="premium">Premium Package</option>
+                            <option value="video_course">පාඩම් 60 වීඩියෝ පැකේජය (60 Videos)</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            මුදල (Amount - LKR) *
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            step="any"
+                            required
+                            value={phAmount}
+                            onChange={(e) => setPhAmount(e.target.value)}
+                            placeholder="උදා: 1500"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono font-bold"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            ලින්ක් නාමය (Display Title) *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={phTitle}
+                            onChange={(e) => setPhTitle(e.target.value)}
+                            placeholder="උදා: Silver Package - PayHere Online"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            පෙළගැස්වීමේ අංකය (Sort Order)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={phSortOrder}
+                            onChange={(e) => setPhSortOrder(Number(e.target.value) || 1)}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <label className="block font-bold text-slate-700 mb-1">
+                            PayHere Button Code, Payment Link URL හෝ PayID කේතය *
+                          </label>
+                          <textarea
+                            rows={3}
+                            required
+                            value={phUrl}
+                            onChange={(e) => setPhUrl(e.target.value)}
+                            placeholder={'PayHere වෙතින් ලැබෙන Button Code එක සම්පූර්ණයෙන් Paste කරන්න:\n<div id="payhere-form" data-pay-id="ofd09063a" ></div>\n<script src="https://www.payhere.lk/payhere.pay.button.js" id="payhere-button"></script>\nහෝ https://www.payhere.lk/pay/ofd09063a හෝ ofd09063a'}
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white font-mono text-[11px]"
+                          />
+                          {phUrl.trim() && (() => {
+                            const parsed = parsePayHereLinkOrCode(phUrl);
+                            return parsed.valid ? (
+                              <div className="mt-1.5 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 text-[11px] text-emerald-900 space-y-0.5">
+                                <p className="font-bold">
+                                  ✓{' '}
+                                  {parsed.sourceType === 'embed_code'
+                                    ? 'PayHere Button Code හඳුනාගන්නා ලදී!'
+                                    : parsed.sourceType === 'pay_id'
+                                    ? 'PayHere PayID කේතය හඳුනාගන්නා ලදී!'
+                                    : 'වලංගු HTTPS PayHere Link එකකි.'}
+                                  {parsed.payId && (
+                                    <span className="ml-2 font-mono px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900">
+                                      PayID: {parsed.payId}
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="font-mono text-[10px] text-emerald-800 break-all">
+                                  Payment URL: {parsed.normalizedUrl}
+                                </p>
+                              </div>
+                            ) : (
+                              <p className="text-[11px] font-semibold mt-1 text-red-600">
+                                ⚠ කරුණාකර PayHere &ldquo;Copy Button Code&rdquo; HTML කේතය, PayID කේතය (උදා: ofd09063a), හෝ https://payhere.lk/pay/... වලංගු ලින්ක් එකක් ඇතුළත් කරන්න.
+                              </p>
+                            );
+                          })()}
+                        </div>
+
+                        <div className="md:col-span-2">
+                          <label className="block font-bold text-slate-700 mb-1">
+                            සිසුන්ට පෙන්වන විස්තරය (Description - Optional)
+                          </label>
+                          <input
+                            type="text"
+                            value={phDesc}
+                            onChange={(e) => setPhDesc(e.target.value)}
+                            placeholder="Visa / Mastercard / Frimi / eZ Cash මගින් ක්ෂණිකව ගෙවන්න."
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-indigo-200/70">
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={phIsActive}
+                            onChange={(e) => setPhIsActive(e.target.checked)}
+                            className="rounded border-slate-300 text-indigo-700"
+                          />
+                          <span>සිසුන්ගේ ගෙවීම් පිටුවේ පෙන්වන්න (Active)</span>
+                        </label>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={phSaving}
+                            onClick={() => {
+                              setPayhereFormOpen(false);
+                              setEditingPayHereId(null);
+                            }}
+                            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 cursor-pointer"
+                          >
+                            අවලංගු කරන්න
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={phSaving}
+                            className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 shadow-xs cursor-pointer"
+                          >
+                            {phSaving
+                              ? 'සුරකිමින් පවතී...'
+                              : editingPayHereId
+                              ? 'වෙනස්කම් සුරකින්න'
+                              : 'PayHere Link සුරකින්න'}
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Saved PayHere Payment Links Grid */}
+                  {payherePaymentLinks.length === 0 ? (
+                    <div className="text-center py-12 bg-slate-50 rounded-2xl border border-dashed border-slate-300 space-y-2">
+                      <Link2 className="w-8 h-8 text-slate-300 mx-auto" />
+                      <p className="text-xs font-bold text-slate-600">
+                        තවම PayHere Payment Link කිසිවක් එක් කර නොමැත.
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        ඉහත &ldquo;නව PayHere Link එකක් එක් කරන්න&rdquo; ක්ලික් කර පැකේජ සඳහා PayHere Link එක් කරන්න.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {payherePaymentLinks.map((link) => (
+                        <div
+                          key={link.id}
+                          className={`rounded-2xl border p-4 sm:p-5 space-y-3.5 transition-all min-w-0 ${
+                            link.isActive
+                              ? 'bg-white border-indigo-200 shadow-2xs'
+                              : 'bg-slate-50 border-slate-200 opacity-75'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-indigo-100 text-indigo-900">
+                                  {getCheckoutPackageDisplayName(link.packageTier)}
+                                </span>
+                                {(link.payId || extractPayIdFromUrl(link.payhereUrl)) && (
+                                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-800">
+                                    PayID: {link.payId || extractPayIdFromUrl(link.payhereUrl)}
+                                  </span>
+                                )}
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    link.isActive
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  {link.isActive ? 'Active' : 'Hidden'}
+                                </span>
+                              </div>
+                              <h5 className="font-black text-slate-900 text-sm truncate">
+                                {link.title}
+                              </h5>
+                            </div>
+                            <div className="text-right shrink-0">
+                              <div className="text-base font-black text-indigo-900 tabular-nums">
+                                රු. {Number(link.amount || 0).toLocaleString()}
+                              </div>
+                              <div className="text-[10px] text-slate-500">Order #{link.sortOrder}</div>
+                            </div>
+                          </div>
+
+                          {link.description && (
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              {link.description}
+                            </p>
+                          )}
+
+                          <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 flex items-center justify-between gap-2">
+                            <span className="font-mono text-[11px] text-slate-700 truncate">
+                              {link.payhereUrl}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openSafeExternalLink(link.payhereUrl)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:bg-indigo-50 text-indigo-800 text-[11px] font-bold shrink-0 cursor-pointer"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>පරීක්ෂා කරන්න</span>
+                            </button>
+                          </div>
+
+                          <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void updatePayHerePaymentLink(link.id, { isActive: !link.isActive })
+                              }
+                              className="font-bold text-slate-600 hover:text-indigo-700 cursor-pointer"
+                            >
+                              {link.isActive ? 'සඟවන්න (Hide)' : 'සක්‍රිය කරන්න (Show)'}
+                            </button>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditPayHere(link)}
+                                className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit className="w-3.5 h-3.5" />
+                                <span>සංශෝධනය</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void deletePayHerePaymentLink(link.id)}
+                                className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
+                                title="ඉවත් කරන්න"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Recent PayHere Notify Webhook Notifications Log */}
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                          <Bell className="w-4 h-4 text-indigo-700" />
+                          <span>මෑතකදී ලැබුණු PayHere Notify Webhook දත්ත ({payhereNotifications.length})</span>
+                        </h4>
+                        <p className="text-[11px] text-slate-500">
+                          PayHere Notify URL වෙත ලැබෙන ගෙවීම් තහවුරු කිරීම් මෙහි සටහන් වේ.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={phRefreshingLogs}
+                        onClick={async () => {
+                          setPhRefreshingLogs(true);
+                          await refreshPayHereNotifications();
+                          setPhRefreshingLogs(false);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${phRefreshingLogs ? 'animate-spin' : ''}`} />
+                        <span>Refresh Logs</span>
+                      </button>
+                    </div>
+
+                    {payhereNotifications.length === 0 ? (
+                      <div className="text-center py-6 bg-white rounded-xl border border-dashed border-slate-200 text-xs text-slate-500">
+                        තවම PayHere Notify Webhook වාර්තා ලැබී නොමැත (හෝ Security Unlock කර Refresh කරන්න).
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto bg-white rounded-xl border border-slate-200">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-100 text-slate-700 text-[11px] uppercase">
+                            <tr>
+                              <th className="py-2.5 px-3">Order ID</th>
+                              <th className="py-2.5 px-3">Payment ID</th>
+                              <th className="py-2.5 px-3">Amount</th>
+                              <th className="py-2.5 px-3">Method</th>
+                              <th className="py-2.5 px-3">Status</th>
+                              <th className="py-2.5 px-3">Signature</th>
+                              <th className="py-2.5 px-3">Received</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {payhereNotifications.map((log) => (
+                              <tr key={log.id} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
+                                  {log.orderId}
+                                </td>
+                                <td className="py-2.5 px-3 font-mono text-slate-600">
+                                  {log.paymentId || '—'}
+                                </td>
+                                <td className="py-2.5 px-3 font-bold tabular-nums">
+                                  {log.payhereAmount != null
+                                    ? `${log.payhereCurrency || 'LKR'} ${log.payhereAmount.toLocaleString()}`
+                                    : '—'}
+                                </td>
+                                <td className="py-2.5 px-3">{log.method || '—'}</td>
+                                <td className="py-2.5 px-3">
+                                  <span
+                                    className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      log.statusCode === 2
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : log.statusCode === 0
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-red-100 text-red-700'
+                                    }`}
+                                  >
+                                    {log.statusCode === 2
+                                      ? 'Success (2)'
+                                      : log.statusMessage || `Code ${log.statusCode ?? '?'}`}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {log.md5sigVerified ? (
+                                    <span className="text-emerald-700 font-bold text-[11px]">✓ Verified</span>
+                                  ) : (
+                                    <span className="text-slate-500 text-[11px]">Unverified</span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-[11px] text-slate-500 whitespace-nowrap">
+                                  {new Date(log.receivedAt).toLocaleString()}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
+        )}
+
+        {/* TAB 3B: PAYHERE REPORTS, ACCESS-GRANTED ACCOUNTS & MERCHANT API CONTROL */}
+        {activeTab === 'payhere_reports' && (
+          <PayHereAnalyticsAndControlPanel
+            onNavigateToPayHereLinks={() => {
+              setMainCategory('finance');
+              setActiveTab('bank');
+              setBankAdminOption('payhere_links');
+            }}
+          />
         )}
 
         {/* TAB 7: REVIEWS & RATINGS MANAGEMENT */}
@@ -6718,6 +7488,83 @@ export const AdminPanel: React.FC = () => {
                   className="px-5 py-2.5 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-xl font-bold shadow-xs cursor-pointer"
                 >
                   {editingVideoPkgId ? 'වෙනස්කම් සුරකින්න' : 'වීඩියෝ පැකේජය එක් කරන්න'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN DB PAYMENT SECURITY UNLOCK MODAL */}
+      {needsAdminPaymentUnlock && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-emerald-300 shrink-0" />
+                <h3 className="font-extrabold text-sm sm:text-base">
+                  Admin Payment Security Unlock
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={unlockBusy}
+                onClick={() => {
+                  setNeedsAdminPaymentUnlock(false);
+                  setUnlockError('');
+                  setUnlockPassword('');
+                }}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitPaymentUnlock} className="p-5 space-y-4 text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                PayHere Links, Bank Accounts සහ QR කෝඩ් Database එකේ 100% ආරක්ෂිතව අගුළු දමා ඇත. වෙනස්කම් සුරැකීම සඳහා ඔබගේ Admin මුරපදය ඇතුළත් කර Session එක අගුළු හරින්න.
+              </p>
+
+              {unlockError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold">
+                  {unlockError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Admin මුරපදය (Admin Password) *
+                </label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={unlockPassword}
+                  onChange={(e) => setUnlockPassword(e.target.value)}
+                  placeholder="••••••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={unlockBusy}
+                  onClick={() => {
+                    setNeedsAdminPaymentUnlock(false);
+                    setUnlockError('');
+                    setUnlockPassword('');
+                  }}
+                  className="px-4 py-2 rounded-xl text-slate-600 font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  අවලංගු කරන්න
+                </button>
+                <button
+                  type="submit"
+                  disabled={unlockBusy}
+                  className="px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-bold disabled:opacity-60 cursor-pointer"
+                >
+                  {unlockBusy ? 'තහවුරු වෙමින්...' : 'Unlock & Continue'}
                 </button>
               </div>
             </form>

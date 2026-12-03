@@ -150,14 +150,19 @@ export const AuthModal: React.FC = () => {
 
         {/* Form Body */}
         {currentTab === 'login' ? (
-          <form onSubmit={handleLoginSubmit} className="p-4 sm:p-6 space-y-4">
+          <form onSubmit={handleLoginSubmit} method="post" action="#login" className="p-4 sm:p-6 space-y-4">
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
+                <label htmlFor="auth-login-identifier" className="block font-bold text-slate-700 mb-1">
                   Username, NIC අංකය, Email හෝ WhatsApp අංකය *
                 </label>
                 <input
+                  id="auth-login-identifier"
+                  name="username"
                   type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
@@ -168,13 +173,16 @@ export const AuthModal: React.FC = () => {
 
               <div>
                 <div className="flex justify-between items-center mb-1">
-                  <label className="block font-bold text-slate-700">
+                  <label htmlFor="auth-login-password" className="block font-bold text-slate-700">
                     මුරපදය (Password / WhatsApp අංකය) *
                   </label>
                 </div>
                 <div className="relative">
                   <input
+                    id="auth-login-password"
+                    name="password"
                     type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -184,6 +192,7 @@ export const AuthModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer"
                     tabIndex={-1}
                   >
@@ -215,12 +224,15 @@ export const AuthModal: React.FC = () => {
             </button>
           </form>
         ) : (
-          <form onSubmit={handleRegisterSubmit} className="p-4 sm:p-6 space-y-4">
+          <form onSubmit={handleRegisterSubmit} method="post" action="#register" className="p-4 sm:p-6 space-y-4">
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
+                <label htmlFor="auth-reg-name" className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
                 <input
+                  id="auth-reg-name"
+                  name="name"
                   type="text"
+                  autoComplete="name"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -230,11 +242,16 @@ export const AuthModal: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
+                <label htmlFor="auth-reg-nic" className="block font-bold text-slate-700 mb-1">
                   ජාතික හැඳුනුම්පත් අංකය (NIC - Username ලෙස) *
                 </label>
                 <input
+                  id="auth-reg-nic"
+                  name="username"
                   type="text"
+                  autoComplete="username"
+                  autoCapitalize="characters"
+                  spellCheck={false}
                   required
                   value={nic}
                   onChange={(e) => setNic(e.target.value)}
@@ -244,11 +261,15 @@ export const AuthModal: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">
+                <label htmlFor="auth-reg-whatsapp" className="block font-bold text-slate-700 mb-1">
                   WhatsApp දුරකථන අංකය (Password ලෙස) *
                 </label>
                 <input
+                  id="auth-reg-whatsapp"
+                  name="tel"
                   type="tel"
+                  autoComplete="tel"
+                  inputMode="tel"
                   required
                   value={whatsapp}
                   onChange={(e) => setWhatsapp(e.target.value)}
@@ -258,9 +279,13 @@ export const AuthModal: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Email ලිපිනය (විකල්ප)</label>
+                <label htmlFor="auth-reg-email" className="block font-bold text-slate-700 mb-1">Email ලිපිනය (විකල්ප)</label>
                 <input
+                  id="auth-reg-email"
+                  name="email"
                   type="email"
+                  autoComplete="email"
+                  inputMode="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@gmail.com"

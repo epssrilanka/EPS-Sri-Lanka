@@ -21,6 +21,7 @@ import { PopupAdModal } from './components/PopupAdModal';
 import { Footer } from './components/Footer';
 import { LegalPolicyPage } from './components/LegalPolicyPage';
 import { SupportTicketPage } from './components/SupportTicketPage';
+import { PayHereReturnPage } from './components/PayHereReturnPage';
 import { StudentSupportChatWidget } from './components/StudentSupportChatWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
@@ -43,16 +44,19 @@ const MainContent: React.FC = () => {
   const isStudent = currentUser?.role === 'student';
   const isLegalView =
     activeView === 'terms' || activeView === 'privacy' || activeView === 'refund';
+  const isThankYouView = activeView === 'thankyou';
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
       <Header />
-      {!isStudent && !isLegalView && <NotificationAdBanner />}
+      {!isStudent && !isLegalView && !isThankYouView && <NotificationAdBanner />}
 
       <main className="flex-1 w-full min-w-0">
         <ErrorBoundary>
           {isLegalView ? (
             <LegalPolicyPage policyKey={activeView} />
+          ) : isThankYouView ? (
+            <PayHereReturnPage />
           ) : isStudent ? (
             <StudentDashboard />
           ) : (
@@ -100,14 +104,14 @@ const MainContent: React.FC = () => {
         </ErrorBoundary>
       </main>
 
-      {(!isStudent || isLegalView || activeView === 'support') && <Footer />}
+      {(!isStudent || isLegalView || isThankYouView || activeView === 'support') && <Footer />}
 
       {/* Global Modals, Live Chat & Notifications */}
       <AuthModal />
       <PackagePurchaseModal />
       <NotificationToast />
       <StudentSupportChatWidget />
-      {!isStudent && !isLegalView && activeView !== 'support' && <PopupAdModal />}
+      {!isStudent && !isLegalView && !isThankYouView && activeView !== 'support' && <PopupAdModal />}
     </div>
   );
 };

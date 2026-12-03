@@ -1,0 +1,23 @@
+{
+  "name": "EPS Sri Lanka (EPSSL)",
+  "short_name": "EPS Sri Lanka",
+  "description": "EPS-TOPIK Korean learning platform for Sri Lankan students with books, audio packs, Korean-Sinhala dictionary, 1000+ questions, and UBT Online Exams.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#092B63",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/logo-optimized.webp",
+      "sizes": "512x512",
+      "type": "image/webp"
+    }
+  ]
+}

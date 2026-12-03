@@ -43,6 +43,13 @@ import {
   uploadSupportAttachmentToStorage,
   type PreparedAttachment,
 } from '../utils/chatAttachments';
+import {
+  endSessionDirect,
+  fetchAdminBootstrapDirect,
+  markSessionReadDirect,
+  parseJsonResponseSafe,
+  sendChatMessageDirect,
+} from '../utils/chatDirectFallback';
 
 interface PresenceEntry {
   isOnline: boolean;
@@ -150,7 +157,16 @@ export function useAdminSupportChat(options: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ readerRole: 'admin' }),
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          const data = res.ok ? await parseJsonResponseSafe(res) : null;
+          if (!data?.ok) {
+            await markSessionReadDirect(sessionId, 'admin');
+          }
+        })
+        .catch(() => {
+          void markSessionReadDirect(sessionId, 'admin').catch(() => {});
+        });
     }
     setSessions((prev) =>
       prev.map((s) => (s.id === sessionId ? { ...s, unreadForAdmin: 0 } : s))
@@ -163,18 +179,39 @@ export function useAdminSupportChat(options: {
       const res = await fetch('/api/chat/admin/bootstrap', {
         headers: { 'x-admin-id': adminId || 'admin_master' },
       });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!data?.ok) return;
-      const incomingSessions: SupportChatSession[] = Array.isArray(data.sessions)
-        ? data.sessions
-        : [];
-      setSessions(incomingSessions);
-      setMessagesBySession(data.messagesBySession || {});
-      setFeedbackList(Array.isArray(data.feedbackList) ? data.feedbackList : []);
-      setStudentsPresence(data.studentsPresence || {});
-      if (!selectedSessionIdRef.current && incomingSessions.length > 0) {
-        setSelectedSessionId(incomingSessions[0].id);
+      const data = res.ok ? await parseJsonResponseSafe(res) : null;
+      if (data?.ok) {
+        const incomingSessions: SupportChatSession[] = Array.isArray(data.sessions)
+          ? data.sessions
+          : [];
+        setSessions(incomingSessions);
+        setMessagesBySession(data.messagesBySession || {});
+        setFeedbackList(Array.isArray(data.feedbackList) ? data.feedbackList : []);
+        setStudentsPresence(data.studentsPresence || {});
+        if (!selectedSessionIdRef.current && incomingSessions.length > 0) {
+          setSelectedSessionId(incomingSessions[0].id);
+        }
+        return;
+      }
+    } catch {
+      // Fallback directly to Supabase when Express chat endpoint is unavailable
+    }
+
+    try {
+      const direct = await fetchAdminBootstrapDirect();
+      setSessions(direct.sessions);
+      setMessagesBySession(direct.messagesBySession);
+      setFeedbackList(direct.feedbackList);
+      const presenceMap: Record<string, PresenceEntry> = {};
+      for (const s of direct.sessions) {
+        presenceMap[s.studentId] = {
+          isOnline: s.studentOnline,
+          lastSeenAt: s.studentLastSeenAt,
+        };
+      }
+      setStudentsPresence(presenceMap);
+      if (!selectedSessionIdRef.current && direct.sessions.length > 0) {
+        setSelectedSessionId(direct.sessions[0].id);
       }
     } catch {
       // ignore transient network errors
@@ -209,7 +246,13 @@ export function useAdminSupportChat(options: {
       const url = `${proto}//${window.location.host}/ws/support-chat?role=admin&adminId=${encodeURIComponent(
         adminId || 'admin_master'
       )}`;
-      const ws = new WebSocket(url);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        setIsConnected(false);
+        return;
+      }
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -516,33 +559,56 @@ export function useAdminSupportChat(options: {
         return;
       }
 
-      // HTTP REST fallback when WS isn't open
-      const res = await fetch('/api/chat/message/send', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-admin-id': adminId || 'admin_master',
-        },
-        body: JSON.stringify({
-          senderRole: 'admin',
+      // HTTP REST + Direct Supabase fallback when WS isn't open
+      let savedMessage: SupportChatMessage | null = null;
+      try {
+        const res = await fetch('/api/chat/message/send', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-admin-id': adminId || 'admin_master',
+          },
+          body: JSON.stringify({
+            senderRole: 'admin',
+            sessionId,
+            senderId: adminId || 'admin_master',
+            senderName: adminName || 'EPS Sri Lanka Support',
+            message: clean,
+            attachmentName: uploadedAtt?.attachmentName,
+            attachmentType: uploadedAtt?.attachmentType,
+            attachmentData: uploadedAtt?.attachmentData,
+          }),
+        });
+        const data = res.ok ? await parseJsonResponseSafe(res) : null;
+        if (data?.ok && data?.message) {
+          savedMessage = data.message as SupportChatMessage;
+        }
+      } catch {
+        savedMessage = null;
+      }
+
+      if (!savedMessage) {
+        savedMessage = await sendChatMessageDirect({
           sessionId,
+          senderRole: 'admin',
           senderId: adminId || 'admin_master',
           senderName: adminName || 'EPS Sri Lanka Support',
           message: clean,
           attachmentName: uploadedAtt?.attachmentName,
           attachmentType: uploadedAtt?.attachmentType,
           attachmentData: uploadedAtt?.attachmentData,
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.message) {
-          setMessagesBySession((prev) => {
-            const existing = prev[sessionId] || [];
-            if (existing.some((m) => m.id === data.message.id)) return prev;
-            return { ...prev, [sessionId]: [...existing, data.message] };
-          });
-        }
+        });
+      }
+
+      if (savedMessage) {
+        const appended = savedMessage;
+        setMessagesBySession((prev) => {
+          const existing = prev[sessionId] || [];
+          if (existing.some((m) => m.id === appended.id)) return prev;
+          return { ...prev, [sessionId]: [...existing, appended] };
+        });
+      } else {
+        throw new Error('Failed to send reply');
       }
     },
     [adminId, adminName]
@@ -561,10 +627,20 @@ export function useAdminSupportChat(options: {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'session:end', sessionId }));
       }
-      await fetch(`/api/chat/session/${encodeURIComponent(sessionId)}/end`, {
-        method: 'POST',
-        headers: { 'x-admin-id': adminId || 'admin_master' },
-      }).catch(() => {});
+      let endedViaApi = false;
+      try {
+        const res = await fetch(`/api/chat/session/${encodeURIComponent(sessionId)}/end`, {
+          method: 'POST',
+          headers: { 'x-admin-id': adminId || 'admin_master' },
+        });
+        const data = res.ok ? await parseJsonResponseSafe(res) : null;
+        if (data?.ok) endedViaApi = true;
+      } catch {
+        endedViaApi = false;
+      }
+      if (!endedViaApi) {
+        await endSessionDirect(sessionId);
+      }
 
       setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       setMessagesBySession((prev) => {
@@ -756,6 +832,8 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
       await sendReply(selectedSession.id, replyDraft, pendingAttachment);
       setReplyDraft('');
       setPendingAttachment(null);
+    } catch {
+      setNotification('පිළිතුර යැවීමට නොහැකි විය. අන්තර්ජාල සම්බන්ධතාවය පරීක්ෂා කර නැවත උත්සාහ කරන්න.');
     } finally {
       setIsSendingReply(false);
     }

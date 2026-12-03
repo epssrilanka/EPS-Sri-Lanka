@@ -323,7 +323,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
   const [bufferedPercent, setBufferedPercent] = useState(0);
   const [volume, setVolume] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem('eps_player_volume'));
+      const saved = Number(sessionStorage.getItem('eps_player_volume'));
       return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 1;
     } catch {
       return 1;
@@ -343,7 +343,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
 
   const [watchedMap, setWatchedMap] = useState<Record<string, boolean>>(() => {
     try {
-      const saved = localStorage.getItem(`eps_watched_${pkg.id}`);
+      const saved = sessionStorage.getItem(`eps_watched_${pkg.id}`);
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -359,7 +359,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
     const a = document.createElement('a');
     a.href = targetUrl;
     a.target = '_blank';
-    a.rel = 'noreferrer';
+    a.rel = 'noopener noreferrer';
     if (fileName) a.download = fileName;
     a.click();
   };
@@ -519,7 +519,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
         if (forceValue !== undefined && prev[key] === forceValue) return prev;
         const next = { ...prev, [key]: nextVal };
         try {
-          localStorage.setItem(`eps_watched_${pkg.id}`, JSON.stringify(next));
+          sessionStorage.setItem(`eps_watched_${pkg.id}`, JSON.stringify(next));
         } catch {}
         return next;
       });
@@ -874,7 +874,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
             <a
               href={cleanUrl}
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
             >
               <FolderOpen className="w-4 h-4" />
@@ -1485,7 +1485,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                                 setVolume(val);
                                 setIsMuted(val === 0);
                                 try {
-                                  localStorage.setItem('eps_player_volume', String(val));
+                                  sessionStorage.setItem('eps_player_volume', String(val));
                                 } catch {}
                               }}
                               aria-label="Volume"
@@ -1810,7 +1810,7 @@ export const VideoPackageSection: React.FC = () => {
 
   const readWatchedCount = (pkgId: string): number => {
     try {
-      const raw = localStorage.getItem(`eps_watched_${pkgId}`);
+      const raw = sessionStorage.getItem(`eps_watched_${pkgId}`);
       if (!raw) return 0;
       const parsed = JSON.parse(raw) as Record<string, boolean>;
       return Object.values(parsed).filter(Boolean).length;

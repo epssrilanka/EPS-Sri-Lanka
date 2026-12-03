@@ -30,6 +30,14 @@ import {
   uploadSupportAttachmentToStorage,
   type PreparedAttachment,
 } from '../utils/chatAttachments';
+import {
+  fetchStudentSnapshotDirect,
+  markSessionReadDirect,
+  openOrCreateStudentSessionDirect,
+  parseJsonResponseSafe,
+  sendChatMessageDirect,
+  submitFeedbackDirect,
+} from '../utils/chatDirectFallback';
 
 interface PresenceState {
   isOnline: boolean;
@@ -137,7 +145,16 @@ export const StudentSupportChatWidget: React.FC = () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ readerRole: 'student' }),
-    }).catch(() => {});
+    })
+      .then(async (res) => {
+        const data = res.ok ? await parseJsonResponseSafe(res) : null;
+        if (!data?.ok) {
+          await markSessionReadDirect(targetSessionId, 'student');
+        }
+      })
+      .catch(() => {
+        void markSessionReadDirect(targetSessionId, 'student').catch(() => {});
+      });
   }, []);
 
   // Mark incoming admin messages read immediately when drawer is open
@@ -155,17 +172,29 @@ export const StudentSupportChatWidget: React.FC = () => {
     if (!isEligiblePaidStudent || !currentUser?.id) return;
     try {
       const res = await fetch(`/api/chat/student/${encodeURIComponent(currentUser.id)}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      if (!data?.ok) return;
-      setSession(data.session || null);
-      setMessages(Array.isArray(data.messages) ? data.messages : []);
-      if (data.awaitingFeedbackSession) {
-        setAwaitingFeedbackSession(data.awaitingFeedbackSession);
-      } else if (data.session) {
+      const data = res.ok ? await parseJsonResponseSafe(res) : null;
+      if (data?.ok) {
+        setSession(data.session || null);
+        setMessages(Array.isArray(data.messages) ? data.messages : []);
+        if (data.awaitingFeedbackSession) {
+          setAwaitingFeedbackSession(data.awaitingFeedbackSession);
+        } else if (data.session) {
+          setAwaitingFeedbackSession(null);
+        }
+        if (data.adminPresence) setAdminPresence(data.adminPresence);
+        return;
+      }
+    } catch {
+      // Fallback to direct Supabase query
+    }
+
+    try {
+      const direct = await fetchStudentSnapshotDirect(currentUser.id);
+      setSession(direct.session);
+      setMessages(direct.messages);
+      if (direct.session) {
         setAwaitingFeedbackSession(null);
       }
-      if (data.adminPresence) setAdminPresence(data.adminPresence);
     } catch {
       // ignore transient network errors
     }
@@ -203,7 +232,13 @@ export const StudentSupportChatWidget: React.FC = () => {
       const url = `${proto}//${window.location.host}/ws/support-chat?role=student&studentId=${encodeURIComponent(
         currentUser.id
       )}`;
-      const ws = new WebSocket(url);
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(url);
+      } catch {
+        setIsConnected(false);
+        return;
+      }
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -384,49 +419,53 @@ export const StudentSupportChatWidget: React.FC = () => {
     setIsStartingSession(true);
     setFeedbackCompletedNote(null);
 
-    const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'session:open' }));
-    }
-
     try {
-      const res = await fetch('/api/chat/session/open', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ studentId: currentUser.id }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.session) {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'session:open' }));
+      }
+
+      try {
+        const res = await fetch('/api/chat/session/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ studentId: currentUser.id }),
+        });
+        const data = res.ok ? await parseJsonResponseSafe(res) : null;
+        if (data?.session) {
           setSession(data.session);
           sessionRef.current = data.session;
           if (Array.isArray(data.messages)) setMessages(data.messages);
           if (data.adminPresence) setAdminPresence(data.adminPresence);
           return data.session as SupportChatSession;
         }
+      } catch {
+        // Fallback directly to Supabase when Express chat endpoint is unavailable
       }
-    } catch {
-      // Rely on WebSocket session:opened response
+
+      try {
+        const direct = await openOrCreateStudentSessionDirect(currentUser, hasVideoPackageAccess);
+        if (direct.session) {
+          setSession(direct.session);
+          sessionRef.current = direct.session;
+          setMessages(direct.messages);
+          return direct.session;
+        }
+      } catch {
+        // Ignore fallback error
+      }
+      return sessionRef.current;
     } finally {
       setIsStartingSession(false);
     }
-    return sessionRef.current;
-  }, [currentUser?.id]);
+  }, [currentUser, hasVideoPackageAccess]);
 
-  // Synchronous UI open on touch/click (never await Notification.requestPermission before opening on Android/iOS!)
+  // Synchronous UI open on touch/click (never trigger permission prompts on open)
   const handleToggleChat = () => {
     const nextOpen = !isOpen;
     setIsOpen(nextOpen);
 
     if (nextOpen) {
-      try {
-        void requestBrowserNotificationPermission()
-          .then(setNotifPerm)
-          .catch(() => {});
-      } catch {
-        // iOS Safari may throw on permission API
-      }
-
       if (!session && !awaitingFeedbackSession) {
         void openOrStartSession();
       } else {
@@ -483,14 +522,6 @@ export const StudentSupportChatWidget: React.FC = () => {
     const att = pendingAttachment;
     if ((!clean && !att) || !currentUser?.id || isSendingMessage) return;
 
-    try {
-      if (notifPerm === 'default') {
-        void requestBrowserNotificationPermission()
-          .then(setNotifPerm)
-          .catch(() => {});
-      }
-    } catch {}
-
     setIsSendingMessage(true);
     try {
       let activeSess = sessionRef.current;
@@ -532,30 +563,65 @@ export const StudentSupportChatWidget: React.FC = () => {
         setPendingAttachment(null);
         scrollToBottom();
       } else {
-        // Mobile / sleeping connection automatic HTTP REST fallback
-        const res = await fetch('/api/chat/message/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        // Mobile / Cloudflare Pages / sleeping connection automatic HTTP REST + direct Supabase fallback
+        let savedViaApi = false;
+        try {
+          const res = await fetch('/api/chat/message/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              senderRole: 'student',
+              studentId: currentUser.id,
+              sessionId: activeSess?.id || '',
+              message: clean,
+              attachmentName: uploadedAtt?.attachmentName,
+              attachmentType: uploadedAtt?.attachmentType,
+              attachmentData: uploadedAtt?.attachmentData,
+            }),
+          });
+          const data = res.ok ? await parseJsonResponseSafe(res) : null;
+          if (data?.ok && data?.message) {
+            savedViaApi = true;
+            if (data.session) setSession(data.session);
+            setMessages((prev) =>
+              prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+            );
+          }
+        } catch {
+          savedViaApi = false;
+        }
+
+        if (!savedViaApi) {
+          let ensuredSession = activeSess;
+          if (!ensuredSession) {
+            const directOpened = await openOrCreateStudentSessionDirect(
+              currentUser,
+              hasVideoPackageAccess
+            );
+            ensuredSession = directOpened.session;
+            if (ensuredSession) setSession(ensuredSession);
+          }
+          if (!ensuredSession) {
+            throw new Error('Failed to open live chat session');
+          }
+          const directMsg = await sendChatMessageDirect({
+            sessionId: ensuredSession.id,
             senderRole: 'student',
-            studentId: currentUser.id,
-            sessionId: activeSess?.id || '',
+            senderId: currentUser.id,
+            senderName: currentUser.name,
             message: clean,
             attachmentName: uploadedAtt?.attachmentName,
             attachmentType: uploadedAtt?.attachmentType,
             attachmentData: uploadedAtt?.attachmentData,
-          }),
-        });
-        if (!res.ok) {
-          throw new Error('Failed to send');
-        }
-        const data = await res.json();
-        if (data?.session) setSession(data.session);
-        if (data?.message) {
+          });
+          if (!directMsg) {
+            throw new Error('Failed to send message directly');
+          }
           setMessages((prev) =>
-            prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+            prev.some((m) => m.id === directMsg.id) ? prev : [...prev, directMsg]
           );
         }
+
         setDraft('');
         setPendingAttachment(null);
         scrollToBottom();
@@ -584,11 +650,27 @@ export const StudentSupportChatWidget: React.FC = () => {
       if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: 'feedback:submit', ...payload }));
       }
-      await fetch('/api/chat/feedback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      let savedViaApi = false;
+      try {
+        const res = await fetch('/api/chat/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = res.ok ? await parseJsonResponseSafe(res) : null;
+        if (data?.ok) savedViaApi = true;
+      } catch {
+        savedViaApi = false;
+      }
+      if (!savedViaApi) {
+        await submitFeedbackDirect({
+          sessionId: awaitingFeedbackSession.id,
+          user: currentUser,
+          rating: payload.rating,
+          feedbackText: payload.feedbackText,
+          skipped,
+        });
+      }
       setAwaitingFeedbackSession(null);
       setFeedbackCompletedNote(
         skipped

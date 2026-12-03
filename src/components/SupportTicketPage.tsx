@@ -195,12 +195,15 @@ export const SupportTicketPage: React.FC = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div>
-                <label className="font-bold text-slate-800 block mb-1.5">
+                <label htmlFor="support-fullname" className="font-bold text-slate-800 block mb-1.5">
                   සම්පූර්ණ නම (Full Name) *
                 </label>
                 <div className="relative">
                   <UserIcon className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
+                    id="support-fullname"
+                    name="name"
+                    autoComplete="name"
                     required
                     type="text"
                     value={fullName}
@@ -212,10 +215,14 @@ export const SupportTicketPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="font-bold text-slate-800 block mb-1.5">
+                <label htmlFor="support-nic" className="font-bold text-slate-800 block mb-1.5">
                   ජාතික හැඳුනුම්පත් අංකය (NIC) *
                 </label>
                 <input
+                  id="support-nic"
+                  name="nic"
+                  autoCapitalize="characters"
+                  spellCheck={false}
                   required
                   type="text"
                   value={nic}
@@ -226,12 +233,16 @@ export const SupportTicketPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="font-bold text-slate-800 block mb-1.5">
+                <label htmlFor="support-whatsapp" className="font-bold text-slate-800 block mb-1.5">
                   WhatsApp අංකය *
                 </label>
                 <div className="relative">
                   <Phone className="w-4 h-4 text-emerald-600 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
+                    id="support-whatsapp"
+                    name="tel"
+                    autoComplete="tel"
+                    inputMode="tel"
                     required
                     type="tel"
                     value={whatsapp}
@@ -243,12 +254,16 @@ export const SupportTicketPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="font-bold text-slate-800 block mb-1.5">
+                <label htmlFor="support-email" className="font-bold text-slate-800 block mb-1.5">
                   Email ලිපිනය *
                 </label>
                 <div className="relative">
                   <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
+                    id="support-email"
+                    name="email"
+                    autoComplete="email"
+                    inputMode="email"
                     required
                     type="email"
                     value={email}
@@ -260,10 +275,12 @@ export const SupportTicketPage: React.FC = () => {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="font-bold text-slate-800 block mb-1.5">
+                <label htmlFor="support-title" className="font-bold text-slate-800 block mb-1.5">
                   දෝෂයේ හෝ ගැටලුවේ මාතෘකාව (Issue Title) *
                 </label>
                 <input
+                  id="support-title"
+                  name="title"
                   required
                   type="text"
                   value={title}
@@ -275,10 +292,12 @@ export const SupportTicketPage: React.FC = () => {
               </div>
 
               <div className="sm:col-span-2">
-                <label className="font-bold text-slate-800 block mb-1.5">
+                <label htmlFor="support-description" className="font-bold text-slate-800 block mb-1.5">
                   සම්පූර්ණ විස්තරය (Description) *
                 </label>
                 <textarea
+                  id="support-description"
+                  name="description"
                   required
                   rows={4}
                   value={description}

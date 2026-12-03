@@ -12,6 +12,11 @@ import zlib from 'zlib';
 import JSZip from 'jszip';
 import { attachSupportChatServer } from './serverChat';
 import { attachDictionaryServer } from './serverDictionary';
+import {
+  handleAdminPayHereMerchantApi,
+  processPayHereNotification,
+  verifyPayHerePaymentAndActivate,
+} from './functions/_shared/payhere';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1457,6 +1462,32 @@ async function getOrInspectVideoPack(rawUrl: string): Promise<CachedVideoPack> {
 
 async function createApp() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Enforce standard cross-browser security headers (preserving iframe preview compatibility)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('X-DNS-Prefetch-Control', 'on');
+
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const isHttps = req.secure || forwardedProto === 'https';
+    if (isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader(
+        'Content-Security-Policy',
+        "base-uri 'self'; object-src 'none'; form-action 'self'; upgrade-insecure-requests"
+      );
+    }
+    next();
+  });
+
+  app.get('/favicon.ico', (_req, res) => {
+    res.redirect(301, '/favicon.svg');
+  });
 
   // Serve pdf.js CMaps & Standard Fonts locally so Korean Hangul / CJK PDFs render 100% cleanly
   app.use(
@@ -1474,6 +1505,108 @@ async function createApp() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // PayHere Notify URL endpoints (/api/payhere/notify and alias /notify)
+  const payHereParsers = [express.urlencoded({ extended: false }), express.json()];
+  const handlePayHereNotify = async (req: express.Request, res: express.Response) => {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      res.status(200).json({
+        ok: true,
+        service: 'EPS Sri Lanka PayHere Notify Endpoint',
+        method: 'POST',
+        status: 'ready',
+      });
+      return;
+    }
+
+    if (req.method !== 'POST') {
+      res.status(405).json({ ok: false, error: 'Method not allowed' });
+      return;
+    }
+
+    const payhereEnv = {
+      PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+      PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+      PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+      PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+      PAYHERE_ENV: process.env.PAYHERE_ENV,
+      VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+      SUPABASE_URL: process.env.SUPABASE_URL,
+      VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+      SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    };
+
+    try {
+      const rawBody =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = await processPayHereNotification(rawBody, payhereEnv);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ ok: false, error: 'Internal notification handler error' });
+    }
+  };
+
+  app.all('/api/payhere/notify', payHereParsers, handlePayHereNotify);
+  app.all('/notify', payHereParsers, handlePayHereNotify);
+
+  app.post(
+    '/api/payhere/verify-payment',
+    payHereParsers,
+    async (req: express.Request, res: express.Response) => {
+      try {
+        const rawBody =
+          req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+        const result = await verifyPayHerePaymentAndActivate(rawBody, {
+          PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+          PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+          PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+          PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+          PAYHERE_ENV: process.env.PAYHERE_ENV,
+          VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+          SUPABASE_URL: process.env.SUPABASE_URL,
+          VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+          SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(result.status).json(result.body);
+      } catch {
+        res.status(500).json({ ok: false, error: 'Failed to verify PayHere payment' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/payhere/merchant-api',
+    express.json(),
+    async (req: express.Request, res: express.Response) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+      const rawBody =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = await handleAdminPayHereMerchantApi(rawBody, bearerToken, {
+        PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+        PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+        PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+        PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+        PAYHERE_ENV: process.env.PAYHERE_ENV,
+        VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+        SUPABASE_URL: process.env.SUPABASE_URL,
+        VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+        SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+        SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ ok: false, error: 'PayHere Merchant API proxy error' });
+    }
   });
 
   // 1. Inspect Google Drive ZIP, Drive Folder, or direct ZIP archive via HTTP Range (Audio Clips)

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { AlertCircle, ArrowRight, Bell, CheckCircle2, Info, Sparkles, X } from 'lucide-react';
-import { formatGoogleDriveUrl } from '../utils/imageUtils';
+import { formatGoogleDriveUrl, openSafeExternalLink } from '../utils/imageUtils';
 
 export const NotificationAdBanner: React.FC = () => {
   const { notificationAds, activeView, setActiveView } = useApp();
@@ -51,7 +51,7 @@ export const NotificationAdBanner: React.FC = () => {
         if (el) el.scrollIntoView({ behavior: 'smooth' });
       }, 100);
     } else if (currentAd.actionUrl.startsWith('http')) {
-      window.open(currentAd.actionUrl, '_blank', 'noopener,noreferrer');
+      openSafeExternalLink(currentAd.actionUrl);
     }
   };
 

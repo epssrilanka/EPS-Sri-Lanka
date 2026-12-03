@@ -29,7 +29,8 @@ function readCookie(name: string): string | null {
 function writeCookie(name: string, value: string): void {
   if (typeof document === 'undefined') return;
   try {
-    document.cookie = `${name}=${encodeURIComponent(value)}; max-age=31536000; path=/; SameSite=Lax`;
+    const isHttps = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+    document.cookie = `${name}=${encodeURIComponent(value)}; max-age=31536000; path=/; SameSite=Lax${isHttps ? '; Secure' : ''}`;
   } catch {
     // Ignore cookie errors in restricted contexts
   }
@@ -43,13 +44,7 @@ function generateDeviceId(): string {
 }
 
 export function getOrCreateDeviceId(): string {
-  let id: string | null = null;
-
-  try {
-    id = window.localStorage.getItem(DEVICE_ID_KEY);
-  } catch {
-    // ignore
-  }
+  let id: string | null = readCookie(DEVICE_ID_KEY);
 
   if (!id) {
     try {
@@ -59,19 +54,10 @@ export function getOrCreateDeviceId(): string {
     }
   }
 
-  if (!id) {
-    id = readCookie(DEVICE_ID_KEY);
-  }
-
   if (!id || !id.trim()) {
     id = generateDeviceId();
   }
 
-  try {
-    window.localStorage.setItem(DEVICE_ID_KEY, id);
-  } catch {
-    // ignore
-  }
   try {
     window.sessionStorage.setItem(DEVICE_ID_KEY, id);
   } catch {

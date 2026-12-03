@@ -658,7 +658,7 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
 
     activeSessions.set(newSession.id, newSession);
     sessionMessages.set(newSession.id, []);
-    void syncSessionUpsertToDb(newSession);
+    await syncSessionUpsertToDb(newSession);
 
     broadcastToStudent(student.id, {
       type: 'session:updated',
@@ -758,8 +758,8 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
       sess.adminLastSeenAt = nowIso;
     }
 
-    void syncMessageInsertToDb(msg);
-    void syncSessionUpsertToDb(sess);
+    await syncSessionUpsertToDb(sess);
+    await syncMessageInsertToDb(msg);
 
     const payload = {
       type: 'message:new',

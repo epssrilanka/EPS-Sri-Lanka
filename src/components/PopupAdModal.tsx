@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { ArrowRight, Sparkles, X } from 'lucide-react';
-import { formatGoogleDriveUrl } from '../utils/imageUtils';
+import { formatGoogleDriveUrl, openSafeExternalLink } from '../utils/imageUtils';
 import { PopupAd } from '../types';
 
 export const PopupAdModal: React.FC = () => {
@@ -94,7 +94,7 @@ export const PopupAdModal: React.FC = () => {
       setSelectedCheckoutPackage('premium');
       setActiveModal('checkout');
     } else if (url.startsWith('http')) {
-      window.open(url, '_blank', 'noopener,noreferrer');
+      openSafeExternalLink(url);
     }
   };
 

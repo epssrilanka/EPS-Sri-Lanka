@@ -54,6 +54,11 @@ export const extractCleanMediaUrl = (rawInput?: string): string => {
     }
   }
 
+  // 3. Upgrade non-local http:// URLs to https:// so mobile browsers never show mixed-content warnings
+  if (/^http:\/\//i.test(trimmed) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(trimmed)) {
+    trimmed = trimmed.replace(/^http:\/\//i, 'https://');
+  }
+
   return trimmed;
 };
 
@@ -305,4 +310,24 @@ export const shouldProbeZipAudio = (rawInput?: string): boolean => {
   return false;
 };
 
-
+/**
+ * Safely opens an external HTTP(S) link in a new tab using a transient anchor click
+ * instead of window.open, automatically upgrading non-local http:// URLs to https://.
+ */
+export const openSafeExternalLink = (rawUrl?: string): void => {
+  const clean = extractCleanMediaUrl(rawUrl);
+  if (!clean) return;
+  if (!/^https?:\/\//i.test(clean)) return;
+  try {
+    const a = document.createElement('a');
+    a.href = clean;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } catch {
+    // Ignore navigation errors in restricted contexts
+  }
+};

@@ -121,7 +121,7 @@ export interface PaymentOrder {
   city?: string;
   packageTier: CheckoutPackageSelection;
   amount: number;
-  paymentMethod: 'bank' | 'qr';
+  paymentMethod: 'bank' | 'qr' | 'payhere';
   transactionId: string;
   slipUrl?: string;
   slipStoragePath?: string;
@@ -132,6 +132,40 @@ export interface PaymentOrder {
   slipDeleteAt?: string;
   assignedUsername?: string;
   adminNotes?: string;
+  autoActivated?: boolean;
+  isNewAccount?: boolean;
+  credentialsSentAt?: string;
+  credentialsSentBy?: string;
+}
+
+export interface PayHerePaymentLink {
+  id: string;
+  packageTier: CheckoutPackageSelection;
+  title: string;
+  amount: number;
+  payhereUrl: string;
+  payId?: string;
+  description?: string;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PayHereNotificationRecord {
+  id: string;
+  merchantId?: string;
+  orderId: string;
+  paymentId?: string;
+  payhereAmount?: number;
+  payhereCurrency?: string;
+  statusCode?: number;
+  statusMessage?: string;
+  method?: string;
+  md5sigVerified: boolean;
+  custom1?: string;
+  custom2?: string;
+  receivedAt: string;
 }
 
 export interface BankAccount {

@@ -6,6 +6,8 @@ import {
   Building,
   CheckCircle2,
   Copy,
+  CreditCard,
+  ExternalLink,
   FileText,
   Film,
   Flame,
@@ -19,6 +21,13 @@ import {
   X,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
+import { openSafeExternalLink } from '../utils/imageUtils';
+import {
+  extractPayIdFromUrl,
+  matchPayHereLinksForCheckout,
+  PENDING_PAYHERE_SESSION_KEY,
+  PendingPayHereCheckoutContext,
+} from '../utils/payhereUtils';
 
 export const PackagePurchaseModal: React.FC = () => {
   const {
@@ -29,10 +38,12 @@ export const PackagePurchaseModal: React.FC = () => {
     bankSettings,
     bankAccounts,
     paymentQrMethods,
+    payherePaymentLinks,
     packages,
     currentUser,
     login,
     submitPaymentOrder,
+    registerPayHereCheckoutIntent,
     setNotification,
   } = useApp();
 
@@ -58,7 +69,7 @@ export const PackagePurchaseModal: React.FC = () => {
   const [city, setCity] = useState('');
 
   // Payment Fields (Shared)
-  const [paymentMethod, setPaymentMethod] = useState<'bank' | 'qr'>('bank');
+  const [paymentMethod, setPaymentMethod] = useState<'bank' | 'qr' | 'payhere'>('bank');
   const [transactionId, setTransactionId] = useState('');
   const [slipFile, setSlipFile] = useState<string | null>(null);
   const [slipRawFile, setSlipRawFile] = useState<File | null>(null);
@@ -159,6 +170,63 @@ export const PackagePurchaseModal: React.FC = () => {
       isActive: true,
     }));
   const displayQrMethods = activeStandaloneQrs.length > 0 ? activeStandaloneQrs : legacyQrItems;
+
+  const activePayHereLinks = matchPayHereLinksForCheckout(
+    payherePaymentLinks,
+    selectedCheckoutPackage,
+    isLoggedInStudent ? studentCurrentTier : 'free',
+    currentPkgInfo.price
+  );
+
+  const handleOpenPayHereLink = (linkId: string, linkTitle: string, linkUrl: string, linkAmount: number) => {
+    const effectiveName = isLoggedInStudent ? currentUser.name : fullName.trim();
+    const effectiveWhatsapp = isLoggedInStudent ? currentUser.whatsapp : whatsapp.trim();
+    const effectiveEmail = isLoggedInStudent
+      ? currentUser.email || `${currentUser.whatsapp.replace(/\D/g, '')}@epssrilanka.lk`
+      : email.trim() || `${whatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
+    const effectiveNic = isLoggedInStudent ? currentUser.username || '' : nic.trim();
+    const extractedPayId = extractPayIdFromUrl(linkUrl) || undefined;
+    const intentToken = `phi_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    try {
+      const pendingContext: PendingPayHereCheckoutContext = {
+        intentToken,
+        packageTier: selectedCheckoutPackage,
+        packageName: currentPkgInfo.name,
+        amount: linkAmount || currentPkgInfo.price,
+        linkId,
+        linkTitle,
+        payId: extractedPayId,
+        fullName: effectiveName,
+        whatsapp: effectiveWhatsapp,
+        email: effectiveEmail,
+        nic: effectiveNic || undefined,
+        city: isLoggedInStudent ? undefined : city.trim() || undefined,
+        startedAt: new Date().toISOString(),
+      };
+      window.sessionStorage.setItem(PENDING_PAYHERE_SESSION_KEY, JSON.stringify(pendingContext));
+    } catch {
+      // Ignore sessionStorage restrictions
+    }
+
+    if (effectiveWhatsapp) {
+      void registerPayHereCheckoutIntent({
+        intentToken,
+        fullName: effectiveName || 'EPS Student',
+        whatsapp: effectiveWhatsapp,
+        email: effectiveEmail,
+        nic: effectiveNic || undefined,
+        city: isLoggedInStudent ? undefined : city.trim() || undefined,
+        packageTier: selectedCheckoutPackage,
+        amount: linkAmount || currentPkgInfo.price,
+        linkId,
+        linkTitle,
+        payId: extractedPayId,
+      });
+    }
+
+    openSafeExternalLink(linkUrl);
+  };
 
   const handleCopyAccount = (bankId: string, accountNumber: string) => {
     navigator.clipboard.writeText(accountNumber);
@@ -266,7 +334,7 @@ export const PackagePurchaseModal: React.FC = () => {
       setNotification('කරුණාකර ගෙවීම් Transaction ID හෝ Reference අංකය ඇතුළත් කරන්න.');
       return;
     }
-    if (!slipRawFile && !slipFile) {
+    if (paymentMethod !== 'payhere' && !slipRawFile && !slipFile) {
       setNotification('කරුණාකර ඔබගේ බැංකු ගෙවීම් Slip පත Upload කරන්න.');
       return;
     }
@@ -342,7 +410,7 @@ export const PackagePurchaseModal: React.FC = () => {
   const renderPaymentDetailsAndSlipForm = (showBackToStep2: boolean) => (
     <>
       {/* Payment Method Switcher */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 text-xs font-bold">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-bold">
         <button
           type="button"
           onClick={() => setPaymentMethod('bank')}
@@ -353,7 +421,7 @@ export const PackagePurchaseModal: React.FC = () => {
           }`}
         >
           <Building className="w-4 h-4 shrink-0" />
-          <span>Bank Transfer (බැංකු තැන්පතු)</span>
+          <span>Bank Transfer</span>
         </button>
 
         <button
@@ -361,12 +429,25 @@ export const PackagePurchaseModal: React.FC = () => {
           onClick={() => setPaymentMethod('qr')}
           className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
             paymentMethod === 'qr'
-              ? 'border-[#092B63] bg-blue-50/70 text-[#092B63] ring-2 ring-[#092B63]/20'
+              ? 'border-emerald-700 bg-emerald-50/70 text-emerald-800 ring-2 ring-emerald-700/20'
               : 'border-slate-200 text-slate-600 hover:bg-slate-50'
           }`}
         >
           <QrCode className="w-4 h-4 shrink-0" />
-          <span>QR Payment (LankaQR)</span>
+          <span>LankaQR</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setPaymentMethod('payhere')}
+          className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            paymentMethod === 'payhere'
+              ? 'border-indigo-700 bg-indigo-50/70 text-indigo-800 ring-2 ring-indigo-700/20'
+              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <CreditCard className="w-4 h-4 shrink-0" />
+          <span>PayHere Online</span>
         </button>
       </div>
 
@@ -479,25 +560,102 @@ export const PackagePurchaseModal: React.FC = () => {
         </div>
       )}
 
+      {/* PayHere Online Payment Link Display */}
+      {paymentMethod === 'payhere' && (
+        <div className="space-y-3 text-xs">
+          {activePayHereLinks.length === 0 ? (
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-slate-600 space-y-1">
+              <p className="font-bold">
+                මෙම පැකේජය ({currentPkgInfo.name}) සඳහා තවම PayHere Payment Link එකක් එක් කර නොමැත.
+              </p>
+              <p className="text-[11px] text-slate-500">
+                කරුණාකර Bank Transfer හෝ LankaQR ක්‍රමය තෝරා ගෙවීම් සිදු කරන්න.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {activePayHereLinks.map((link) => (
+                <div
+                  key={link.id}
+                  className="bg-gradient-to-br from-indigo-50/80 via-blue-50/50 to-white border-2 border-indigo-200 rounded-2xl p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700 flex flex-wrap items-center gap-1.5">
+                        <span>PayHere Secure Checkout · Visa / Master / Frimi / eZ Cash</span>
+                        {(link.payId || extractPayIdFromUrl(link.payhereUrl)) && (
+                          <span className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-900 font-mono">
+                            ID: {link.payId || extractPayIdFromUrl(link.payhereUrl)}
+                          </span>
+                        )}
+                      </div>
+                      <h5 className="font-black text-sm text-slate-900">{link.title}</h5>
+                    </div>
+                    <div className="text-right">
+                      <div className="text-base font-black text-indigo-900 tabular-nums">
+                        රු. {Number(link.amount || currentPkgInfo.price).toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+
+                  {link.description && (
+                    <p className="text-[11px] text-slate-600 leading-relaxed">{link.description}</p>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleOpenPayHereLink(
+                        link.id,
+                        link.title,
+                        link.payhereUrl,
+                        Number(link.amount || currentPkgInfo.price)
+                      )
+                    }
+                    className="w-full py-3 px-4 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                  >
+                    <CreditCard className="w-4 h-4 text-amber-300" />
+                    <span>PayHere හරහා දැන් ගෙවන්න (Pay Now)</span>
+                    <ExternalLink className="w-3.5 h-3.5 opacity-85" />
+                  </button>
+                </div>
+              ))}
+
+              <div className="bg-indigo-50/50 border border-indigo-200/70 rounded-xl p-3 text-[11px] text-indigo-950 leading-relaxed">
+                <strong>ස්වයංක්‍රීය සක්‍රිය කිරීම (PayHere Only):</strong> ඉහත <strong>&ldquo;PayHere හරහා දැන් ගෙවන්න&rdquo;</strong> ක්ලික් කර ගෙවීම සම්පූර්ණ කළ පසු PayHere මගින් ගෙවීම තහවුරු වූ වහාම ඔබගේ පැකේජය ස්වයංක්‍රීයව සක්‍රිය වේ. අවශ්‍ය නම් Reference ID එක පහතින්ද Submit කළ හැක.
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Transaction ID & Slip Upload */}
       <div className="space-y-3 pt-1 text-xs">
         <div>
           <label className="block font-bold text-slate-700 mb-1">
-            Transaction ID / Reference Number (ගනුදෙනු අංකය) *
+            {paymentMethod === 'payhere'
+              ? 'PayHere Payment ID / Order Reference අංකය *'
+              : 'Transaction ID / Reference Number (ගනුදෙනු අංකය) *'}
           </label>
           <input
             type="text"
             required
             value={transactionId}
             onChange={(e) => setTransactionId(e.target.value)}
-            placeholder="උදා: TXN-99823412 හෝ බැංකු රිසිට්පත් අංකය"
+            placeholder={
+              paymentMethod === 'payhere'
+                ? 'උදා: PH-320025120312 හෝ PayHere Reference ID'
+                : 'උදා: TXN-99823412 හෝ බැංකු රිසිට්පත් අංකය'
+            }
             className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
           />
         </div>
 
         <div>
           <label className="block font-bold text-slate-700 mb-1">
-            Payment Slip / Receipt පත Upload කරන්න (පින්තූරය හෝ PDF) *
+            {paymentMethod === 'payhere'
+              ? 'PayHere Receipt Screenshot / PDF (විකල්ප - PayHere සඳහා අත්‍යවශ්‍ය නොවේ)'
+              : 'Payment Slip / Receipt පත Upload කරන්න (පින්තූරය හෝ PDF) *'}
           </label>
           <div className="border-2 border-dashed border-slate-300 rounded-xl p-4 text-center bg-slate-50/50 hover:bg-slate-50 transition-colors">
             <input
@@ -573,7 +731,13 @@ export const PackagePurchaseModal: React.FC = () => {
           disabled={isSubmitting}
           className="w-full sm:w-auto justify-center px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-70 shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
         >
-          <span>{isSubmitting ? 'සුරකිමින් පවතී...' : 'ගෙවීම් ස්ලිප්පත Submit කරන්න'}</span>
+          <span>
+            {isSubmitting
+              ? 'සුරකිමින් පවතී...'
+              : paymentMethod === 'payhere'
+              ? 'PayHere ගෙවීම් විස්තර Submit කරන්න'
+              : 'ගෙවීම් ස්ලිප්පත Submit කරන්න'}
+          </span>
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
         </button>
       </div>
@@ -854,11 +1018,16 @@ export const PackagePurchaseModal: React.FC = () => {
 
                     <div className="space-y-3 text-xs">
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">
+                        <label htmlFor="pkg-login-identifier" className="block font-bold text-slate-700 mb-1">
                           Username / NIC අංකය හෝ WhatsApp අංකය *
                         </label>
                         <input
+                          id="pkg-login-identifier"
+                          name="username"
                           type="text"
+                          autoComplete="username"
+                          autoCapitalize="none"
+                          spellCheck={false}
                           required
                           value={loginIdentifier}
                           onChange={(e) => setLoginIdentifier(e.target.value)}
@@ -867,9 +1036,12 @@ export const PackagePurchaseModal: React.FC = () => {
                         />
                       </div>
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">Password *</label>
+                        <label htmlFor="pkg-login-password" className="block font-bold text-slate-700 mb-1">Password *</label>
                         <input
+                          id="pkg-login-password"
+                          name="password"
                           type="password"
+                          autoComplete="current-password"
                           required
                           value={loginPassword}
                           onChange={(e) => setLoginPassword(e.target.value)}
@@ -894,7 +1066,7 @@ export const PackagePurchaseModal: React.FC = () => {
                   </form>
                 ) : (
                   /* Brand New Student Details Form */
-                  <form onSubmit={handleProceedToStep2} className="space-y-4">
+                  <form onSubmit={handleProceedToStep2} method="post" action="#checkout-details" className="space-y-4">
                     <div className="space-y-1">
                       <h4 className="font-bold text-slate-900 text-sm">
                         පියවර 1: ඔබගේ පෞද්ගලික විස්තර ඇතුළත් කරන්න
@@ -906,9 +1078,12 @@ export const PackagePurchaseModal: React.FC = () => {
 
                     <div className="space-y-3 text-xs">
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
+                        <label htmlFor="pkg-reg-fullname" className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
                         <input
+                          id="pkg-reg-fullname"
+                          name="name"
                           type="text"
+                          autoComplete="name"
                           required
                           value={fullName}
                           onChange={(e) => setFullName(e.target.value)}
@@ -918,11 +1093,15 @@ export const PackagePurchaseModal: React.FC = () => {
                       </div>
 
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">
+                        <label htmlFor="pkg-reg-whatsapp" className="block font-bold text-slate-700 mb-1">
                           WhatsApp දුරකථන අංකය *
                         </label>
                         <input
+                          id="pkg-reg-whatsapp"
+                          name="tel"
                           type="tel"
+                          autoComplete="tel"
+                          inputMode="tel"
                           required
                           value={whatsapp}
                           onChange={(e) => setWhatsapp(e.target.value)}
@@ -936,11 +1115,15 @@ export const PackagePurchaseModal: React.FC = () => {
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block font-bold text-slate-700 mb-1">
+                          <label htmlFor="pkg-reg-email" className="block font-bold text-slate-700 mb-1">
                             Email ලිපිනය (විකල්ප)
                           </label>
                           <input
+                            id="pkg-reg-email"
+                            name="email"
                             type="email"
+                            autoComplete="email"
+                            inputMode="email"
                             value={email}
                             onChange={(e) => setEmail(e.target.value)}
                             placeholder="name@gmail.com"
@@ -948,11 +1131,15 @@ export const PackagePurchaseModal: React.FC = () => {
                           />
                         </div>
                         <div>
-                          <label className="block font-bold text-slate-700 mb-1">
+                          <label htmlFor="pkg-reg-nic" className="block font-bold text-slate-700 mb-1">
                             ජාතික හැඳුනුම්පත් අංකය (NIC)
                           </label>
                           <input
+                            id="pkg-reg-nic"
+                            name="nic"
                             type="text"
+                            autoCapitalize="characters"
+                            spellCheck={false}
                             value={nic}
                             onChange={(e) => setNic(e.target.value)}
                             placeholder="උදා: 199812345678"
@@ -962,9 +1149,12 @@ export const PackagePurchaseModal: React.FC = () => {
                       </div>
 
                       <div>
-                        <label className="block font-bold text-slate-700 mb-1">නගරය / දිස්ත්‍රික්කය</label>
+                        <label htmlFor="pkg-reg-city" className="block font-bold text-slate-700 mb-1">නගරය / දිස්ත්‍රික්කය</label>
                         <input
+                          id="pkg-reg-city"
+                          name="city"
                           type="text"
+                          autoComplete="address-level2"
                           value={city}
                           onChange={(e) => setCity(e.target.value)}
                           placeholder="උදා: කුරුණෑගල / කොළඹ / මහනුවර"

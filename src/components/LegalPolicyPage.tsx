@@ -19,7 +19,7 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
 
   const [language, setLanguage] = useState<LegalLanguage>(() => {
     try {
-      const saved = window.localStorage.getItem(STORAGE_LANG_KEY);
+      const saved = window.sessionStorage.getItem(STORAGE_LANG_KEY);
       if (saved === 'si' || saved === 'en') return saved;
     } catch {}
     return 'en';
@@ -27,7 +27,7 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_LANG_KEY, language);
+      window.sessionStorage.setItem(STORAGE_LANG_KEY, language);
     } catch {}
   }, [language]);
 
