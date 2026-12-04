@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { CheckoutPackageSelection, VIDEO_COURSE_PRICES } from '../types';
+import { CheckoutPackageSelection, PromoCodeValidation, VIDEO_COURSE_PRICES } from '../types';
 import {
   ArrowRight,
   Building,
@@ -11,11 +11,13 @@ import {
   FileText,
   Film,
   Flame,
+  Loader2,
   LogIn,
   MessageSquare,
   QrCode,
   ShieldCheck,
   Sparkles,
+  Tag,
   Upload,
   UserCheck,
   X,
@@ -27,6 +29,7 @@ import {
   matchPayHereLinksForCheckout,
   PENDING_PAYHERE_SESSION_KEY,
   PendingPayHereCheckoutContext,
+  setPendingPayHereIntentCookie,
 } from '../utils/payhereUtils';
 
 export const PackagePurchaseModal: React.FC = () => {
@@ -44,6 +47,7 @@ export const PackagePurchaseModal: React.FC = () => {
     login,
     submitPaymentOrder,
     registerPayHereCheckoutIntent,
+    validatePromoCode,
     setNotification,
   } = useApp();
 
@@ -68,6 +72,12 @@ export const PackagePurchaseModal: React.FC = () => {
   const [nic, setNic] = useState('');
   const [city, setCity] = useState('');
 
+  // Promo Code State
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<PromoCodeValidation | null>(null);
+  const [isApplyingPromo, setIsApplyingPromo] = useState(false);
+  const [promoError, setPromoError] = useState('');
+
   // Payment Fields (Shared)
   const [paymentMethod, setPaymentMethod] = useState<'bank' | 'qr' | 'payhere'>('bank');
   const [transactionId, setTransactionId] = useState('');
@@ -76,16 +86,65 @@ export const PackagePurchaseModal: React.FC = () => {
   const [slipFileName, setSlipFileName] = useState<string | null>(null);
   const [isPdfSlip, setIsPdfSlip] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isPreparingPayHere, setIsPreparingPayHere] = useState(false);
+  const [showManualPayHereForm, setShowManualPayHereForm] = useState(false);
   const [copiedBankId, setCopiedBankId] = useState<string | null>(null);
 
-  // Reset transient confirmation states when modal opens
+  // Reset transient confirmation states when modal opens & auto-apply ?promo= affiliate link param
   useEffect(() => {
+    let cancelled = false;
     if (activeModal === 'checkout') {
       setUpgradeDone(false);
       setStep(1);
       setAccountMode('new');
       setLoginError('');
+      setShowManualPayHereForm(false);
+      setIsPreparingPayHere(false);
+      try {
+        const qp = new URLSearchParams(window.location.search).get('promo');
+        const cleanedCode = qp ? qp.trim().toUpperCase() : '';
+        if (cleanedCode) {
+          setPromoCodeInput(cleanedCode);
+          if (!appliedPromo?.valid || appliedPromo.promoCode !== cleanedCode) {
+            let basePrice = 1500;
+            if (selectedCheckoutPackage === 'video_course') {
+              basePrice =
+                currentUser?.role === 'student'
+                  ? VIDEO_COURSE_PRICES[currentUser?.packageTier || 'free']
+                  : VIDEO_COURSE_PRICES.free;
+            } else {
+              const found = packages.find((p) => p.tier === selectedCheckoutPackage);
+              if (found) {
+                basePrice = found.discountedPrice;
+              } else {
+                basePrice =
+                  selectedCheckoutPackage === 'silver'
+                    ? 1500
+                    : selectedCheckoutPackage === 'gold'
+                    ? 4500
+                    : 6000;
+              }
+            }
+            setIsApplyingPromo(true);
+            setPromoError('');
+            void validatePromoCode(cleanedCode, selectedCheckoutPackage, basePrice).then((res) => {
+              if (cancelled) return;
+              setIsApplyingPromo(false);
+              if (res.valid) {
+                setPromoCodeInput(res.promoCode || cleanedCode);
+                setAppliedPromo(res);
+              } else {
+                setAppliedPromo(null);
+                setPromoError(res.error || 'වලංගු නොවන Promo Code එකකි.');
+              }
+            });
+          }
+        }
+      } catch {}
     }
+    return () => {
+      cancelled = true;
+    };
   }, [activeModal]);
 
   if (activeModal !== 'checkout') return null;
@@ -131,6 +190,51 @@ export const PackagePurchaseModal: React.FC = () => {
   const currentPkgInfo = packagePrices[selectedCheckoutPackage];
   const studentCurrentPkgInfo = getPkgInfo(studentCurrentTier);
 
+  const originalPrice = currentPkgInfo.price;
+  const hasActivePromo = Boolean(appliedPromo?.valid && appliedPromo.promoCode);
+  const discountAmount = hasActivePromo ? Number(appliedPromo?.discountAmount ?? 0) : 0;
+  const finalPayablePrice = hasActivePromo
+    ? Math.max(0, Number(appliedPromo?.finalAmount ?? originalPrice))
+    : originalPrice;
+
+  const handleApplyPromoCode = async (overrideCode?: string, targetTier?: CheckoutPackageSelection) => {
+    const code = (overrideCode ?? promoCodeInput).trim().toUpperCase();
+    const pkgTier = targetTier ?? selectedCheckoutPackage;
+    const basePrice = packagePrices[pkgTier].price;
+    if (!code) {
+      setPromoError('කරුණාකර Promo Code එක ඇතුළත් කරන්න.');
+      setAppliedPromo(null);
+      return;
+    }
+    setIsApplyingPromo(true);
+    setPromoError('');
+    const res = await validatePromoCode(code, pkgTier, basePrice);
+    setIsApplyingPromo(false);
+    if (!res.valid) {
+      setAppliedPromo(null);
+      setPromoError(res.error || 'වලංගු නොවන Promo Code එකකි.');
+      return;
+    }
+    setPromoCodeInput(res.promoCode || code);
+    setAppliedPromo(res);
+    setNotification(
+      `Promo Code (${res.promoCode}) යොදන ලදී! රු. ${(res.discountAmount || 0).toLocaleString()} ක වට්ටමක් හිමිවිය.`
+    );
+  };
+
+  const handleRemovePromoCode = () => {
+    setAppliedPromo(null);
+    setPromoCodeInput('');
+    setPromoError('');
+  };
+
+  const handlePackageSwitch = (tier: CheckoutPackageSelection) => {
+    setSelectedCheckoutPackage(tier);
+    if (appliedPromo?.valid && appliedPromo.promoCode) {
+      void handleApplyPromoCode(appliedPromo.promoCode, tier);
+    }
+  };
+
   const getValidityText = () => {
     const v = currentUser?.packageValidUntil;
     if (!v || v === 'unlimited') {
@@ -171,14 +275,21 @@ export const PackagePurchaseModal: React.FC = () => {
     }));
   const displayQrMethods = activeStandaloneQrs.length > 0 ? activeStandaloneQrs : legacyQrItems;
 
-  const activePayHereLinks = matchPayHereLinksForCheckout(
+  const matchedBasePayHereLinks = matchPayHereLinksForCheckout(
     payherePaymentLinks,
     selectedCheckoutPackage,
     isLoggedInStudent ? studentCurrentTier : 'free',
-    currentPkgInfo.price
+    finalPayablePrice
   );
 
-  const handleOpenPayHereLink = (linkId: string, linkTitle: string, linkUrl: string, linkAmount: number) => {
+  // If a Promo Discount is applied, filter PayHere links to only those matching the discounted amount
+  const activePayHereLinks =
+    discountAmount > 0
+      ? matchedBasePayHereLinks.filter((l) => Math.abs(Number(l.amount) - finalPayablePrice) < 1)
+      : matchedBasePayHereLinks;
+
+  const handleOpenPayHereLink = async (linkId: string, linkTitle: string, linkUrl: string, linkAmount: number) => {
+    if (isPreparingPayHere) return;
     const effectiveName = isLoggedInStudent ? currentUser.name : fullName.trim();
     const effectiveWhatsapp = isLoggedInStudent ? currentUser.whatsapp : whatsapp.trim();
     const effectiveEmail = isLoggedInStudent
@@ -188,12 +299,91 @@ export const PackagePurchaseModal: React.FC = () => {
     const extractedPayId = extractPayIdFromUrl(linkUrl) || undefined;
     const intentToken = `phi_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
+    setIsPreparingPayHere(true);
+
+    // When promo discount is active, attempt server-signed dynamic PayHere Checkout session first
+    if (discountAmount > 0 && hasActivePromo && effectiveWhatsapp) {
+      try {
+        const sessionRes = await fetch('/api/payhere/create-checkout-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            intentToken,
+            packageTier: selectedCheckoutPackage,
+            baseAmount: originalPrice,
+            promoCode: appliedPromo?.promoCode,
+            fullName: effectiveName || 'EPS Student',
+            whatsapp: effectiveWhatsapp,
+            email: effectiveEmail,
+            nic: effectiveNic || undefined,
+            city: isLoggedInStudent ? undefined : city.trim() || 'Colombo',
+            origin: window.location.origin,
+          }),
+        });
+        const sessionData = (await sessionRes.json().catch(() => ({}))) as {
+          ok?: boolean;
+          mode?: string;
+          checkoutUrl?: string;
+          fields?: Record<string, string>;
+        };
+        if (sessionRes.ok && sessionData.mode === 'checkout_form' && sessionData.checkoutUrl && sessionData.fields) {
+          try {
+            const pendingContext: PendingPayHereCheckoutContext = {
+              intentToken,
+              packageTier: selectedCheckoutPackage,
+              packageName: currentPkgInfo.name,
+              amount: finalPayablePrice,
+              originalAmount: originalPrice,
+              discountAmount,
+              promoCode: appliedPromo?.promoCode,
+              linkId: 'dynamic_checkout',
+              linkTitle: `PayHere Checkout (${appliedPromo?.promoCode})`,
+              fullName: effectiveName,
+              whatsapp: effectiveWhatsapp,
+              email: effectiveEmail,
+              nic: effectiveNic || undefined,
+              city: isLoggedInStudent ? undefined : city.trim() || undefined,
+              startedAt: new Date().toISOString(),
+            };
+            window.sessionStorage.setItem(PENDING_PAYHERE_SESSION_KEY, JSON.stringify(pendingContext));
+            setPendingPayHereIntentCookie(intentToken);
+          } catch {}
+
+          setIsPreparingPayHere(false);
+          const form = document.createElement('form');
+          form.method = 'POST';
+          form.action = sessionData.checkoutUrl;
+          Object.entries(sessionData.fields).forEach(([k, v]) => {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = k;
+            input.value = String(v);
+            form.appendChild(input);
+          });
+          document.body.appendChild(form);
+          form.submit();
+          return;
+        }
+      } catch {
+        // Fall through to linkUrl if link matches finalPayablePrice
+      }
+    }
+
+    if (!linkUrl) {
+      setIsPreparingPayHere(false);
+      setNotification('මෙම වට්ටම් මුදල සඳහා Bank Transfer හෝ LankaQR තෝරා ගෙවීම් සිදු කරන්න.');
+      return;
+    }
+
     try {
       const pendingContext: PendingPayHereCheckoutContext = {
         intentToken,
         packageTier: selectedCheckoutPackage,
         packageName: currentPkgInfo.name,
-        amount: linkAmount || currentPkgInfo.price,
+        amount: discountAmount > 0 ? finalPayablePrice : linkAmount || currentPkgInfo.price,
+        originalAmount: hasActivePromo ? originalPrice : undefined,
+        discountAmount: hasActivePromo ? discountAmount : undefined,
+        promoCode: hasActivePromo ? appliedPromo?.promoCode : undefined,
         linkId,
         linkTitle,
         payId: extractedPayId,
@@ -205,27 +395,52 @@ export const PackagePurchaseModal: React.FC = () => {
         startedAt: new Date().toISOString(),
       };
       window.sessionStorage.setItem(PENDING_PAYHERE_SESSION_KEY, JSON.stringify(pendingContext));
+      setPendingPayHereIntentCookie(intentToken);
     } catch {
-      // Ignore sessionStorage restrictions
+      // Ignore storage restrictions
     }
 
     if (effectiveWhatsapp) {
-      void registerPayHereCheckoutIntent({
-        intentToken,
-        fullName: effectiveName || 'EPS Student',
-        whatsapp: effectiveWhatsapp,
-        email: effectiveEmail,
-        nic: effectiveNic || undefined,
-        city: isLoggedInStudent ? undefined : city.trim() || undefined,
-        packageTier: selectedCheckoutPackage,
-        amount: linkAmount || currentPkgInfo.price,
-        linkId,
-        linkTitle,
-        payId: extractedPayId,
-      });
+      try {
+        await Promise.race([
+          registerPayHereCheckoutIntent({
+            intentToken,
+            fullName: effectiveName || 'EPS Student',
+            whatsapp: effectiveWhatsapp,
+            email: effectiveEmail,
+            nic: effectiveNic || undefined,
+            city: isLoggedInStudent ? undefined : city.trim() || undefined,
+            packageTier: selectedCheckoutPackage,
+            amount: discountAmount > 0 ? finalPayablePrice : linkAmount || currentPkgInfo.price,
+            linkId,
+            linkTitle,
+            payId: extractedPayId,
+            promoCode: hasActivePromo ? appliedPromo?.promoCode : undefined,
+            publisherId: hasActivePromo ? appliedPromo?.publisherId : undefined,
+            originalAmount: hasActivePromo ? originalPrice : undefined,
+            discountAmount: hasActivePromo ? discountAmount : undefined,
+          }),
+          new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 1500)),
+        ]);
+      } catch {
+        // Best-effort intent persistence before redirect
+      }
     }
 
-    openSafeExternalLink(linkUrl);
+    setIsPreparingPayHere(false);
+
+    let inIframe = false;
+    try {
+      inIframe = window.self !== window.top;
+    } catch {
+      inIframe = true;
+    }
+
+    if (!inIframe) {
+      window.location.assign(linkUrl);
+    } else {
+      openSafeExternalLink(linkUrl);
+    }
   };
 
   const handleCopyAccount = (bankId: string, accountNumber: string) => {
@@ -347,6 +562,26 @@ export const PackagePurchaseModal: React.FC = () => {
     const effectiveNic = isLoggedInStudent ? currentUser.username || '' : nic;
 
     setIsSubmitting(true);
+
+    let effectivePromo = hasActivePromo ? appliedPromo : null;
+    const typedPromo = promoCodeInput.trim().toUpperCase();
+    if (!effectivePromo && typedPromo) {
+      const checkRes = await validatePromoCode(typedPromo, selectedCheckoutPackage, originalPrice);
+      if (!checkRes.valid) {
+        setIsSubmitting(false);
+        setPromoError(checkRes.error || 'වලංගු නොවන Promo Code එකකි.');
+        setNotification(checkRes.error || 'කරුණාකර වලංගු Promo Code එකක් ඇතුළත් කරන්න.');
+        return;
+      }
+      setAppliedPromo(checkRes);
+      effectivePromo = checkRes;
+    }
+
+    const submitAmount = effectivePromo?.valid
+      ? Math.max(0, Number(effectivePromo.finalAmount ?? finalPayablePrice))
+      : finalPayablePrice;
+    const submitDiscount = effectivePromo?.valid ? Number(effectivePromo.discountAmount ?? 0) : undefined;
+
     const result = await submitPaymentOrder({
       fullName: effectiveName,
       whatsapp: effectiveWhatsapp,
@@ -354,7 +589,11 @@ export const PackagePurchaseModal: React.FC = () => {
       nic: effectiveNic,
       city: isLoggedInStudent ? undefined : city,
       packageTier: selectedCheckoutPackage,
-      amount: currentPkgInfo.price,
+      amount: submitAmount,
+      promoCode: effectivePromo?.valid ? effectivePromo.promoCode : undefined,
+      publisherId: effectivePromo?.valid ? effectivePromo.publisherId : undefined,
+      originalAmount: effectivePromo?.valid ? originalPrice : undefined,
+      discountAmount: submitDiscount,
       paymentMethod,
       transactionId,
       slipUrl: slipFile || undefined,
@@ -400,12 +639,80 @@ export const PackagePurchaseModal: React.FC = () => {
     setEmail('');
     setNic('');
     setCity('');
+    setPromoError('');
     setTransactionId('');
     setSlipFile(null);
     setSlipRawFile(null);
     setSlipFileName(null);
     setIsPdfSlip(false);
   };
+
+  const renderPromoCodeWidget = () => (
+    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <label className="font-extrabold text-slate-800 flex items-center gap-1.5">
+          <Tag className="w-3.5 h-3.5 text-[#092B63]" />
+          <span>Promo Code (වට්ටම් කේතයක් ඇත්නම් යොදන්න)</span>
+        </label>
+        {hasActivePromo && (
+          <button
+            type="button"
+            onClick={handleRemovePromoCode}
+            className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+          >
+            ඉවත් කරන්න
+          </button>
+        )}
+      </div>
+
+      {hasActivePromo ? (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-black text-emerald-900 text-xs flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <span>Promo Code: {appliedPromo?.promoCode} සක්‍රියයි!</span>
+            </div>
+            <div className="text-[11px] text-emerald-800 mt-0.5 tabular-nums">
+              මුල් මිල: <span className="line-through">රු. {originalPrice.toLocaleString()}</span> · වට්ටම:{' '}
+              <strong>- රු. {discountAmount.toLocaleString()}</strong>
+            </div>
+          </div>
+          <div className="text-right">
+            <span className="text-[10px] font-bold text-emerald-700 block uppercase">අවසන් මුදල</span>
+            <span className="text-base font-black text-emerald-900 tabular-nums">
+              රු. {finalPayablePrice.toLocaleString()}
+            </span>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={promoCodeInput}
+            onChange={(e) => {
+              setPromoCodeInput(e.target.value.toUpperCase());
+              if (promoError) setPromoError('');
+            }}
+            placeholder="උදා: KASUN10"
+            className="flex-1 px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono uppercase tracking-wider text-xs focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+          />
+          <button
+            type="button"
+            disabled={isApplyingPromo || !promoCodeInput.trim()}
+            onClick={() => void handleApplyPromoCode()}
+            className="px-4 py-2 rounded-lg bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+          >
+            {isApplyingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>යොදන්න (Apply)</span>
+          </button>
+        </div>
+      )}
+
+      {promoError && (
+        <div className="text-[11px] font-bold text-rose-600">{promoError}</div>
+      )}
+    </div>
+  );
 
   const renderPaymentDetailsAndSlipForm = (showBackToStep2: boolean) => (
     <>
@@ -560,10 +867,66 @@ export const PackagePurchaseModal: React.FC = () => {
         </div>
       )}
 
+      {/* Bank & QR Discounted Amount Reminder */}
+      {(paymentMethod === 'bank' || paymentMethod === 'qr') && hasActivePromo && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+          <span className="font-bold text-emerald-900">
+            Promo ({appliedPromo?.promoCode}) වට්ටම අඩු කළ පසු ගෙවිය යුතු මුදල:
+          </span>
+          <span className="text-base font-black text-emerald-900 tabular-nums">
+            රු. {finalPayablePrice.toLocaleString()}
+          </span>
+        </div>
+      )}
+
       {/* PayHere Online Payment Link Display */}
       {paymentMethod === 'payhere' && (
         <div className="space-y-3 text-xs">
-          {activePayHereLinks.length === 0 ? (
+          {discountAmount > 0 && activePayHereLinks.length === 0 ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-amber-950">
+              <div className="space-y-1">
+                <p className="font-extrabold text-sm">
+                  Promo වට්ටම ({appliedPromo?.promoCode}) සහිත මුදල: රු. {finalPayablePrice.toLocaleString()}
+                </p>
+                <p className="text-xs leading-relaxed">
+                  මෙම වට්ටම් මුදලට ගැළපෙන ස්ථිර PayHere Link එකක් නොමැති බැවින්, කරුණාකර{' '}
+                  <strong>Bank Transfer</strong> හෝ <strong>LankaQR</strong> හරහා රු.{' '}
+                  {finalPayablePrice.toLocaleString()} ගෙවා Slip පත Upload කරන්න.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('bank')}
+                  className="px-3.5 py-2 rounded-lg bg-[#092B63] text-white font-bold text-xs cursor-pointer"
+                >
+                  Bank Transfer වෙත යන්න
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod('qr')}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white font-bold text-xs cursor-pointer"
+                >
+                  LankaQR වෙත යන්න
+                </button>
+                <button
+                  type="button"
+                  disabled={isPreparingPayHere}
+                  onClick={() =>
+                    void handleOpenPayHereLink(
+                      'dynamic_checkout',
+                      `PayHere (${appliedPromo?.promoCode})`,
+                      '',
+                      finalPayablePrice
+                    )
+                  }
+                  className="px-3.5 py-2 rounded-lg bg-indigo-700 text-white font-bold text-xs cursor-pointer"
+                >
+                  {isPreparingPayHere ? 'පරීක්ෂා වෙමින්...' : 'PayHere Dynamic Checkout උත්සාහ කරන්න'}
+                </button>
+              </div>
+            </div>
+          ) : activePayHereLinks.length === 0 ? (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-slate-600 space-y-1">
               <p className="font-bold">
                 මෙම පැකේජය ({currentPkgInfo.name}) සඳහා තවම PayHere Payment Link එකක් එක් කර නොමැත.
@@ -604,143 +967,178 @@ export const PackagePurchaseModal: React.FC = () => {
 
                   <button
                     type="button"
+                    disabled={isPreparingPayHere}
                     onClick={() =>
-                      handleOpenPayHereLink(
+                      void handleOpenPayHereLink(
                         link.id,
                         link.title,
                         link.payhereUrl,
                         Number(link.amount || currentPkgInfo.price)
                       )
                     }
-                    className="w-full py-3 px-4 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-xs transition-colors cursor-pointer"
+                    className="w-full py-3.5 px-4 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:opacity-65 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
                   >
                     <CreditCard className="w-4 h-4 text-amber-300" />
-                    <span>PayHere හරහා දැන් ගෙවන්න (Pay Now)</span>
+                    <span>
+                      {isPreparingPayHere
+                        ? 'PayHere වෙත සම්බන්ධ වෙමින්...'
+                        : 'PayHere හරහා දැන් ගෙවන්න (Pay Now & Auto-Activate)'}
+                    </span>
                     <ExternalLink className="w-3.5 h-3.5 opacity-85" />
                   </button>
                 </div>
               ))}
 
-              <div className="bg-indigo-50/50 border border-indigo-200/70 rounded-xl p-3 text-[11px] text-indigo-950 leading-relaxed">
-                <strong>ස්වයංක්‍රීය සක්‍රිය කිරීම (PayHere Only):</strong> ඉහත <strong>&ldquo;PayHere හරහා දැන් ගෙවන්න&rdquo;</strong> ක්ලික් කර ගෙවීම සම්පූර්ණ කළ පසු PayHere මගින් ගෙවීම තහවුරු වූ වහාම ඔබගේ පැකේජය ස්වයංක්‍රීයව සක්‍රිය වේ. අවශ්‍ය නම් Reference ID එක පහතින්ද Submit කළ හැක.
+              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 text-[11px] text-emerald-950 leading-relaxed space-y-1">
+                <p className="font-extrabold flex items-center gap-1.5 text-emerald-900">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>PayHere ස්වයංක්‍රීය ගිණුම් සක්‍රිය කිරීම (PayHere Only):</span>
+                </p>
+                <p>
+                  ඉහත <strong>&ldquo;PayHere හරහා දැන් ගෙවන්න&rdquo;</strong> ක්ලික් කර ගෙවීම සම්පූර්ණ කළ වහාම Admin අනුමැතියකින් තොරව ඔබගේ නව ගිණුම හා පැකේජය ස්වයංක්‍රීයව සක්‍රිය වී Thank You පිටුවේ රිසීට්පත, Username සහ Password දිස්වේ.
+                </p>
               </div>
             </div>
           )}
         </div>
       )}
 
-      {/* Transaction ID & Slip Upload */}
-      <div className="space-y-3 pt-1 text-xs">
-        <div>
-          <label className="block font-bold text-slate-700 mb-1">
-            {paymentMethod === 'payhere'
-              ? 'PayHere Payment ID / Order Reference අංකය *'
-              : 'Transaction ID / Reference Number (ගනුදෙනු අංකය) *'}
-          </label>
-          <input
-            type="text"
-            required
-            value={transactionId}
-            onChange={(e) => setTransactionId(e.target.value)}
-            placeholder={
-              paymentMethod === 'payhere'
-                ? 'උදා: PH-320025120312 හෝ PayHere Reference ID'
-                : 'උදා: TXN-99823412 හෝ බැංකු රිසිට්පත් අංකය'
-            }
-            className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-          />
+      {paymentMethod === 'payhere' && activePayHereLinks.length > 0 && !showManualPayHereForm ? (
+        <div className={`pt-2 flex flex-wrap items-center ${showBackToStep2 ? 'justify-between' : 'justify-end'} gap-2.5 text-xs`}>
+          {showBackToStep2 && (
+            <button
+              type="button"
+              disabled={isPreparingPayHere}
+              onClick={() => setStep(2)}
+              className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+            >
+              ← ආපසු
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowManualPayHereForm(true)}
+            className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 underline cursor-pointer"
+          >
+            දැනටමත් PayHere ගෙවීම සිදු කර ඇත්නම් Reference ID අතින් Submit කරන්න
+          </button>
         </div>
+      ) : (
+        <>
+          {/* Transaction ID & Slip Upload */}
+          <div className="space-y-3 pt-1 text-xs">
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                {paymentMethod === 'payhere'
+                  ? 'PayHere Payment ID / Order Reference අංකය *'
+                  : 'Transaction ID / Reference Number (ගනුදෙනු අංකය) *'}
+              </label>
+              <input
+                type="text"
+                required
+                value={transactionId}
+                onChange={(e) => setTransactionId(e.target.value)}
+                placeholder={
+                  paymentMethod === 'payhere'
+                    ? 'උදා: PH-320025120312 හෝ PayHere Reference ID'
+                    : 'උදා: TXN-99823412 හෝ බැංකු රිසිට්පත් අංකය'
+                }
+                className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+              />
+            </div>
 
-        <div>
-          <label className="block font-bold text-slate-700 mb-1">
-            {paymentMethod === 'payhere'
-              ? 'PayHere Receipt Screenshot / PDF (විකල්ප - PayHere සඳහා අත්‍යවශ්‍ය නොවේ)'
-              : 'Payment Slip / Receipt පත Upload කරන්න (පින්තූරය හෝ PDF) *'}
-          </label>
-          <div className="border-2 border-dashed border-slate-300 rounded-xl p-4 text-center bg-slate-50/50 hover:bg-slate-50 transition-colors">
-            <input
-              type="file"
-              accept="image/*,.pdf"
-              onChange={handleFileUpload}
-              className="hidden"
-              id="slip-upload-input"
-            />
-            <label htmlFor="slip-upload-input" className="cursor-pointer block">
-              <Upload className="w-6 h-6 text-slate-600 mx-auto mb-1.5" />
-              <span className="font-bold text-[#092B63] hover:underline">
-                {slipFile ? 'ස්ලිප් පත වෙනස් කරන්න' : 'ස්ලිප් පත තෝරන්න (Select Slip Image / PDF)'}
-              </span>
-              <p className="text-[10px] text-slate-600 mt-1">JPG, PNG, PDF උපරිම 10MB</p>
-            </label>
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">
+                {paymentMethod === 'payhere'
+                  ? 'PayHere Receipt Screenshot / PDF (විකල්ප - PayHere සඳහා අත්‍යවශ්‍ය නොවේ)'
+                  : 'Payment Slip / Receipt පත Upload කරන්න (පින්තූරය හෝ PDF) *'}
+              </label>
+              <div className="border-2 border-dashed border-slate-300 rounded-xl p-4 text-center bg-slate-50/50 hover:bg-slate-50 transition-colors">
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                  id="slip-upload-input"
+                />
+                <label htmlFor="slip-upload-input" className="cursor-pointer block">
+                  <Upload className="w-6 h-6 text-slate-600 mx-auto mb-1.5" />
+                  <span className="font-bold text-[#092B63] hover:underline">
+                    {slipFile ? 'ස්ලිප් පත වෙනස් කරන්න' : 'ස්ලිප් පත තෝරන්න (Select Slip Image / PDF)'}
+                  </span>
+                  <p className="text-[10px] text-slate-600 mt-1">JPG, PNG, PDF උපරිම 10MB</p>
+                </label>
+              </div>
+
+              {(slipFile || slipRawFile) && (
+                <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {isPdfSlip ? (
+                      <div className="w-10 h-10 rounded border border-emerald-300 bg-white flex items-center justify-center shrink-0">
+                        <FileText className="w-5 h-5 text-red-600" />
+                      </div>
+                    ) : (
+                      <img
+                        src={slipFile || ''}
+                        alt="Slip Preview"
+                        className="w-10 h-10 object-cover rounded border shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <span className="text-xs text-emerald-800 font-bold block">
+                        ස්ලිප් පත සාර්ථකව තෝරාගන්නා ලදී
+                      </span>
+                      {slipFileName && (
+                        <span className="text-[10px] text-emerald-700 truncate block">{slipFileName}</span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      setSlipFile(null);
+                      setSlipRawFile(null);
+                      setSlipFileName(null);
+                      setIsPdfSlip(false);
+                    }}
+                    className="text-xs text-red-600 hover:underline font-semibold shrink-0 cursor-pointer"
+                  >
+                    ඉවත් කරන්න
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
-          {(slipFile || slipRawFile) && (
-            <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                {isPdfSlip ? (
-                  <div className="w-10 h-10 rounded border border-emerald-300 bg-white flex items-center justify-center shrink-0">
-                    <FileText className="w-5 h-5 text-red-600" />
-                  </div>
-                ) : (
-                  <img
-                    src={slipFile || ''}
-                    alt="Slip Preview"
-                    className="w-10 h-10 object-cover rounded border shrink-0"
-                  />
-                )}
-                <div className="min-w-0">
-                  <span className="text-xs text-emerald-800 font-bold block">
-                    ස්ලිප් පත සාර්ථකව තෝරාගන්නා ලදී
-                  </span>
-                  {slipFileName && (
-                    <span className="text-[10px] text-emerald-700 truncate block">{slipFileName}</span>
-                  )}
-                </div>
-              </div>
+          <div className={`pt-3 flex flex-wrap items-center ${showBackToStep2 ? 'justify-between' : 'justify-end'} gap-2.5 sm:gap-3`}>
+            {showBackToStep2 && (
               <button
                 type="button"
                 disabled={isSubmitting}
-                onClick={() => {
-                  setSlipFile(null);
-                  setSlipRawFile(null);
-                  setSlipFileName(null);
-                  setIsPdfSlip(false);
-                }}
-                className="text-xs text-red-600 hover:underline font-semibold shrink-0 cursor-pointer"
+                onClick={() => setStep(2)}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
               >
-                ඉවත් කරන්න
+                ← ආපසු
               </button>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <div className={`pt-3 flex flex-wrap items-center ${showBackToStep2 ? 'justify-between' : 'justify-end'} gap-2.5 sm:gap-3`}>
-        {showBackToStep2 && (
-          <button
-            type="button"
-            disabled={isSubmitting}
-            onClick={() => setStep(2)}
-            className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-900 disabled:opacity-50 cursor-pointer"
-          >
-            ← ආපසු
-          </button>
-        )}
-        <button
-          type="submit"
-          disabled={isSubmitting}
-          className="w-full sm:w-auto justify-center px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-70 shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-        >
-          <span>
-            {isSubmitting
-              ? 'සුරකිමින් පවතී...'
-              : paymentMethod === 'payhere'
-              ? 'PayHere ගෙවීම් විස්තර Submit කරන්න'
-              : 'ගෙවීම් ස්ලිප්පත Submit කරන්න'}
-          </span>
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-        </button>
-      </div>
+            )}
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full sm:w-auto justify-center px-5 sm:px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-70 shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <span>
+                {isSubmitting
+                  ? 'සුරකිමින් පවතී...'
+                  : paymentMethod === 'payhere'
+                  ? 'PayHere ගෙවීම් විස්තර Submit කරන්න'
+                  : 'ගෙවීම් ස්ලිප්පත Submit කරන්න'}
+              </span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            </button>
+          </div>
+        </>
+      )}
     </>
   );
 
@@ -815,8 +1213,13 @@ export const PackagePurchaseModal: React.FC = () => {
                   <div className="text-left sm:text-right border-t sm:border-t-0 pt-2 sm:pt-0 border-slate-200">
                     <div className="text-[11px] font-bold text-[#092B63]">තෝරාගත් Upgrade පැකේජය</div>
                     <div className="text-lg font-black text-[#092B63] tabular-nums">
-                      {currentPkgInfo.name} · රු. {currentPkgInfo.price.toLocaleString()}
+                      {currentPkgInfo.name} · රු. {finalPayablePrice.toLocaleString()}
                     </div>
+                    {hasActivePromo && (
+                      <div className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                        මුල් මිල: රු. {originalPrice.toLocaleString()} (- රු. {discountAmount.toLocaleString()})
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -837,7 +1240,7 @@ export const PackagePurchaseModal: React.FC = () => {
                         <button
                           key={tier}
                           type="button"
-                          onClick={() => setSelectedCheckoutPackage(tier)}
+                          onClick={() => handlePackageSwitch(tier)}
                           className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
                             isSelected
                               ? 'border-[#092B63] bg-blue-50/70 text-[#092B63] ring-1 ring-[#092B63]'
@@ -867,6 +1270,8 @@ export const PackagePurchaseModal: React.FC = () => {
                   </div>
                 </div>
 
+                {renderPromoCodeWidget()}
+
                 {selectedCheckoutPackage === 'video_course' && (
                   <div className="bg-amber-50/80 border border-amber-300 rounded-xl p-3.5 text-xs space-y-1.5">
                     <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
@@ -874,7 +1279,7 @@ export const PackagePurchaseModal: React.FC = () => {
                       <span>පාඩම් 60 වීඩියෝ පැකේජය (Life Time Add-on)</span>
                     </div>
                     <p className="text-amber-900 leading-relaxed text-[11px]">
-                      ඔබගේ <strong className="uppercase">{studentCurrentTier}</strong> ගිණුම සඳහා මිල <strong>රු. {currentPkgInfo.price.toLocaleString()}</strong> කි. මෙය අනුමත වූ පසු ඔබගේ දැනට පවතින <strong>{studentCurrentTier.toUpperCase()}</strong> පැකේජය එලෙසම පවතින අතර පාඩම් 60 වීඩියෝ සදාකාලිකව (Life Time) විවෘත වේ.
+                      ඔබගේ <strong className="uppercase">{studentCurrentTier}</strong> ගිණුම සඳහා මිල <strong>රු. {finalPayablePrice.toLocaleString()}</strong> කි. මෙය අනුමත වූ පසු ඔබගේ දැනට පවතින <strong>{studentCurrentTier.toUpperCase()}</strong> පැකේජය එලෙසම පවතින අතර පාඩම් 60 වීඩියෝ සදාකාලිකව (Life Time) විවෘත වේ.
                     </p>
                   </div>
                 )}
@@ -1198,9 +1603,19 @@ export const PackagePurchaseModal: React.FC = () => {
                     <p className="text-xs text-slate-600">වලංගු කාලය: {currentPkgInfo.duration}</p>
                   </div>
                   <div className="text-right">
+                    {hasActivePromo && (
+                      <div className="text-xs text-slate-400 line-through tabular-nums">
+                        රු. {originalPrice.toLocaleString()}
+                      </div>
+                    )}
                     <span className="text-2xl font-black text-[#092B63] tabular-nums">
-                      රු. {currentPkgInfo.price.toLocaleString()}
+                      රු. {finalPayablePrice.toLocaleString()}
                     </span>
+                    {hasActivePromo && (
+                      <div className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                        Promo ({appliedPromo?.promoCode}): - රු. {discountAmount.toLocaleString()}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1217,7 +1632,7 @@ export const PackagePurchaseModal: React.FC = () => {
                     </p>
                     <button
                       type="button"
-                      onClick={() => setSelectedCheckoutPackage('premium')}
+                      onClick={() => handlePackageSwitch('premium')}
                       className="mt-1 px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors flex items-center gap-1 cursor-pointer"
                     >
                       <span>Premium වෙත Upgrade කරන්න (රු. {packagePrices.premium.price})</span>
@@ -1246,7 +1661,7 @@ export const PackagePurchaseModal: React.FC = () => {
                       <button
                         key={tier}
                         type="button"
-                        onClick={() => setSelectedCheckoutPackage(tier)}
+                        onClick={() => handlePackageSwitch(tier)}
                         className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
                           selectedCheckoutPackage === tier
                             ? 'border-[#092B63] bg-blue-50/60 font-bold text-[#092B63] ring-1 ring-[#092B63]'
@@ -1263,6 +1678,8 @@ export const PackagePurchaseModal: React.FC = () => {
                     ))}
                   </div>
                 </div>
+
+                {renderPromoCodeWidget()}
 
                 <div className="pt-4 flex flex-wrap justify-between items-center gap-2.5">
                   <button
@@ -1293,11 +1710,23 @@ export const PackagePurchaseModal: React.FC = () => {
                   </h4>
                   <p className="text-xs text-slate-500">
                     ගෙවිය යුතු මුළු මුදල:{' '}
+                    {hasActivePromo && (
+                      <span className="line-through mr-1.5 text-slate-400 tabular-nums">
+                        රු. {originalPrice.toLocaleString()}
+                      </span>
+                    )}
                     <strong className="text-slate-900 font-extrabold tabular-nums">
-                      රු. {currentPkgInfo.price.toLocaleString()} ({currentPkgInfo.name})
+                      රු. {finalPayablePrice.toLocaleString()} ({currentPkgInfo.name})
                     </strong>
+                    {hasActivePromo && (
+                      <span className="ml-1.5 text-emerald-700 font-bold">
+                        [Promo: {appliedPromo?.promoCode}]
+                      </span>
+                    )}
                   </p>
                 </div>
+
+                {renderPromoCodeWidget()}
 
                 {renderPaymentDetailsAndSlipForm(true)}
               </form>

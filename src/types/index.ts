@@ -129,6 +129,7 @@ export interface PaymentOrder {
   submittedAt: string;
   approvedAt?: string;
   reviewedAt?: string;
+  rejectedAt?: string;
   slipDeleteAt?: string;
   assignedUsername?: string;
   adminNotes?: string;
@@ -136,6 +137,139 @@ export interface PaymentOrder {
   isNewAccount?: boolean;
   credentialsSentAt?: string;
   credentialsSentBy?: string;
+  promoCode?: string;
+  publisherId?: string;
+  originalAmount?: number;
+  discountAmount?: number;
+}
+
+export type PublisherValueType = 'percentage' | 'fixed';
+export type PublisherCommissionBase = 'net_after_gateway' | 'paid_amount';
+export type PublisherApprovalStatus = 'pending' | 'approved' | 'rejected';
+export type PublisherWithdrawalStatus =
+  | 'requested'
+  | 'accepted'
+  | 'checking'
+  | 'pending_bank'
+  | 'completed';
+
+export interface PublisherProfile {
+  id: string;
+  fullName: string;
+  dateOfBirth: string;
+  nicNumber?: string; // Visible ONLY to Admin for initial setup / WhatsApp dispatch
+  whatsapp: string;
+  email: string; // Login Username
+  bankName: string;
+  bankBranch: string;
+  bankAccountHolder: string;
+  bankAccountNumber: string;
+  promoCode: string;
+  requestedPromoCode?: string;
+  approvalStatus?: PublisherApprovalStatus;
+  discountType: PublisherValueType;
+  discountValue: number;
+  commissionType: PublisherValueType;
+  commissionValue: number;
+  payhereFeePercent: number;
+  commissionBase: PublisherCommissionBase;
+  validFrom?: string;
+  validUntil?: string | null;
+  isLifetime: boolean;
+  allowedPackages: CheckoutPackageSelection[];
+  channelUrl?: string;
+  notes?: string;
+  isActive: boolean;
+  createdAt?: string;
+  rejectedAt?: string;
+  mainBalance?: number;
+  pendingBalance?: number;
+  completedTotal?: number;
+  totalReferrals?: number;
+}
+
+export interface PromoCodeValidation {
+  valid: boolean;
+  error?: string;
+  publisherId?: string;
+  creatorName?: string;
+  promoCode?: string;
+  discountType?: PublisherValueType;
+  discountValue?: number;
+  originalAmount?: number;
+  discountAmount?: number;
+  finalAmount?: number;
+  isLifetime?: boolean;
+  validUntil?: string | null;
+}
+
+export interface PublisherSaleRecord {
+  id: string;
+  orderId?: string;
+  studentName: string; // Publisher sees ONLY studentName
+  studentUsername?: string; // Only returned inside Admin Audit reports
+  packageTier: CheckoutPackageSelection | string;
+  paymentMethod: 'bank' | 'qr' | 'payhere' | string;
+  originalAmount: number;
+  discountAmount: number;
+  paidAmount: number;
+  payhereFeePercent: number;
+  payhereFeeAmount: number;
+  netAmount: number;
+  commissionType: PublisherValueType | string;
+  commissionValue: number;
+  commissionAmount: number;
+  withdrawalId?: string | null;
+  earnedAt: string;
+}
+
+export interface PublisherWithdrawal {
+  id: string;
+  publisherId: string;
+  publisherName?: string;
+  publisherEmail?: string;
+  publisherWhatsapp?: string;
+  promoCode?: string;
+  amount: number;
+  commissionsCount: number;
+  status: PublisherWithdrawalStatus;
+  bankName: string;
+  bankBranch: string;
+  bankAccountHolder: string;
+  bankAccountNumber: string;
+  bankReference?: string | null;
+  adminNote?: string | null;
+  requestedAt: string;
+  acceptedAt?: string | null;
+  checkingAt?: string | null;
+  pendingBankAt?: string | null;
+  completedAt?: string | null;
+  updatedByAdmin?: string | null;
+  commissions?: PublisherSaleRecord[];
+}
+
+export interface PublisherNotification {
+  id: string;
+  withdrawalId?: string | null;
+  statusStep: string;
+  title: string;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface PublisherDashboardPayload {
+  publisher: PublisherProfile;
+  balances: {
+    mainBalance: number;
+    pendingBalance: number;
+    completedTotal: number;
+    thisMonthEarned: number;
+    totalReferrals: number;
+  };
+  sales: PublisherSaleRecord[];
+  withdrawals: PublisherWithdrawal[];
+  notifications: PublisherNotification[];
 }
 
 export interface PayHerePaymentLink {

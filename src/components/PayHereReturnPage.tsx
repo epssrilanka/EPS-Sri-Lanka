@@ -3,24 +3,30 @@ import { useApp } from '../context/AppContext';
 import { supabase } from '../lib/supabase';
 import { CheckoutPackageSelection, VIDEO_COURSE_PRICES } from '../types';
 import {
+  clearPendingPayHereIntentCookie,
   getCheckoutPackageDisplayName,
+  getPendingPayHereIntentCookie,
   PENDING_PAYHERE_SESSION_KEY,
   PendingPayHereCheckoutContext,
 } from '../utils/payhereUtils';
 import { downloadPayHereReceiptPdf, PayHereReceiptData } from '../utils/payhereReceiptPdf';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
   Download,
   Home,
+  KeyRound,
   Loader2,
   LogIn,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  UserCheck,
   XCircle,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
@@ -56,6 +62,7 @@ export const PayHereReturnPage: React.FC = () => {
   const [urlOrderId, setUrlOrderId] = useState('');
   const [urlPaymentId, setUrlPaymentId] = useState('');
   const [urlStatusCode, setUrlStatusCode] = useState<number | null>(null);
+  const [cookieIntentToken, setCookieIntentToken] = useState('');
   const [fallbackTier, setFallbackTier] = useState<CheckoutPackageSelection>('premium');
   const [pendingContext, setPendingContext] = useState<PendingPayHereCheckoutContext | null>(null);
   const [liveStatus, setLiveStatus] = useState<LivePayHereStatus | null>(null);
@@ -63,6 +70,7 @@ export const PayHereReturnPage: React.FC = () => {
   const [isCheckingStatus, setIsCheckingStatus] = useState(false);
   const [isDownloadingPdf, setIsDownloadingPdf] = useState(false);
   const [pollAttempt, setPollAttempt] = useState(0);
+  const [copiedField, setCopiedField] = useState<'username' | 'password' | 'both' | null>(null);
 
   const mountedRef = useRef(true);
   const pollTimerRef = useRef<number | null>(null);
@@ -76,6 +84,29 @@ export const PayHereReturnPage: React.FC = () => {
       }
     };
   }, []);
+
+  const copyCredentialText = async (text: string, field: 'username' | 'password' | 'both') => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {}
+      document.body.removeChild(ta);
+    }
+    setCopiedField(field);
+    window.setTimeout(() => {
+      setCopiedField((prev) => (prev === field ? null : prev));
+    }, 2200);
+  };
 
   const getPackagePrice = useCallback(
     (tier: CheckoutPackageSelection, ctx?: PendingPayHereCheckoutContext | null): number => {
@@ -100,13 +131,14 @@ export const PayHereReturnPage: React.FC = () => {
       paymentId?: string;
       statusCode?: number | null;
       ctx?: PendingPayHereCheckoutContext | null;
+      fallbackIntentToken?: string;
       tier?: CheckoutPackageSelection;
       attempt?: number;
       allowPolling?: boolean;
     }) => {
       const targetId = (params.orderId || params.paymentId || '').trim();
       const ctx = params.ctx ?? pendingContext;
-      const intentToken = (ctx?.intentToken || '').trim();
+      const intentToken = (ctx?.intentToken || params.fallbackIntentToken || cookieIntentToken || '').trim();
       const effectiveTier = params.tier || ctx?.packageTier || fallbackTier;
       const attemptNum = params.attempt ?? 0;
 
@@ -167,33 +199,54 @@ export const PayHereReturnPage: React.FC = () => {
               ? data.amount
               : ctx?.amount || getPackagePrice(tierResolved, ctx);
 
+          const isNewStudentAccount = Boolean(data.is_new_student);
+          const resolvedWhatsapp = (data.whatsapp as string) || ctx?.whatsapp || currentUser?.whatsapp || null;
+          const resolvedInitialPassword = isNewStudentAccount
+            ? ((data.initial_password as string) || resolvedWhatsapp || null)
+            : null;
+
           setReceiptData({
-            orderId: String(data.order_id || targetId || ctx?.intentToken || ''),
+            orderId: String(data.order_id || targetId || intentToken || ''),
             transactionId: String(data.transaction_id || params.paymentId || targetId || ''),
             studentName: (data.student_name as string) || ctx?.fullName || currentUser?.name || null,
             username: (data.username as string) || currentUser?.username || null,
-            whatsapp: (data.whatsapp as string) || ctx?.whatsapp || currentUser?.whatsapp || null,
+            whatsapp: resolvedWhatsapp,
             email: (data.email as string) || ctx?.email || currentUser?.email || null,
             packageTier: tierResolved,
             packageName: getCheckoutPackageDisplayName(tierResolved),
             amount: amountResolved,
+            originalAmount:
+              typeof data.original_amount === 'number'
+                ? data.original_amount
+                : ctx?.originalAmount ?? null,
+            discountAmount:
+              typeof data.discount_amount === 'number'
+                ? data.discount_amount
+                : ctx?.discountAmount ?? null,
+            promoCode: (data.promo_code as string) || ctx?.promoCode || null,
             currency: 'LKR',
             validUntil: (data.package_valid_until as string) || null,
             paidAt: (data.paid_at as string) || new Date().toISOString(),
             method: liveStatus?.method || 'PayHere Online',
-            isNewStudent: Boolean(data.is_new_student),
+            isNewStudent: isNewStudentAccount,
+            initialPassword: resolvedInitialPassword,
           });
 
           try {
             window.sessionStorage.removeItem(PENDING_PAYHERE_SESSION_KEY);
           } catch {}
+          clearPendingPayHereIntentCookie();
           try {
             confetti({ particleCount: 95, spread: 70, origin: { y: 0.55 } });
           } catch {}
           void refreshData();
           setViewState('success');
           setIsCheckingStatus(false);
-          setNotification('PayHere ගෙවීම සාර්ථකයි! ඔබගේ පැකේජ ප්‍රවේශය ස්වයංක්‍රීයව සක්‍රිය කරන ලදී.');
+          setNotification(
+            isNewStudentAccount
+              ? 'PayHere ගෙවීම සාර්ථකයි! ඔබගේ නව ගිණුම ස්වයංක්‍රීයව සක්‍රිය කර Login තොරතුරු ලබා දෙන ලදී.'
+              : 'PayHere ගෙවීම සාර්ථකයි! ඔබගේ පැකේජ ප්‍රවේශය ස්වයංක්‍රීයව සක්‍රිය කරන ලදී.'
+          );
           return;
         }
 
@@ -255,7 +308,16 @@ export const PayHereReturnPage: React.FC = () => {
         }
       }
     },
-    [currentUser, fallbackTier, getPackagePrice, liveStatus?.method, pendingContext, refreshData, setNotification]
+    [
+      cookieIntentToken,
+      currentUser,
+      fallbackTier,
+      getPackagePrice,
+      liveStatus?.method,
+      pendingContext,
+      refreshData,
+      setNotification,
+    ]
   );
 
   useEffect(() => {
@@ -299,6 +361,11 @@ export const PayHereReturnPage: React.FC = () => {
         } catch {}
       }
 
+      const fallbackCookieToken = getPendingPayHereIntentCookie();
+      if (fallbackCookieToken) {
+        setCookieIntentToken(fallbackCookieToken);
+      }
+
       if (parsedStatus !== null && parsedStatus < 0) {
         setStatusReason('PayHere ගෙවීම අවලංගු කර ඇත හෝ අසාර්ථක වී ඇත.');
         setViewState('failed');
@@ -306,7 +373,8 @@ export const PayHereReturnPage: React.FC = () => {
       }
 
       const targetId = oid || pid;
-      if (!targetId && !parsedCtx?.intentToken) {
+      const effectiveToken = parsedCtx?.intentToken || fallbackCookieToken;
+      if (!targetId && !effectiveToken) {
         setStatusReason('තහවුරු කළ PayHere ගනුදෙනු විස්තර හමු නොවීය. කරුණාකර පැකේජයක් තෝරා ගෙවීම සිදු කරන්න.');
         setViewState('failed');
         return;
@@ -317,6 +385,7 @@ export const PayHereReturnPage: React.FC = () => {
         paymentId: pid,
         statusCode: parsedStatus,
         ctx: parsedCtx,
+        fallbackIntentToken: fallbackCookieToken,
         tier: tierToUse,
         attempt: 0,
         allowPolling: true,
@@ -348,7 +417,7 @@ export const PayHereReturnPage: React.FC = () => {
     setActiveModal('checkout');
   };
 
-  const canManualRecheck = Boolean(urlOrderId || urlPaymentId || pendingContext?.intentToken);
+  const canManualRecheck = Boolean(urlOrderId || urlPaymentId || pendingContext?.intentToken || cookieIntentToken);
 
   return (
     <div className="min-h-[75vh] bg-slate-50 py-10 sm:py-14 px-4">
@@ -423,14 +492,15 @@ export const PayHereReturnPage: React.FC = () => {
               </div>
             )}
 
-            {/* State 2: Verified Success + PDF Receipt Download */}
+            {/* State 2: Verified Success + PDF Receipt Download + Dedicated New Account Credentials Card */}
             {viewState === 'success' && receiptData && (
               <div className="space-y-5">
+                {/* Official Receipt Summary */}
                 <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-emerald-950 font-black text-base">
                       <Sparkles className="w-5 h-5 text-emerald-600 shrink-0" />
-                      <span>ස්වයංක්‍රීය ප්‍රවේශය හිමිවිය (Auto-Activated)</span>
+                      <span>ස්වයංක්‍රීය ප්‍රවේශය හිමිවිය (Auto-Activated Receipt)</span>
                     </div>
                     <span className="px-3 py-1 rounded-full bg-emerald-600 text-white font-bold text-[11px]">
                       VERIFIED BY PAYHERE
@@ -451,11 +521,19 @@ export const PayHereReturnPage: React.FC = () => {
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">
                         ගෙවූ මුදල
                       </span>
-                      <span className="font-black text-emerald-700 text-sm tabular-nums">
+                      <span className="font-black text-emerald-700 text-sm tabular-nums block">
                         {receiptData.amount && receiptData.amount > 0
                           ? `රු. ${receiptData.amount.toLocaleString()} (${receiptData.currency || 'LKR'})`
                           : 'Verified PayHere Order'}
                       </span>
+                      {receiptData.promoCode && (
+                        <span className="text-[11px] font-bold text-indigo-700 block mt-0.5 tabular-nums">
+                          Promo: {receiptData.promoCode}
+                          {receiptData.discountAmount && receiptData.discountAmount > 0
+                            ? ` (- රු. ${receiptData.discountAmount.toLocaleString()})`
+                            : ''}
+                        </span>
+                      )}
                     </div>
                     {receiptData.orderId && (
                       <div>
@@ -477,14 +555,12 @@ export const PayHereReturnPage: React.FC = () => {
                         </span>
                       </div>
                     )}
-                    {receiptData.username && (
+                    {receiptData.studentName && (
                       <div>
                         <span className="text-[10px] font-bold uppercase text-slate-500 block">
-                          Login Username
+                          සිසුවාගේ නම
                         </span>
-                        <span className="font-mono font-black text-emerald-800 text-sm">
-                          {receiptData.username}
-                        </span>
+                        <span className="font-bold text-slate-900">{receiptData.studentName}</span>
                       </div>
                     )}
                     <div>
@@ -501,14 +577,7 @@ export const PayHereReturnPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {receiptData.isNewStudent && receiptData.username && (
-                    <p className="text-emerald-950 leading-relaxed bg-emerald-100/70 rounded-xl p-3 border border-emerald-200">
-                      <strong>මුල් වරට Login වීම:</strong> ඔබගේ Username එක ලෙස ඉහත{' '}
-                      <strong className="font-mono">{receiptData.username}</strong> සහ ආරම්භක Password එක ලෙස ඔබ ලබා දුන් WhatsApp අංකය භාවිතා කර Login වන්න.
-                    </p>
-                  )}
-
-                  {/* Official PDF Receipt Download Button + Login/Dashboard Action */}
+                  {/* Official PDF Receipt Download Button */}
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
@@ -528,7 +597,7 @@ export const PayHereReturnPage: React.FC = () => {
                       </span>
                     </button>
 
-                    {!currentUser && (
+                    {!currentUser && !(receiptData.isNewStudent && receiptData.username && receiptData.initialPassword) && (
                       <button
                         type="button"
                         onClick={() => setActiveModal('login')}
@@ -540,6 +609,139 @@ export const PayHereReturnPage: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {/* SEPARATE NEW STUDENT LOGIN CREDENTIALS SECTION WITH EASY COPY */}
+                {receiptData.isNewStudent && receiptData.username && receiptData.initialPassword && (
+                  <div className="bg-gradient-to-br from-blue-50 via-indigo-50/70 to-white border-2 border-[#092B63]/30 rounded-2xl p-5 sm:p-6 space-y-4 text-xs shadow-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="w-10 h-10 rounded-xl bg-[#092B63] text-amber-300 flex items-center justify-center shrink-0">
+                          <KeyRound className="w-5 h-5" />
+                        </div>
+                        <div>
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-black text-[10px] uppercase tracking-wider mb-0.5">
+                            <UserCheck className="w-3 h-3" />
+                            <span>නව ගිණුම ස්වයංක්‍රීයව සක්‍රිය කරන ලදී</span>
+                          </div>
+                          <h2 className="text-sm sm:text-base font-black text-[#092B63]">
+                            ඔබගේ වෙබ් අඩවි පිවිසුම් තොරතුරු (Username &amp; Password)
+                          </h2>
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="text-slate-700 leading-relaxed">
+                      ඔබ PayHere හරහා සාර්ථකව ගෙවීම සිදු කළ බැවින් Admin පරීක්ෂාවකින් තොරවම ඔබගේ නව ගිණුම සක්‍රිය කර ඇත. පහත <strong>Username</strong> සහ <strong>Password</strong> පිටපත් (Copy) කර දැන්ම පිවිසෙන්න:
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {/* Username Copy Card */}
+                      <div className="bg-white border-2 border-slate-200 rounded-xl p-3.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                            පරිශීලක නාමය (Username)
+                          </span>
+                          <span className="font-mono font-black text-base text-[#092B63] break-all select-all">
+                            {receiptData.username}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void copyCredentialText(receiptData.username!, 'username')}
+                          className={`px-3 py-2 rounded-lg font-bold text-[11px] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                            copiedField === 'username'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-blue-50 hover:bg-blue-100 text-[#092B63] border border-blue-200'
+                          }`}
+                        >
+                          {copiedField === 'username' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Password Copy Card */}
+                      <div className="bg-white border-2 border-slate-200 rounded-xl p-3.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                            මුරපදය (Password)
+                          </span>
+                          <span className="font-mono font-black text-base text-emerald-800 break-all select-all">
+                            {receiptData.initialPassword}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void copyCredentialText(receiptData.initialPassword!, 'password')}
+                          className={`px-3 py-2 rounded-lg font-bold text-[11px] flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
+                            copiedField === 'password'
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          }`}
+                        >
+                          {copiedField === 'password' ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Copied!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyCredentialText(
+                            `EPS Sri Lanka Login\nUsername: ${receiptData.username}\nPassword: ${receiptData.initialPassword}`,
+                            'both'
+                          )
+                        }
+                        className={`w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl font-extrabold text-xs border transition-colors cursor-pointer ${
+                          copiedField === 'both'
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white hover:bg-slate-50 text-[#092B63] border-slate-300'
+                        }`}
+                      >
+                        {copiedField === 'both' ? (
+                          <Check className="w-4 h-4" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                        <span>
+                          {copiedField === 'both'
+                            ? 'Username & Password Copy කරන ලදී!'
+                            : 'Username සහ Password දෙකම Copy කරන්න'}
+                        </span>
+                      </button>
+
+                      {!currentUser && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveModal('login')}
+                          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-extrabold text-xs shadow-xs cursor-pointer transition-colors"
+                        >
+                          <LogIn className="w-4 h-4" />
+                          <span>දැන්ම ගිණුමට Login වන්න</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

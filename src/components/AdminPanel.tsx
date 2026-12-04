@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   BankAccount,
@@ -72,6 +72,7 @@ import {
   Star,
   Tag,
   Trash2,
+  Undo2,
   Upload,
   UserCheck,
   UserPlus,
@@ -87,6 +88,7 @@ import {
   getPdfResourceLinks,
   openSafeExternalLink,
 } from '../utils/imageUtils';
+import { formatWhatsAppDirectUrl } from '../utils/chatAttachments';
 import {
   extractPayIdFromUrl,
   getCheckoutPackageDisplayName,
@@ -99,6 +101,8 @@ import { AdminSupportChatPanel, useAdminSupportChat } from './AdminSupportChatPa
 import { AdminSupportTicketsPanel } from './AdminSupportTicketsPanel';
 import { AdminLegalPoliciesEditor } from './AdminLegalPoliciesEditor';
 import { PayHereAnalyticsAndControlPanel } from './PayHereAnalyticsAndControlPanel';
+import { AdminPublisherSection } from './AdminPublisherSection';
+import { PaymentSlipPreviewModal } from './PaymentSlipPreviewModal';
 
 export type AdminMainCategory = 'finance' | 'curriculum' | 'students' | 'marketing';
 export type AdminTab =
@@ -106,6 +110,7 @@ export type AdminTab =
   | 'packages'
   | 'bank'
   | 'payhere_reports'
+  | 'publishers'
   | 'questions'
   | 'exams'
   | 'dictionary'
@@ -124,6 +129,7 @@ export const AdminPanel: React.FC = () => {
     markPaymentSlipViewed,
     approvePaymentOrder,
     rejectPaymentOrder,
+    markPayHereCredentialsSent,
     questions,
     addQuestion,
     updateQuestion,
@@ -156,6 +162,7 @@ export const AdminPanel: React.FC = () => {
     needsAdminPaymentUnlock,
     setNeedsAdminPaymentUnlock,
     unlockAdminPaymentSession,
+    verifyAdminActionPin,
     addPayHerePaymentLink,
     updatePayHerePaymentLink,
     deletePayHerePaymentLink,
@@ -227,7 +234,7 @@ export const AdminPanel: React.FC = () => {
   const handleSelectMainCategory = (cat: AdminMainCategory) => {
     setMainCategory(cat);
     if (cat === 'finance') {
-      if (!['orders', 'packages', 'bank', 'payhere_reports'].includes(activeTab)) {
+      if (!['orders', 'packages', 'bank', 'payhere_reports', 'publishers'].includes(activeTab)) {
         setActiveTab('orders');
       }
     } else if (cat === 'curriculum') {
@@ -247,7 +254,7 @@ export const AdminPanel: React.FC = () => {
 
   const handleSelectSubTab = (tab: AdminTab) => {
     setActiveTab(tab);
-    if (['orders', 'packages', 'bank', 'payhere_reports'].includes(tab)) {
+    if (['orders', 'packages', 'bank', 'payhere_reports', 'publishers'].includes(tab)) {
       setMainCategory('finance');
     } else if (['questions', 'exams', 'dictionary', 'resources', 'videos'].includes(tab)) {
       setMainCategory('curriculum');
@@ -1207,7 +1214,7 @@ export const AdminPanel: React.FC = () => {
     setBankFormOpen(true);
   };
 
-  const handleSaveBankAccount = (e: React.FormEvent) => {
+  const handleSaveBankAccount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!bBankName.trim() || !bAccName.trim() || !bAccNumber.trim()) {
       setNotification('කරුණාකර බැංකුවේ නම, ගිණුමේ නම සහ ගිණුම් අංකය ඇතුළත් කරන්න.');
@@ -1224,13 +1231,14 @@ export const AdminPanel: React.FC = () => {
       isActive: bankIsActive,
     };
 
-    if (editingBankId) {
-      updateBankAccount(editingBankId, payload);
-    } else {
-      addBankAccount(payload);
+    const ok = editingBankId
+      ? await updateBankAccount(editingBankId, payload)
+      : await addBankAccount(payload);
+
+    if (ok) {
+      setBankFormOpen(false);
+      setEditingBankId(null);
     }
-    setBankFormOpen(false);
-    setEditingBankId(null);
   };
 
   const handleOpenAddQr = () => {
@@ -1251,7 +1259,7 @@ export const AdminPanel: React.FC = () => {
     setQrFormOpen(true);
   };
 
-  const handleSaveQrMethod = (e: React.FormEvent) => {
+  const handleSaveQrMethod = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!qTitle.trim() || !qrCodeImageUrl.trim()) {
       setNotification('කරුණාකර QR ක්‍රමයේ නම සහ .PNG QR කෝඩ් පින්තූරය Upload කරන්න.');
@@ -1263,13 +1271,13 @@ export const AdminPanel: React.FC = () => {
       qrCodeUrl: qrCodeImageUrl.trim(),
       isActive: qIsActive,
     };
-    if (editingQrId) {
-      updatePaymentQrMethod(editingQrId, payload);
-    } else {
-      addPaymentQrMethod(payload);
+    const ok = editingQrId
+      ? await updatePaymentQrMethod(editingQrId, payload)
+      : await addPaymentQrMethod(payload);
+    if (ok) {
+      setQrFormOpen(false);
+      setEditingQrId(null);
     }
-    setQrFormOpen(false);
-    setEditingQrId(null);
   };
 
   const getDefaultCheckoutPrice = (tier: CheckoutPackageSelection): number => {
@@ -1370,6 +1378,54 @@ export const AdminPanel: React.FC = () => {
     }
     setUnlockPassword('');
     setNeedsAdminPaymentUnlock(false);
+  };
+
+  // Admin Action PIN Lock (Required ONLY on Edit/Toggle/Delete in Bank/QR/PayHere & Package Edit)
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalTitle, setPinModalTitle] = useState('');
+  const [pinInput, setPinInput] = useState('');
+  const [pinError, setPinError] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const pendingPinActionRef = useRef<(() => unknown | Promise<unknown>) | null>(null);
+
+  const requestActionPin = (title: string, action: () => unknown | Promise<unknown>) => {
+    pendingPinActionRef.current = action;
+    setPinModalTitle(title);
+    setPinInput('');
+    setPinError('');
+    setPinModalOpen(true);
+  };
+
+  const handleCloseActionPinModal = () => {
+    if (pinBusy) return;
+    setPinModalOpen(false);
+    setPinInput('');
+    setPinError('');
+    pendingPinActionRef.current = null;
+  };
+
+  const handleConfirmActionPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = pinInput.trim();
+    if (!cleaned) {
+      setPinError('කරුණාකර Admin ආරක්ෂක PIN අංකය ඇතුළත් කරන්න.');
+      return;
+    }
+    setPinError('');
+    setPinBusy(true);
+    const res = await verifyAdminActionPin(cleaned);
+    setPinBusy(false);
+    if (!res.success) {
+      setPinError(res.error || 'Admin ආරක්ෂක PIN අංකය වැරදියි.');
+      return;
+    }
+    const actionToRun = pendingPinActionRef.current;
+    pendingPinActionRef.current = null;
+    setPinModalOpen(false);
+    setPinInput('');
+    if (actionToRun) {
+      await actionToRun();
+    }
   };
 
   // ==================== 6. REVIEWS & RATINGS MANAGEMENT ====================
@@ -1641,10 +1697,74 @@ export const AdminPanel: React.FC = () => {
   const [selectedSlip, setSelectedSlip] = useState<string | null>(null);
   const [processingOrderId, setProcessingOrderId] = useState<string | null>(null);
   const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
+  const [payhereDispatchFilter, setPayhereDispatchFilter] = useState<'all' | 'new_only'>('all');
+  const [dispatchBusyOrderId, setDispatchBusyOrderId] = useState<string | null>(null);
+  const [copiedAdminCred, setCopiedAdminCred] = useState<string | null>(null);
 
   const pendingOrders = orders.filter((o) => o.status === 'pending');
   const approvedOrders = orders.filter((o) => o.status === 'approved');
   const rejectedOrders = orders.filter((o) => o.status === 'rejected');
+
+  // PayHere-only auto-activated accounts for WhatsApp credential dispatch (split live into To Send vs Already Sent)
+  const payhereActivatedOrders = approvedOrders.filter((o) => o.paymentMethod === 'payhere');
+  const allPayhereNewCount = payhereActivatedOrders.filter((o) => Boolean(o.isNewAccount)).length;
+  const allPayhereUnsentCount = payhereActivatedOrders.filter((o) => !o.credentialsSentAt).length;
+  const allPayhereSentCount = payhereActivatedOrders.filter((o) => Boolean(o.credentialsSentAt)).length;
+  const filteredPayhereActivatedOrders =
+    payhereDispatchFilter === 'new_only'
+      ? payhereActivatedOrders.filter((o) => Boolean(o.isNewAccount))
+      : payhereActivatedOrders;
+  const payhereUnsentOrders = filteredPayhereActivatedOrders.filter((o) => !o.credentialsSentAt);
+  const payhereSentOrders = filteredPayhereActivatedOrders.filter((o) => Boolean(o.credentialsSentAt));
+
+  const getPayHereCredentialUsername = (ord: PaymentOrder): string =>
+    ord.assignedUsername || ord.nic || ord.whatsapp || ord.email;
+
+  const buildPayHereWhatsAppCredsMessage = (ord: PaymentOrder): string => {
+    const pkgDisplay =
+      ord.packageTier === 'video_course'
+        ? 'පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time)'
+        : `${ord.packageTier.toUpperCase()} Package`;
+    const username = getPayHereCredentialUsername(ord);
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://epssrilanka.lk';
+    const passwordLine = ord.isNewAccount
+      ? `🔑 මුරපදය (Password): ${ord.whatsapp}`
+      : `🔑 මුරපදය (Password): ඔබ කලින් භාවිතා කළ මුරපදයම වේ`;
+
+    return [
+      `ආයුබෝවන් ${ord.fullName},`,
+      `ඔබගේ EPS Sri Lanka — ${pkgDisplay} PayHere ගෙවීම සාර්ථකව තහවුරු වී ගිණුම ස්වයංක්‍රීයව සක්‍රිය කර ඇත! 🎉`,
+      '',
+      `👤 පරිශීලක නාමය (Username): ${username}`,
+      passwordLine,
+      '',
+      `🌐 වෙබ් අඩවියට පිවිසෙන්න: ${origin}`,
+      `දැන්ම Login වී UBT Online Exams, ප්‍රශ්න බැංකුව සහ ඩික්ෂනරිය භාවිතා කළ හැක.`,
+      'ස්තූතියි! - EPS Sri Lanka',
+    ].join('\n');
+  };
+
+  const handleCopyAdminCredential = async (key: string, value: string) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedAdminCred(key);
+      window.setTimeout(() => {
+        setCopiedAdminCred((prev) => (prev === key ? null : prev));
+      }, 2000);
+    } catch {
+      setNotification('Clipboard copy අසාර්ථක විය.');
+    }
+  };
+
+  const handleTogglePayHereCredentialsSent = async (orderId: string, sent: boolean) => {
+    setDispatchBusyOrderId(orderId);
+    try {
+      await markPayHereCredentialsSent(orderId, sent);
+    } finally {
+      setDispatchBusyOrderId(null);
+    }
+  };
 
   const getSlipDeletionBadge = (ord: PaymentOrder) => {
     if (!ord.slipUrl) {
@@ -1673,6 +1793,59 @@ export const AdminPanel: React.FC = () => {
             : hoursLeft <= 24
             ? `පැය ${hoursLeft}කින් ස්ලිප් මැකේ`
             : `දින ${daysLeft}කින් ස්ලිප් මැකේ`}
+        </span>
+      </span>
+    );
+  };
+
+  const getOrderPromoDetails = (ord: PaymentOrder) => {
+    const discount = Number(ord.discountAmount ?? 0);
+    if (!ord.promoCode && discount <= 0) return null;
+    const orig = Number(
+      ord.originalAmount && ord.originalAmount > 0 ? ord.originalAmount : ord.amount + discount
+    );
+    return (
+      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px]">
+        {ord.promoCode && (
+          <span className="inline-flex items-center gap-1 font-mono font-black bg-purple-100 text-purple-900 border border-purple-200 px-2.5 py-0.5 rounded-lg">
+            <Tag className="w-3 h-3 text-purple-700" />
+            <span>Promo: {ord.promoCode}</span>
+          </span>
+        )}
+        {discount > 0 && (
+          <span className="inline-flex flex-wrap items-center gap-1.5 font-bold bg-emerald-50 text-emerald-900 border border-emerald-200 px-2.5 py-0.5 rounded-lg tabular-nums">
+            <span className="text-slate-500 line-through">මුල් මිල: රු. {orig.toLocaleString()}</span>
+            <span>·</span>
+            <span className="text-rose-700">වට්ටම: -රු. {discount.toLocaleString()}</span>
+            <span>·</span>
+            <span className="text-emerald-800 font-black">ගෙවූ මුදල: රු. {ord.amount.toLocaleString()}</span>
+          </span>
+        )}
+      </div>
+    );
+  };
+
+  const getRejectedAutoDeleteBadge = (ord: PaymentOrder) => {
+    const baseIso = ord.rejectedAt || ord.reviewedAt || ord.submittedAt;
+    if (!baseIso) return null;
+    const baseMs = new Date(baseIso).getTime();
+    if (Number.isNaN(baseMs)) return null;
+    const deleteMs = baseMs + 7 * 86400000;
+    const msLeft = deleteMs - Date.now();
+    const hoursLeft = Math.max(0, Math.ceil(msLeft / 3600000));
+    const daysLeft = Math.max(0, Math.ceil(msLeft / 86400000));
+    return (
+      <span
+        className="text-[11px] font-semibold text-rose-800 bg-rose-50 px-2.5 py-1 rounded-lg border border-rose-200 flex items-center gap-1"
+        title={`සම්පූර්ණ වාර්තාව DB එකෙන් මැකෙන දිනය: ${new Date(deleteMs).toLocaleString()}`}
+      >
+        <Trash2 className="w-3 h-3" />
+        <span>
+          {msLeft <= 0
+            ? 'Rejected වාර්තාව DB එකෙන් මැකෙමින් පවතී...'
+            : hoursLeft <= 24
+            ? `පැය ${hoursLeft}කින් DB වාර්තාව මැකේ`
+            : `දින ${daysLeft}කින් DB වාර්තාව මැකේ`}
         </span>
       </span>
     );
@@ -2020,7 +2193,20 @@ export const AdminPanel: React.FC = () => {
                   }`}
                 >
                   <BarChart3 className="w-4 h-4" />
-                  <span>PayHere වාර්තා, ගිණුම් & API</span>
+                  <span>PayHere වාර්තා, ගිණුම් &amp; API</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('publishers')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'publishers'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+                  }`}
+                >
+                  <Sparkles className="w-4 h-4 text-amber-600" />
+                  <span>පබ්ලිෂර් &amp; Promo Codes</span>
                 </button>
               </>
             )}
@@ -2270,6 +2456,7 @@ export const AdminPanel: React.FC = () => {
                               </span>
                             )}
                           </div>
+                          {getOrderPromoDetails(ord)}
                         </div>
 
                         <div className="flex items-center gap-3 shrink-0 flex-wrap">
@@ -2326,6 +2513,323 @@ export const AdminPanel: React.FC = () => {
               )}
             </div>
 
+            {/* PayHere Auto-Activated Accounts — WhatsApp Credential Dispatch (Live DB Split Sections) */}
+            <div className="bg-white rounded-3xl border border-indigo-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex flex-wrap items-center gap-2">
+                    <Zap className="w-5 h-5 text-indigo-600" />
+                    <span>PayHere ස්වයංක්‍රීයව සක්‍රිය වූ ගිණුම් — WhatsApp Login තොරතුරු</span>
+                    <span className="text-[11px] bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full font-extrabold">
+                      PayHere Auto-Activated
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    PayHere හරහා මුදල් ගෙවා ස්වයංක්‍රීයව සක්‍රිය වූ සිසුන්ගේ Username සහ Password WhatsApp මගින් යැවීම හා යැවූ/නොයැවූ ලැයිස්තු සජීවී ඩේටාබේස් එකෙන් කළමනාකරණය කරන්න.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-xl">
+                    යවන්න තියෙන: <strong>{allPayhereUnsentCount}</strong>
+                  </span>
+                  <span className="text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl">
+                    යවපු ලමයි: <strong>{allPayhereSentCount}</strong>
+                  </span>
+                  <span className="text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-1 rounded-xl">
+                    නවක ගිණුම්: <strong>{allPayhereNewCount}</strong>
+                  </span>
+
+                  <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setPayhereDispatchFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                        payhereDispatchFilter === 'all'
+                          ? 'bg-[#092B63] text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      සියල්ල ({payhereActivatedOrders.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPayhereDispatchFilter('new_only')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                        payhereDispatchFilter === 'new_only'
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      නවක සිසුන් පමණි ({allPayhereNewCount})
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 1: Username & Password යවන්න තියෙන ලමයි (To Send) */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50/80 border border-amber-200 rounded-2xl px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <Send className="w-4 h-4 text-amber-700" />
+                    <h4 className="text-sm font-black text-amber-950">
+                      1. Username &amp; Password යවන්න තියෙන ලමයි
+                    </h4>
+                  </div>
+                  <span className="text-xs font-extrabold bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-full">
+                    {payhereUnsentOrders.length} දෙනෙක්
+                  </span>
+                </div>
+
+                {payhereUnsentOrders.length === 0 ? (
+                  <div className="text-center py-8 text-slate-500 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                    <CheckCheck className="w-7 h-7 text-emerald-500 mx-auto mb-1.5 opacity-70" />
+                    WhatsApp මගින් Username &amp; Password යැවීමට ඉතිරි PayHere ගිණුම් නොමැත.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {payhereUnsentOrders.map((ord) => {
+                      const credUsername = getPayHereCredentialUsername(ord);
+                      const isDispatchBusy = dispatchBusyOrderId === ord.id;
+                      const waUrl = formatWhatsAppDirectUrl(
+                        ord.whatsapp,
+                        buildPayHereWhatsAppCredsMessage(ord)
+                      );
+
+                      return (
+                        <div
+                          key={`ph-unsent-${ord.id}`}
+                          className="p-4 sm:p-5 rounded-2xl border border-amber-200 bg-amber-50/30 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:border-amber-300 transition-colors"
+                        >
+                          <div className="space-y-2.5 flex-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-black text-slate-900 text-sm">{ord.fullName}</span>
+                              {ord.isNewAccount ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full">
+                                  <UserPlus className="w-3 h-3" />
+                                  නවක සිසුවෙක් (New Account)
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-full">
+                                  පවතින ගිණුමක් (Upgrade)
+                                </span>
+                              )}
+                              <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded">
+                                {ord.packageTier === 'video_course'
+                                  ? 'පාඩම් 60 වීඩියෝ'
+                                  : `${ord.packageTier} Plan`}{' '}
+                                · රු. {ord.amount.toLocaleString()}
+                              </span>
+                            </div>
+
+                            <div className="text-xs text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                              <span>
+                                WhatsApp: <strong className="text-emerald-700 font-mono">{ord.whatsapp}</strong>
+                              </span>
+                              <span>
+                                PayHere ID: <strong className="font-mono text-slate-800">{ord.transactionId}</strong>
+                              </span>
+                              <span>
+                                සක්‍රිය වූ වේලාව:{' '}
+                                <strong>
+                                  {new Date(ord.approvedAt || ord.submittedAt).toLocaleString()}
+                                </strong>
+                              </span>
+                            </div>
+
+                            {getOrderPromoDetails(ord)}
+
+                            {/* Copyable Username & Password strip */}
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs">
+                                <KeyRound className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                <span className="text-slate-500 font-semibold">Username:</span>
+                                <code className="font-mono font-black text-slate-900">{credUsername}</code>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleCopyAdminCredential(`u-${ord.id}`, credUsername)
+                                  }
+                                  className="ml-1 inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 rounded cursor-pointer"
+                                  title="Username Copy කරන්න"
+                                >
+                                  {copiedAdminCred === `u-${ord.id}` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-600" />
+                                      <span className="text-emerald-700">Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>Copy</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs">
+                                <Lock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span className="text-slate-500 font-semibold">Password:</span>
+                                {ord.isNewAccount ? (
+                                  <>
+                                    <code className="font-mono font-black text-slate-900">
+                                      {ord.whatsapp}
+                                    </code>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleCopyAdminCredential(`p-${ord.id}`, ord.whatsapp)
+                                      }
+                                      className="ml-1 inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-0.5 rounded cursor-pointer"
+                                      title="Password Copy කරන්න"
+                                    >
+                                      {copiedAdminCred === `p-${ord.id}` ? (
+                                        <>
+                                          <Check className="w-3 h-3 text-emerald-600" />
+                                          <span className="text-emerald-700">Copied</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Copy className="w-3 h-3" />
+                                          <span>Copy</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </>
+                                ) : (
+                                  <span className="text-slate-600 font-semibold">
+                                    පවතින Password එකම වේ
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => void handleTogglePayHereCredentialsSent(ord.id, true)}
+                              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
+                            >
+                              <MessageSquare className="w-4 h-4" />
+                              <span>WhatsApp මගින් Username &amp; Password යවන්න</span>
+                            </a>
+
+                            <button
+                              type="button"
+                              disabled={isDispatchBusy}
+                              onClick={() => void handleTogglePayHereCredentialsSent(ord.id, true)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-bold disabled:opacity-60 transition-colors cursor-pointer"
+                            >
+                              <CheckCircle className="w-4 h-4" />
+                              <span>{isDispatchBusy ? 'සුරකිමින්...' : 'යැවූ ලෙස සලකුණු කරන්න'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: Username & Password යවපු ලමයි (Already Sent) */}
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50/80 border border-emerald-200 rounded-2xl px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <CheckCheck className="w-4 h-4 text-emerald-700" />
+                    <h4 className="text-sm font-black text-emerald-950">
+                      2. Username &amp; Password යවපු ලමයි (Already Sent via WhatsApp)
+                    </h4>
+                  </div>
+                  <span className="text-xs font-extrabold bg-emerald-200 text-emerald-950 px-2.5 py-0.5 rounded-full">
+                    {payhereSentOrders.length} දෙනෙක්
+                  </span>
+                </div>
+
+                {payhereSentOrders.length === 0 ? (
+                  <div className="text-center py-6 text-slate-500 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                    තවම WhatsApp මගින් Login තොරතුරු යැවූ PayHere ගිණුම් නොමැත.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {payhereSentOrders.map((ord) => {
+                      const credUsername = getPayHereCredentialUsername(ord);
+                      const isDispatchBusy = dispatchBusyOrderId === ord.id;
+                      const waUrl = formatWhatsAppDirectUrl(
+                        ord.whatsapp,
+                        buildPayHereWhatsAppCredsMessage(ord)
+                      );
+
+                      return (
+                        <div
+                          key={`ph-sent-${ord.id}`}
+                          className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="space-y-1.5 flex-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-black text-slate-900 text-sm">{ord.fullName}</span>
+                              {ord.isNewAccount ? (
+                                <span className="text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full">
+                                  New Account
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-bold uppercase bg-slate-100 text-slate-700 px-2 py-0.5 rounded-full">
+                                  Upgrade
+                                </span>
+                              )}
+                              <span className="text-[11px] font-mono font-bold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded">
+                                Username: {credUsername}
+                              </span>
+                              <span className="text-[10px] font-extrabold uppercase bg-blue-100 text-blue-900 px-2 py-0.5 rounded">
+                                {ord.packageTier === 'video_course' ? '60-VIDEOS' : ord.packageTier} · රු.{' '}
+                                {ord.amount.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1">
+                              <span>
+                                WhatsApp: <strong className="font-mono">{ord.whatsapp}</strong>
+                              </span>
+                              {ord.credentialsSentAt && (
+                                <span className="inline-flex items-center gap-1 text-emerald-800 font-bold">
+                                  <CheckCircle className="w-3.5 h-3.5" />
+                                  යැවූ වේලාව: {new Date(ord.credentialsSentAt).toLocaleString()}
+                                  {ord.credentialsSentBy ? ` (${ord.credentialsSentBy})` : ''}
+                                </span>
+                              )}
+                            </div>
+                            {getOrderPromoDetails(ord)}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 font-bold transition-colors"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>නැවත WhatsApp යවන්න</span>
+                            </a>
+                            <button
+                              type="button"
+                              disabled={isDispatchBusy}
+                              onClick={() => void handleTogglePayHereCredentialsSent(ord.id, false)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-amber-50 text-amber-800 border border-amber-300 font-bold disabled:opacity-60 transition-colors cursor-pointer"
+                            >
+                              <Undo2 className="w-3.5 h-3.5" />
+                              <span>යවන්න ඇති ලැයිස්තුවට ගන්න</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Approved Orders History */}
             <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 space-y-4 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
@@ -2371,6 +2875,7 @@ export const AdminPanel: React.FC = () => {
                           <span>අනුමත කළ දිනය: {new Date(ord.approvedAt).toLocaleDateString()}</span>
                         )}
                       </div>
+                      {getOrderPromoDetails(ord)}
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap">
@@ -2399,11 +2904,12 @@ export const AdminPanel: React.FC = () => {
 
                       {/* Send Login details via WhatsApp */}
                       <a
-                        href={`https://wa.me/${ord.whatsapp.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
+                        href={formatWhatsAppDirectUrl(
+                          ord.whatsapp,
                           ord.packageTier === 'video_course'
                             ? `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time) සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\n\nදැන්ම ඔබගේ Dashboard හි "පාඩම් 60 වීඩියෝ" වෙත පිවිස සියලුම වීඩියෝ නරඹන්න.\nස්තූතියි!`
                             : `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka (${ord.packageTier.toUpperCase()} Plan) ගිණුම සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\nපැකේජය: ${ord.packageTier.toUpperCase()}\n\nදැන්ම වෙබ් අඩවියට පිවිස UBT Online Exams, 2000+ ප්‍රශ්න සහ ඩික්ෂනරිය භාවිතා කළ හැක.\nස්තූතියි!`
-                        )}`}
+                        )}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-bold transition-colors"
@@ -2441,7 +2947,7 @@ export const AdminPanel: React.FC = () => {
                     <span>ප්‍රතික්ෂේප කළ ගෙවීම් (Rejected History - {rejectedOrders.length})</span>
                   </h3>
                   <span className="text-xs text-slate-500 font-semibold">
-                    දින 3කට පසු ස්ලිප් පත් ස්වයංක්‍රීයව ඩේටාබේස් එකෙන් මකා දැමේ
+                    ස්ලිප් දින 3කින්ද, Rejected වාර්තාව දින 7කින්ද ස්වයංක්‍රීයව ඩේටාබේස් එකෙන් මැකේ
                   </span>
                 </div>
 
@@ -2461,13 +2967,18 @@ export const AdminPanel: React.FC = () => {
                         </div>
                         <div className="text-slate-500 mt-1 flex flex-wrap gap-3">
                           <span>WhatsApp: <strong>{ord.whatsapp}</strong></span>
-                          {ord.reviewedAt && (
-                            <span>ප්‍රතික්ෂේප කළ දිනය: {new Date(ord.reviewedAt).toLocaleDateString()}</span>
+                          <span>මුදල: <strong>රු. {ord.amount.toLocaleString()}</strong></span>
+                          {(ord.rejectedAt || ord.reviewedAt) && (
+                            <span>
+                              ප්‍රතික්ෂේප කළ දිනය: {new Date(ord.rejectedAt || ord.reviewedAt || '').toLocaleDateString()}
+                            </span>
                           )}
                         </div>
+                        {getOrderPromoDetails(ord)}
                       </div>
 
                       <div className="flex items-center gap-2 flex-wrap">
+                        {getRejectedAutoDeleteBadge(ord)}
                         {getSlipDeletionBadge(ord)}
                         {ord.slipUrl && (
                           <button
@@ -2620,7 +3131,9 @@ export const AdminPanel: React.FC = () => {
                     <div className="pt-5 mt-3 border-t border-slate-100">
                       <button
                         type="button"
-                        onClick={() => handleOpenEditPackage(pkg)}
+                        onClick={() =>
+                          requestActionPin(`${pkg.name} සංස්කරණය කිරීම`, () => handleOpenEditPackage(pkg))
+                        }
                         className="w-full py-2.5 px-3 bg-[#092B63] hover:bg-[#164B9B] text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                       >
                         <Edit className="w-3.5 h-3.5 text-amber-300" />
@@ -3856,7 +4369,11 @@ export const AdminPanel: React.FC = () => {
                           <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                             <button
                               type="button"
-                              onClick={() => updateBankAccount(acc.id, { isActive: !acc.isActive })}
+                              onClick={() =>
+                                requestActionPin(`${acc.bankName} පෙන්වීම/සැඟවීම වෙනස් කිරීම`, () =>
+                                  updateBankAccount(acc.id, { isActive: !acc.isActive })
+                                )
+                              }
                               className="font-bold text-slate-600 hover:text-[#092B63] cursor-pointer"
                             >
                               {acc.isActive ? 'සඟවන්න (Hide)' : 'සක්‍රිය කරන්න (Show)'}
@@ -3865,7 +4382,11 @@ export const AdminPanel: React.FC = () => {
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleOpenEditBank(acc)}
+                                onClick={() =>
+                                  requestActionPin(`${acc.bankName} සංශෝධනය කිරීම`, () =>
+                                    handleOpenEditBank(acc)
+                                  )
+                                }
                                 className="px-3 py-1.5 rounded-lg bg-blue-50 text-[#092B63] hover:bg-blue-100 font-bold flex items-center gap-1 cursor-pointer"
                               >
                                 <Edit className="w-3.5 h-3.5" />
@@ -3873,7 +4394,11 @@ export const AdminPanel: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => deleteBankAccount(acc.id)}
+                                onClick={() =>
+                                  requestActionPin(`${acc.bankName} මැකීම (Delete)`, () =>
+                                    deleteBankAccount(acc.id)
+                                  )
+                                }
                                 className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
                                 title="ඉවත් කරන්න"
                               >
@@ -4112,7 +4637,11 @@ export const AdminPanel: React.FC = () => {
                           <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                             <button
                               type="button"
-                              onClick={() => updatePaymentQrMethod(qr.id, { isActive: !qr.isActive })}
+                              onClick={() =>
+                                requestActionPin(`${qr.title} පෙන්වීම/සැඟවීම වෙනස් කිරීම`, () =>
+                                  updatePaymentQrMethod(qr.id, { isActive: !qr.isActive })
+                                )
+                              }
                               className="font-bold text-slate-600 hover:text-emerald-700 cursor-pointer"
                             >
                               {qr.isActive ? 'සඟවන්න (Hide)' : 'සක්‍රිය කරන්න (Show)'}
@@ -4121,7 +4650,11 @@ export const AdminPanel: React.FC = () => {
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleOpenEditQr(qr)}
+                                onClick={() =>
+                                  requestActionPin(`${qr.title} සංශෝධනය කිරීම`, () =>
+                                    handleOpenEditQr(qr)
+                                  )
+                                }
                                 className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 hover:bg-emerald-100 font-bold flex items-center gap-1 cursor-pointer"
                               >
                                 <Edit className="w-3.5 h-3.5" />
@@ -4129,7 +4662,11 @@ export const AdminPanel: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => deletePaymentQrMethod(qr.id)}
+                                onClick={() =>
+                                  requestActionPin(`${qr.title} මැකීම (Delete)`, () =>
+                                    deletePaymentQrMethod(qr.id)
+                                  )
+                                }
                                 className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
                                 title="ඉවත් කරන්න"
                               >
@@ -4513,7 +5050,9 @@ export const AdminPanel: React.FC = () => {
                             <button
                               type="button"
                               onClick={() =>
-                                void updatePayHerePaymentLink(link.id, { isActive: !link.isActive })
+                                requestActionPin(`${link.title} පෙන්වීම/සැඟවීම වෙනස් කිරීම`, () =>
+                                  updatePayHerePaymentLink(link.id, { isActive: !link.isActive })
+                                )
                               }
                               className="font-bold text-slate-600 hover:text-indigo-700 cursor-pointer"
                             >
@@ -4523,7 +5062,11 @@ export const AdminPanel: React.FC = () => {
                             <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => handleOpenEditPayHere(link)}
+                                onClick={() =>
+                                  requestActionPin(`${link.title} සංශෝධනය කිරීම`, () =>
+                                    handleOpenEditPayHere(link)
+                                  )
+                                }
                                 className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-800 hover:bg-indigo-100 font-bold flex items-center gap-1 cursor-pointer"
                               >
                                 <Edit className="w-3.5 h-3.5" />
@@ -4531,7 +5074,11 @@ export const AdminPanel: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void deletePayHerePaymentLink(link.id)}
+                                onClick={() =>
+                                  requestActionPin(`${link.title} මැකීම (Delete)`, () =>
+                                    deletePayHerePaymentLink(link.id)
+                                  )
+                                }
                                 className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 cursor-pointer"
                                 title="ඉවත් කරන්න"
                               >
@@ -4652,6 +5199,9 @@ export const AdminPanel: React.FC = () => {
             }}
           />
         )}
+
+        {/* TAB 3C: CONTENT CREATORS, PROMO CODES & PUBLISHER WITHDRAWALS */}
+        {activeTab === 'publishers' && <AdminPublisherSection />}
 
         {/* TAB 7: REVIEWS & RATINGS MANAGEMENT */}
         {activeTab === 'reviews' && (
@@ -5158,53 +5708,8 @@ export const AdminPanel: React.FC = () => {
       {/* ==================== MODALS ==================== */}
 
 
-      {/* 1. SLIP VIEWER MODAL (Images & PDFs) */}
-      {selectedSlip && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-slate-900/70 backdrop-blur-xs">
-          <div className="relative max-w-2xl w-full bg-white rounded-2xl p-3 sm:p-4 space-y-3 shadow-2xl max-h-[92dvh] overflow-y-auto">
-            <div className="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-2.5">
-              <div className="flex items-center gap-2">
-                <FileText className="w-4 h-4 text-[#092B63]" />
-                <h4 className="font-bold text-sm text-slate-900">Payment Slip පෙරදසුන</h4>
-              </div>
-              <div className="flex items-center gap-2">
-                <a
-                  href={selectedSlip}
-                  download={`payment-slip-${Date.now()}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 px-3 py-1.5 rounded-lg flex items-center gap-1"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download</span>
-                </a>
-                <button
-                  onClick={() => setSelectedSlip(null)}
-                  className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-600 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-            <div className="max-h-[75vh] overflow-auto rounded-xl border bg-slate-50">
-              {selectedSlip.toLowerCase().includes('.pdf') ||
-              selectedSlip.startsWith('data:application/pdf') ? (
-                <iframe
-                  src={selectedSlip}
-                  title="Payment Slip PDF"
-                  className="w-full h-[65vh] rounded-xl"
-                />
-              ) : (
-                <img
-                  src={selectedSlip}
-                  alt="Payment Slip"
-                  className="w-full object-contain max-h-[70vh] mx-auto"
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 1. CHROME-SAFE SLIP VIEWER MODAL (Images & PDFJS Canvas Rendering) */}
+      <PaymentSlipPreviewModal slipUrl={selectedSlip} onClose={() => setSelectedSlip(null)} />
 
       {/* 2. QUESTION BANK ADD/EDIT MODAL (Prompt: "සිංහල විවරණය" field removed) */}
       {questionModalOpen && (
@@ -7565,6 +8070,81 @@ export const AdminPanel: React.FC = () => {
                   className="px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-bold disabled:opacity-60 cursor-pointer"
                 >
                   {unlockBusy ? 'තහවුරු වෙමින්...' : 'Unlock & Continue'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ADMIN ACTION PIN MODAL (Bank/QR/PayHere Edit/Toggle/Delete & Package Edit) */}
+      {pinModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/75 backdrop-blur-xs">
+          <div className="relative w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="w-5 h-5 text-amber-300 shrink-0" />
+                <h3 className="font-extrabold text-sm sm:text-base">
+                  Admin ආරක්ෂක PIN තහවුරු කිරීම
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={pinBusy}
+                onClick={handleCloseActionPinModal}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmActionPin} className="p-5 space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 font-bold">
+                ක්‍රියාව: {pinModalTitle}
+              </div>
+              <p className="text-slate-600 leading-relaxed">
+                මෙම සංශෝධන හෝ මැකීමේ ක්‍රියාව ඉදිරියට ගෙන යාම සඳහා Admin ආරක්ෂක PIN අංකය ඇතුළත් කරන්න.
+              </p>
+
+              {pinError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold">
+                  {pinError}
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Admin ආරක්ෂක PIN අංකය *
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="off"
+                  required
+                  autoFocus
+                  value={pinInput}
+                  onChange={(e) => setPinInput(e.target.value)}
+                  placeholder="•••••"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63] tracking-widest font-mono"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={pinBusy}
+                  onClick={handleCloseActionPinModal}
+                  className="px-4 py-2 rounded-xl text-slate-600 font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  අවලංගු කරන්න
+                </button>
+                <button
+                  type="submit"
+                  disabled={pinBusy}
+                  className="px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-bold disabled:opacity-60 cursor-pointer"
+                >
+                  {pinBusy ? 'තහවුරු වෙමින්...' : 'තහවුරු කර ඉදිරියට යන්න'}
                 </button>
               </div>
             </form>

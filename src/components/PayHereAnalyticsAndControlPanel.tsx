@@ -932,7 +932,21 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                         </div>
                       </td>
                       <td className="py-3 px-3 font-black text-slate-900 tabular-nums">
-                        රු. {Number(ord.amount || 0).toLocaleString()}
+                        <div>රු. {Number(ord.amount || 0).toLocaleString()}</div>
+                        {(ord.promoCode || (ord.discountAmount ?? 0) > 0) && (
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[10px] font-bold">
+                            {ord.promoCode && (
+                              <span className="font-mono px-1.5 py-0.5 rounded bg-purple-100 text-purple-900">
+                                {ord.promoCode}
+                              </span>
+                            )}
+                            {(ord.discountAmount ?? 0) > 0 && (
+                              <span className="text-emerald-700">
+                                (-රු. {Number(ord.discountAmount).toLocaleString()})
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-3 font-mono text-[11px] text-slate-600">{ord.transactionId}</td>
                       <td className="py-3 px-3 text-[11px] text-slate-500 whitespace-nowrap">

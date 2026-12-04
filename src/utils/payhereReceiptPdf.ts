@@ -12,11 +12,15 @@ export interface PayHereReceiptData {
   packageTier?: CheckoutPackageSelection | string | null;
   packageName?: string | null;
   amount?: number | null;
+  originalAmount?: number | null;
+  discountAmount?: number | null;
+  promoCode?: string | null;
   currency?: string | null;
   validUntil?: string | null;
   paidAt?: string | null;
   method?: string | null;
   isNewStudent?: boolean;
+  initialPassword?: string | null;
 }
 
 function drawRoundedRect(
@@ -358,7 +362,7 @@ export async function downloadPayHereReceiptPdf(data: PayHereReceiptData): Promi
 
   // Optional Login Note for New Student
   if (data.isNewStudent && data.username) {
-    drawRoundedRect(ctx, innerX, cursorY, innerW, 118, 18);
+    drawRoundedRect(ctx, innerX, cursorY, innerW, 134, 18);
     ctx.fillStyle = '#EFF6FF';
     ctx.fill();
     ctx.lineWidth = 2;
@@ -369,16 +373,24 @@ export async function downloadPayHereReceiptPdf(data: PayHereReceiptData): Promi
     ctx.textBaseline = 'top';
     ctx.fillStyle = '#1E3A8A';
     ctx.font = `900 20px ${fontStack}`;
-    ctx.fillText('මුල් වරට Login වීම සඳහා උපදෙස් (Student Login Guide):', innerX + 28, cursorY + 20);
+    ctx.fillText('මුල් වරට Login වීම සඳහා ඔබගේ නව ගිණුම් තොරතුරු (New Account Credentials):', innerX + 28, cursorY + 18);
 
     ctx.fillStyle = '#1E40AF';
-    ctx.font = `600 18px ${fontStack}`;
-    const guideText = `ඔබගේ Username එක ලෙස "${data.username}" සහ ආරම්භක Password එක ලෙස ඔබ ලබා දුන් WhatsApp අංකය භාවිතා කර Login වන්න.`;
+    ctx.font = `700 19px ${fontStack}`;
+    const pwdLabel = (data.initialPassword || data.whatsapp || '').trim();
+    const guideText = pwdLabel
+      ? `Username: ${data.username}   |   Password: ${pwdLabel}`
+      : `ඔබගේ Username එක ලෙස "${data.username}" සහ ආරම්භක Password එක ලෙස ඔබ ලබා දුන් WhatsApp අංකය භාවිතා කර Login වන්න.`;
     const wrapped = wrapText(ctx, guideText, innerW - 56);
     wrapped.slice(0, 2).forEach((line, i) => {
-      ctx.fillText(line, innerX + 28, cursorY + 54 + i * 26);
+      ctx.fillText(line, innerX + 28, cursorY + 52 + i * 26);
     });
-    cursorY += 140;
+    if (pwdLabel) {
+      ctx.fillStyle = '#3B82F6';
+      ctx.font = `600 16px ${fontStack}`;
+      ctx.fillText('ඉහත Username සහ Password භාවිතා කර දැන්ම EPS Sri Lanka වෙබ් අඩවියට Login විය හැක.', innerX + 28, cursorY + 92);
+    }
+    cursorY += 154;
   }
 
   // Footer

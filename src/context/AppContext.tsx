@@ -10,6 +10,13 @@ import {
   PayHerePaymentLink,
   PaymentOrder,
   PaymentQrMethod,
+  PromoCodeValidation,
+  PublisherCommissionBase,
+  PublisherDashboardPayload,
+  PublisherProfile,
+  PublisherValueType,
+  PublisherWithdrawal,
+  PublisherWithdrawalStatus,
   Question,
   UBTExam,
   User,
@@ -73,6 +80,10 @@ interface SubmitOrderPayload {
   city?: string;
   packageTier: CheckoutPackageSelection;
   amount: number;
+  promoCode?: string;
+  publisherId?: string;
+  originalAmount?: number;
+  discountAmount?: number;
   paymentMethod: 'bank' | 'qr' | 'payhere';
   transactionId: string;
   slipUrl?: string;
@@ -110,13 +121,13 @@ interface AppContextType {
   examAttempts: ExamAttempt[];
   bankSettings: BankSettings;
   bankAccounts: BankAccount[];
-  addBankAccount: (account: Omit<BankAccount, 'id' | 'createdAt'>) => void;
-  updateBankAccount: (id: string, updates: Partial<BankAccount>) => void;
-  deleteBankAccount: (id: string) => void;
+  addBankAccount: (account: Omit<BankAccount, 'id' | 'createdAt'>) => Promise<boolean>;
+  updateBankAccount: (id: string, updates: Partial<BankAccount>) => Promise<boolean>;
+  deleteBankAccount: (id: string) => Promise<boolean>;
   paymentQrMethods: PaymentQrMethod[];
-  addPaymentQrMethod: (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => void;
-  updatePaymentQrMethod: (id: string, updates: Partial<PaymentQrMethod>) => void;
-  deletePaymentQrMethod: (id: string) => void;
+  addPaymentQrMethod: (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => Promise<boolean>;
+  updatePaymentQrMethod: (id: string, updates: Partial<PaymentQrMethod>) => Promise<boolean>;
+  deletePaymentQrMethod: (id: string) => Promise<boolean>;
 
   // PayHere Payment Links (100% Admin-Locked in Supabase DB)
   payherePaymentLinks: PayHerePaymentLink[];
@@ -125,6 +136,7 @@ interface AppContextType {
   needsAdminPaymentUnlock: boolean;
   setNeedsAdminPaymentUnlock: (open: boolean) => void;
   unlockAdminPaymentSession: (password: string) => Promise<{ success: boolean; error?: string }>;
+  verifyAdminActionPin: (pin: string) => Promise<{ success: boolean; error?: string }>;
   addPayHerePaymentLink: (link: Omit<PayHerePaymentLink, 'id' | 'createdAt' | 'updatedAt'>) => Promise<boolean>;
   updatePayHerePaymentLink: (id: string, updates: Partial<PayHerePaymentLink>) => Promise<boolean>;
   deletePayHerePaymentLink: (id: string) => Promise<boolean>;
@@ -141,6 +153,10 @@ interface AppContextType {
     linkId?: string;
     linkTitle?: string;
     payId?: string;
+    promoCode?: string;
+    publisherId?: string;
+    originalAmount?: number;
+    discountAmount?: number;
   }) => Promise<boolean>;
   invokeAdminPayHereApi: (payload: Record<string, unknown>) => Promise<{
     ok: boolean;
@@ -148,6 +164,87 @@ interface AppContextType {
     error?: string;
     [key: string]: unknown;
   }>;
+
+  // Promo Code & Content Creator / Publisher Affiliate Portal
+  validatePromoCode: (
+    code: string,
+    pkg: CheckoutPackageSelection,
+    basePrice?: number
+  ) => Promise<PromoCodeValidation>;
+  isPublisherLoggedIn: boolean;
+  loginPublisher: (email: string, nic: string) => Promise<{ success: boolean; error?: string }>;
+  logoutPublisher: () => void;
+  fetchPublisherDashboard: () => Promise<PublisherDashboardPayload | null>;
+  requestPublisherWithdrawal: () => Promise<{ success: boolean; error?: string; withdrawalId?: string; amount?: number }>;
+  markPublisherNotificationsRead: () => Promise<void>;
+  fetchAdminPublishersAndWithdrawals: () => Promise<{
+    ok: boolean;
+    publishers: PublisherProfile[];
+    withdrawals: PublisherWithdrawal[];
+    error?: string;
+  }>;
+  saveAdminPublisher: (payload: {
+    id?: string;
+    fullName: string;
+    dateOfBirth?: string;
+    nicNumber?: string;
+    whatsapp: string;
+    email: string;
+    bankName?: string;
+    bankBranch?: string;
+    bankAccountHolder?: string;
+    bankAccountNumber?: string;
+    promoCode: string;
+    discountType: PublisherValueType;
+    discountValue: number;
+    commissionType: PublisherValueType;
+    commissionValue: number;
+    commissionBase: PublisherCommissionBase;
+    payhereFeePercent: number;
+    isLifetime: boolean;
+    validUntil?: string | null;
+    allowedPackages: string[];
+    channelUrl?: string;
+    notes?: string;
+    isActive: boolean;
+    approvalStatus?: 'pending' | 'approved' | 'rejected';
+  }) => Promise<{ ok: boolean; publisherId?: string; promoCode?: string; error?: string }>;
+  registerPendingPublisher: (payload: {
+    fullName: string;
+    dateOfBirth?: string;
+    nicNumber: string;
+    whatsapp: string;
+    email: string;
+    bankName?: string;
+    bankBranch?: string;
+    bankAccountHolder?: string;
+    bankAccountNumber?: string;
+    channelUrl?: string;
+    requestedPromoCode?: string;
+    notes?: string;
+  }) => Promise<{ success: boolean; error?: string; id?: string; requestedPromoCode?: string }>;
+  approvePendingPublisher: (payload: {
+    publisherId: string;
+    promoCode: string;
+    discountType: PublisherValueType;
+    discountValue: number;
+    commissionType: PublisherValueType;
+    commissionValue: number;
+    payhereFeePercent: number;
+    commissionBase: PublisherCommissionBase;
+    isLifetime: boolean;
+    validUntil?: string | null;
+    allowedPackages: string[];
+    notes?: string;
+  }) => Promise<{ ok: boolean; promoCode?: string; error?: string }>;
+  rejectPendingPublisher: (publisherId: string, reason?: string) => Promise<boolean>;
+  deleteAdminPublisher: (id: string) => Promise<boolean>;
+  updateAdminWithdrawalStatus: (
+    withdrawalId: string,
+    status: PublisherWithdrawalStatus,
+    bankReference?: string,
+    adminNote?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
 
   // Package Configuration & Limits
   packages: PackageConfig[];
@@ -210,6 +307,8 @@ interface AppContextType {
     | 'videos'
     | 'support'
     | 'thankyou'
+    | 'publisher'
+    | 'publisher_register'
     | 'terms'
     | 'privacy'
     | 'refund';
@@ -226,6 +325,8 @@ interface AppContextType {
       | 'videos'
       | 'support'
       | 'thankyou'
+      | 'publisher'
+      | 'publisher_register'
       | 'terms'
       | 'privacy'
       | 'refund'
@@ -269,6 +370,7 @@ interface AppContextType {
   markPaymentSlipViewed: (orderId: string) => Promise<void>;
   approvePaymentOrder: (orderId: string, assignedUsername?: string) => Promise<void>;
   rejectPaymentOrder: (orderId: string, reason?: string) => Promise<void>;
+  markPayHereCredentialsSent: (orderId: string, sent?: boolean) => Promise<boolean>;
   refreshData: () => Promise<void>;
 
   addDictionaryWord: (word: Omit<DictionaryWord, 'id' | 'dateAdded'>) => void;
@@ -506,6 +608,28 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
     row.payment_method === 'payhere' ||
     (typeof rawNotes === 'string' && rawNotes.includes(PAYHERE_METHOD_MARKER));
 
+  const notePromoMatch =
+    typeof rawNotes === 'string' ? rawNotes.match(/\[PROMO:([A-Za-z0-9_-]+)\]/i) : null;
+  const noteOrigMatch =
+    typeof rawNotes === 'string' ? rawNotes.match(/\[ORIG:([0-9]+(?:\.[0-9]+)?)\]/i) : null;
+  const noteDiscMatch =
+    typeof rawNotes === 'string' ? rawNotes.match(/\[DISC:([0-9]+(?:\.[0-9]+)?)\]/i) : null;
+
+  const resolvedPromoCode =
+    row.promo_code || (notePromoMatch?.[1] ? notePromoMatch[1].toUpperCase() : undefined);
+  const resolvedOrig =
+    row.original_amount !== undefined && row.original_amount !== null
+      ? Number(row.original_amount)
+      : noteOrigMatch?.[1]
+      ? Number(noteOrigMatch[1])
+      : undefined;
+  const resolvedDisc =
+    row.discount_amount !== undefined && row.discount_amount !== null
+      ? Number(row.discount_amount)
+      : noteDiscMatch?.[1]
+      ? Number(noteDiscMatch[1])
+      : undefined;
+
   return {
     id: row.id,
     fullName: row.full_name,
@@ -523,11 +647,19 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
     submittedAt: row.submitted_at,
     approvedAt: row.approved_at || undefined,
     reviewedAt: row.reviewed_at || undefined,
+    rejectedAt: row.rejected_at || undefined,
     slipDeleteAt: row.slip_delete_at || undefined,
     assignedUsername: row.assigned_username || undefined,
     autoActivated:
       Boolean(row.auto_activated) ||
       (typeof rawNotes === 'string' && rawNotes.includes('[PAYHERE_AUTO_ACTIVATED]')),
+    isNewAccount: Boolean(row.is_new_account),
+    credentialsSentAt: row.credentials_sent_at || undefined,
+    credentialsSentBy: row.credentials_sent_by || undefined,
+    promoCode: resolvedPromoCode,
+    publisherId: row.publisher_id || undefined,
+    originalAmount: resolvedOrig,
+    discountAmount: resolvedDisc,
     adminNotes: rawNotes,
   };
 };
@@ -541,6 +673,10 @@ const mapOrderToDb = (o: PaymentOrder) => ({
   city: o.city || null,
   package_tier: o.packageTier,
   amount: o.amount,
+  promo_code: o.promoCode || null,
+  publisher_id: o.publisherId || null,
+  original_amount: o.originalAmount ?? null,
+  discount_amount: o.discountAmount ?? null,
   payment_method: o.paymentMethod,
   transaction_id: o.transactionId,
   slip_url: o.slipUrl || null,
@@ -1163,6 +1299,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isActive: true,
     },
   ]);
+  const bankAccountsRef = useRef<BankAccount[]>(bankAccounts);
+  useEffect(() => {
+    bankAccountsRef.current = bankAccounts;
+  }, [bankAccounts]);
 
   const [paymentQrMethods, setPaymentQrMethods] = useState<PaymentQrMethod[]>([]);
   const paymentQrMethodsRef = useRef<PaymentQrMethod[]>(paymentQrMethods);
@@ -1180,6 +1320,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [needsAdminPaymentUnlock, setNeedsAdminPaymentUnlock] = useState(false);
   const hasDedicatedPayHereTableRef = useRef(false);
   const adminPaymentTokenRef = useRef<string | null>(null);
+  const publisherTokenRef = useRef<string | null>(null);
+  const [isPublisherLoggedIn, setIsPublisherLoggedIn] = useState(false);
 
   const DEFAULT_CATEGORIES = [
     'සුබ පැතුම් (Greetings)',
@@ -1236,11 +1378,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'videos'
     | 'support'
     | 'thankyou'
+    | 'publisher'
+    | 'publisher_register'
     | 'terms'
     | 'privacy'
     | 'refund';
 
-  const getSpecialRouteFromPathname = (): 'terms' | 'privacy' | 'refund' | 'support' | 'thankyou' | null => {
+  const getSpecialRouteFromPathname = (): 'terms' | 'privacy' | 'refund' | 'support' | 'thankyou' | 'publisher' | 'publisher_register' | null => {
     try {
       const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       if (normalized === '/terms') return 'terms';
@@ -1248,6 +1392,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (normalized === '/refund') return 'refund';
       if (normalized === '/support') return 'support';
       if (normalized === '/thankyou' || normalized === '/payhere-return') return 'thankyou';
+      if (normalized === '/publisher/register') return 'publisher_register';
+      if (normalized === '/publisher' || normalized.startsWith('/publisher/')) return 'publisher';
     } catch {}
     return null;
   };
@@ -1275,9 +1421,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nextView === 'privacy' ||
         nextView === 'refund' ||
         nextView === 'support' ||
-        nextView === 'thankyou'
+        nextView === 'thankyou' ||
+        nextView === 'publisher' ||
+        nextView === 'publisher_register'
       ) {
-        const targetPath = `/${nextView}`;
+        const targetPath = nextView === 'publisher_register' ? '/publisher/register' : `/${nextView}`;
         if (window.location.pathname !== targetPath) {
           window.history.pushState({}, '', targetPath);
         }
@@ -1301,7 +1449,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             prev === 'privacy' ||
             prev === 'refund' ||
             prev === 'support' ||
-            prev === 'thankyou'
+            prev === 'thankyou' ||
+            prev === 'publisher' ||
+            prev === 'publisher_register'
           ) {
             if (currentUser?.role === 'admin') return 'admin';
             if (currentUser?.role === 'student') return 'dashboard';
@@ -1321,11 +1471,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
 
-  // ==================== CLEANUP EXPIRED PAYMENT SLIPS (3 DAYS AFTER ADMIN VIEW / REVIEW) ====================
+  // ==================== CLEANUP EXPIRED PAYMENT SLIPS (3 DAYS) & REJECTED ORDERS (7 DAYS) ====================
   const runExpiredSlipCleanup = useCallback(async (existingOrders?: any[]): Promise<string[]> => {
     try {
       const nowMs = Date.now();
       const THREE_DAYS_MS = 3 * 86400000;
+      const SEVEN_DAYS_MS = 7 * 86400000;
 
       const extractStoragePath = (row: any): string | null => {
         if (row?.slip_storage_path) return String(row.slip_storage_path);
@@ -1354,54 +1505,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       };
 
+      const isRejectedOrderExpired = (row: any): boolean => {
+        if (row?.status !== 'rejected') return false;
+        const baseIso = row.rejected_at || row.reviewed_at || row.submitted_at;
+        if (!baseIso) return false;
+        const baseMs = new Date(baseIso).getTime();
+        return !Number.isNaN(baseMs) && baseMs + SEVEN_DAYS_MS <= nowMs;
+      };
+
       let rowsToCheck = existingOrders;
       if (!rowsToCheck) {
-        const { data, error } = await supabase
+        let { data, error } = await supabase
           .from('payment_orders')
-          .select('id, status, slip_url, slip_storage_path, reviewed_at, approved_at, slip_delete_at')
-          .not('slip_url', 'is', null);
+          .select(
+            'id, status, slip_url, slip_storage_path, reviewed_at, approved_at, rejected_at, slip_delete_at, submitted_at'
+          )
+          .or('slip_url.not.is.null,status.eq.rejected');
+
+        if (error && error.message?.includes('rejected_at')) {
+          const fallbackRes = await supabase
+            .from('payment_orders')
+            .select('id, status, slip_url, slip_storage_path, reviewed_at, approved_at, slip_delete_at, submitted_at')
+            .or('slip_url.not.is.null,status.eq.rejected');
+          data = fallbackRes.data as any;
+          error = fallbackRes.error;
+        }
+
         if (!error && data) {
           rowsToCheck = data;
         }
       }
 
-      const expiredRows = (rowsToCheck || []).filter(isSlipExpired);
-      const expiredIds = expiredRows.map((o) => String(o.id)).filter(Boolean);
+      const expiredRejectedRows = (rowsToCheck || []).filter(isRejectedOrderExpired);
+      const expiredRejectedIds = expiredRejectedRows.map((o) => String(o.id)).filter(Boolean);
 
-      if (expiredRows.length > 0) {
-        const expiredPaths = Array.from(
-          new Set(
-            expiredRows
-              .map(extractStoragePath)
-              .filter((p): p is string => Boolean(p))
-          )
-        );
-        if (expiredPaths.length > 0) {
-          await supabase.storage.from('payment-slips').remove(expiredPaths);
-        }
+      const expiredSlipRows = (rowsToCheck || []).filter(
+        (o) => !expiredRejectedIds.includes(String(o.id)) && isSlipExpired(o)
+      );
+      const expiredSlipIds = expiredSlipRows.map((o) => String(o.id)).filter(Boolean);
 
+      const storagePathsToRemove = Array.from(
+        new Set(
+          [...expiredRejectedRows, ...expiredSlipRows]
+            .map(extractStoragePath)
+            .filter((p): p is string => Boolean(p))
+        )
+      );
+
+      if (storagePathsToRemove.length > 0) {
+        await supabase.storage.from('payment-slips').remove(storagePathsToRemove);
+      }
+
+      if (expiredSlipIds.length > 0) {
         const { error: directDelErr } = await supabase
           .from('payment_orders')
           .update({ slip_url: null, slip_storage_path: null })
-          .in('id', expiredIds);
+          .in('id', expiredSlipIds);
 
         if (directDelErr) {
           console.warn('[Supabase] Direct expired slip cleanup failed:', directDelErr.message);
         } else {
           setOrders((prev) =>
             prev.map((o) =>
-              expiredIds.includes(o.id) ? { ...o, slipUrl: undefined, slipStoragePath: undefined } : o
+              expiredSlipIds.includes(o.id) ? { ...o, slipUrl: undefined, slipStoragePath: undefined } : o
             )
           );
         }
       }
 
-      // Also invoke DB cleanup RPC safely for any rows with slip_delete_at <= NOW()
+      if (expiredRejectedIds.length > 0) {
+        const { error: rejDelErr } = await supabase
+          .from('payment_orders')
+          .delete()
+          .in('id', expiredRejectedIds);
+
+        if (rejDelErr) {
+          console.warn('[Supabase] Expired rejected orders cleanup failed:', rejDelErr.message);
+        } else {
+          setOrders((prev) => prev.filter((o) => !expiredRejectedIds.includes(o.id)));
+        }
+      }
+
+      // Also invoke DB cleanup RPC safely for any rows with expired slips (3d) or rejected records (7d)
       await supabase.rpc('cleanup_expired_payment_slips');
 
-      return expiredIds;
+      return Array.from(new Set([...expiredSlipIds, ...expiredRejectedIds]));
     } catch (err) {
-      console.warn('[Supabase] Expired slip cleanup check:', err);
+      console.warn('[Supabase] Expired slip/rejected cleanup check:', err);
       return [];
     }
   }, []);
@@ -1531,14 +1721,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPayherePaymentLinks(payhereLinksTableRes.data.map(mapPayHereLinkFromDb));
         }
         if (!bankAccountsTableRes.error && Array.isArray(bankAccountsTableRes.data)) {
-          if (bankAccountsTableRes.data.length > 0) {
-            setBankAccounts(bankAccountsTableRes.data.map(mapBankAccountFromDb));
-          }
+          setBankAccounts(bankAccountsTableRes.data.map(mapBankAccountFromDb));
         }
         if (!qrMethodsTableRes.error && Array.isArray(qrMethodsTableRes.data)) {
-          if (qrMethodsTableRes.data.length > 0) {
-            setPaymentQrMethods(qrMethodsTableRes.data.map(mapPaymentQrFromDb));
-          }
+          setPaymentQrMethods(qrMethodsTableRes.data.map(mapPaymentQrFromDb));
         }
       } else if (isCheckoutContext) {
         [
@@ -1578,14 +1764,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!payhereLinksTableRes.error && Array.isArray(payhereLinksTableRes.data) && payhereLinksTableRes.data.length > 0) {
           setPayherePaymentLinks(payhereLinksTableRes.data.map(mapPayHereLinkFromDb));
         }
-        if (!bankAccountsTableRes.error && Array.isArray(bankAccountsTableRes.data) && bankAccountsTableRes.data.length > 0) {
+        const hasBankTable = !bankAccountsTableRes.error && Array.isArray(bankAccountsTableRes.data);
+        const hasQrTable = !qrMethodsTableRes.error && Array.isArray(qrMethodsTableRes.data);
+        if (hasBankTable) {
           setBankAccounts(bankAccountsTableRes.data.map(mapBankAccountFromDb));
         }
-        if (!qrMethodsTableRes.error && Array.isArray(qrMethodsTableRes.data) && qrMethodsTableRes.data.length > 0) {
+        if (hasQrTable) {
           setPaymentQrMethods(qrMethodsTableRes.data.map(mapPaymentQrFromDb));
         }
         if (!checkoutStoreRes.error && Array.isArray(checkoutStoreRes.data)) {
-          if (bankAccountsTableRes?.error || !bankAccountsTableRes?.data?.length) {
+          if (!hasBankTable) {
             const bankStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
             if (bankStoreRow && typeof bankStoreRow.message === 'string') {
               try {
@@ -1594,7 +1782,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               } catch {}
             }
           }
-          if (qrMethodsTableRes?.error || !qrMethodsTableRes?.data?.length) {
+          if (!hasQrTable) {
             const qrStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
             if (qrStoreRow && typeof qrStoreRow.message === 'string') {
               try {
@@ -1761,10 +1949,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!bgPayhereLinksRes.error && Array.isArray(bgPayhereLinksRes.data) && bgPayhereLinksRes.data.length > 0) {
         setPayherePaymentLinks(bgPayhereLinksRes.data.map(mapPayHereLinkFromDb));
       }
-      if (!bgBankAccountsRes.error && Array.isArray(bgBankAccountsRes.data) && bgBankAccountsRes.data.length > 0) {
+      const hasBgBankTable = !bgBankAccountsRes.error && Array.isArray(bgBankAccountsRes.data);
+      const hasBgQrTable = !bgQrMethodsRes.error && Array.isArray(bgQrMethodsRes.data);
+      if (hasBgBankTable) {
         setBankAccounts(bgBankAccountsRes.data.map(mapBankAccountFromDb));
       }
-      if (!bgQrMethodsRes.error && Array.isArray(bgQrMethodsRes.data) && bgQrMethodsRes.data.length > 0) {
+      if (hasBgQrTable) {
         setPaymentQrMethods(bgQrMethodsRes.data.map(mapPaymentQrFromDb));
       }
 
@@ -1776,12 +1966,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           !notifsRes.error &&
           Array.isArray(notifsRes.data) &&
           notifsRes.data.some((r: any) => r.id === 'eps_bank_accounts_store');
-        const hasNormalizedBanks =
-          !bgBankAccountsRes.error &&
-          Array.isArray(bgBankAccountsRes.data) &&
-          bgBankAccountsRes.data.length > 0;
 
-        if (!hasStoreRow && !hasNormalizedBanks) {
+        if (!hasBgBankTable && !hasStoreRow && mappedBank.accountNumber) {
           setBankAccounts([
             {
               id: 'bank_default',
@@ -2263,12 +2449,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           .from('package_configs')
           .upsert(mapPackageToDb(updated))
           .then(({ error }) => {
-            if (error) console.error('[Supabase] updatePackageConfig error:', error);
+            if (error) {
+              console.error('[Supabase] updatePackageConfig error:', error);
+              setNotification(`පැකේජ විස්තර ඩේටාබේස් එකේ සුරැකීමේ දෝෂය: ${error.message}`);
+            } else {
+              setNotification(`${tier.toUpperCase()} පැකේජ විස්තර සාර්ථකව යාවත්කාලීන කරන ලදී.`);
+            }
           });
       }
       return next;
     });
-    setNotification(`${tier.toUpperCase()} පැකේජ විස්තර සාර්ථකව යාවත්කාලීන කරන ලදී.`);
   };
 
   // Sync per-device dictionary search count directly from live server API
@@ -2623,6 +2813,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
+      let verifiedAmount = orderData.amount;
+      let verifiedOriginalAmount = orderData.originalAmount;
+      let verifiedDiscountAmount = orderData.discountAmount;
+      let verifiedPromoCode = orderData.promoCode?.trim().toUpperCase() || undefined;
+      let verifiedPublisherId = orderData.publisherId;
+
+      if (verifiedPromoCode) {
+        const { data: promoCheck, error: promoCheckErr } = await supabase.rpc(
+          'validate_promo_code_for_checkout',
+          {
+            p_promo_code: verifiedPromoCode,
+            p_package_tier: orderData.packageTier,
+            p_base_price: verifiedOriginalAmount ?? orderData.amount,
+          }
+        );
+        if (!promoCheckErr && promoCheck) {
+          if (!promoCheck.valid) {
+            return {
+              success: false,
+              error: promoCheck.error || 'වලංගු නොවන Promo Code එකකි.',
+            };
+          }
+          verifiedPromoCode = String(promoCheck.promo_code || verifiedPromoCode).toUpperCase();
+          verifiedPublisherId = promoCheck.publisher_id || verifiedPublisherId;
+          verifiedOriginalAmount = Number(promoCheck.original_amount ?? verifiedOriginalAmount ?? orderData.amount);
+          verifiedDiscountAmount = Number(promoCheck.discount_amount ?? 0);
+          verifiedAmount = Number(promoCheck.final_amount ?? orderData.amount);
+        }
+      }
+
       const newOrder: PaymentOrder = {
         id: orderId,
         fullName: orderData.fullName.trim(),
@@ -2631,7 +2851,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nic: orderData.nic?.trim() || undefined,
         city: orderData.city?.trim() || undefined,
         packageTier: orderData.packageTier,
-        amount: orderData.amount,
+        amount: verifiedAmount,
+        promoCode: verifiedPromoCode,
+        publisherId: verifiedPublisherId,
+        originalAmount: verifiedOriginalAmount,
+        discountAmount: verifiedDiscountAmount,
         paymentMethod: orderData.paymentMethod,
         transactionId: orderData.transactionId.trim(),
         slipUrl: finalSlipUrl,
@@ -2640,7 +2864,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         submittedAt: new Date().toISOString(),
       };
 
-      // 2. Insert into payment_orders in Supabase (with automatic CHECK-constraint fallback if SQL not yet run)
+      // 2. Insert into payment_orders in Supabase (with automatic fallback if optional columns/constraints not yet applied)
       const dbOrderPayload = mapOrderToDb(newOrder);
       let { error: orderErr } = await supabase.from('payment_orders').insert(dbOrderPayload);
 
@@ -2671,19 +2895,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const noteTags: string[] = [];
         if (isVideoOrder) noteTags.push(`${VIDEO_ORDER_MARKER} 60-Lesson Lifetime Video Course`);
         if (isPayHereOrder) noteTags.push(`${PAYHERE_METHOD_MARKER} PayHere Online Payment`);
+        if (verifiedPromoCode) noteTags.push(`[PROMO:${verifiedPromoCode}]`);
+        if (verifiedOriginalAmount !== undefined && verifiedOriginalAmount !== null) {
+          noteTags.push(`[ORIG:${verifiedOriginalAmount}]`);
+        }
+        if (verifiedDiscountAmount !== undefined && verifiedDiscountAmount !== null && verifiedDiscountAmount > 0) {
+          noteTags.push(`[DISC:${verifiedDiscountAmount}]`);
+        }
 
-        if (isVideoOrder || isPayHereOrder) {
-          const taggedNotes = noteTags.join(' | ');
-          const retryRes = await supabase.from('payment_orders').insert({
-            ...dbOrderPayload,
-            package_tier: fallbackTier,
-            payment_method: fallbackMethod,
-            admin_notes: taggedNotes || dbOrderPayload.admin_notes,
-          });
-          orderErr = retryRes.error;
-          if (!orderErr && taggedNotes) {
-            newOrder.adminNotes = taggedNotes;
-          }
+        const {
+          promo_code: _omitPromo,
+          publisher_id: _omitPub,
+          original_amount: _omitOrig,
+          discount_amount: _omitDisc,
+          ...legacyDbPayload
+        } = dbOrderPayload;
+
+        const taggedNotes = noteTags.join(' | ');
+        const retryPayload =
+          orderErr.message?.includes('promo_code') || orderErr.message?.includes('column')
+            ? {
+                ...legacyDbPayload,
+                package_tier: fallbackTier,
+                payment_method: fallbackMethod,
+                admin_notes: taggedNotes || legacyDbPayload.admin_notes,
+              }
+            : {
+                ...dbOrderPayload,
+                package_tier: fallbackTier,
+                payment_method: fallbackMethod,
+                admin_notes: taggedNotes || dbOrderPayload.admin_notes,
+              };
+        const retryRes = await supabase.from('payment_orders').insert(retryPayload);
+        orderErr = retryRes.error;
+        if (!orderErr && taggedNotes) {
+          newOrder.adminNotes = taggedNotes;
         }
       }
 
@@ -2954,24 +3200,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // ==================== REJECT ORDER -> 3-DAY SLIP AUTO-DELETE ====================
+  // ==================== REJECT ORDER -> 3-DAY SLIP AUTO-DELETE & 7-DAY RECORD AUTO-DELETE ====================
   const rejectPaymentOrder = async (orderId: string, reason?: string) => {
     const existingOrder = orders.find((o) => o.id === orderId);
     const notes = reason || 'Slip verification declined by admin.';
-    const reviewedIso = existingOrder?.reviewedAt || new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const reviewedIso = existingOrder?.reviewedAt || nowIso;
+    const rejectedIso = existingOrder?.rejectedAt || nowIso;
     const deleteAtIso =
       existingOrder?.slipDeleteAt ||
       new Date(new Date(reviewedIso).getTime() + 3 * 86400000).toISOString();
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from('payment_orders')
       .update({
         status: 'rejected',
         admin_notes: notes,
         reviewed_at: reviewedIso,
+        rejected_at: rejectedIso,
         slip_delete_at: deleteAtIso,
       })
       .eq('id', orderId);
+
+    if (error && (error.message?.includes('rejected_at') || error.message?.includes('column'))) {
+      const retryRes = await supabase
+        .from('payment_orders')
+        .update({
+          status: 'rejected',
+          admin_notes: notes,
+          reviewed_at: reviewedIso,
+          slip_delete_at: deleteAtIso,
+        })
+        .eq('id', orderId);
+      error = retryRes.error;
+    }
 
     if (error) {
       console.error('[Supabase] rejectPaymentOrder error:', error);
@@ -2987,12 +3249,91 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               status: 'rejected',
               adminNotes: notes,
               reviewedAt: reviewedIso,
+              rejectedAt: rejectedIso,
               slipDeleteAt: deleteAtIso,
             }
           : o
       )
     );
-    setNotification('ඇණවුම ප්‍රතික්ෂේප විය. ස්ලිප් පත දින 3කට පසු ස්වයංක්‍රීයව මැකේ.');
+    setNotification(
+      'ඇණවුම ප්‍රතික්ෂේප විය. ස්ලිප් පත දින 3කින්ද, මෙම Rejected වාර්තාව දින 7කින්ද ඩේටාබේස් එකෙන් ස්වයංක්‍රීයව මැකේ.'
+    );
+  };
+
+  // ==================== ADMIN: TRACK PAYHERE WHATSAPP CREDENTIALS DISPATCH ====================
+  const markPayHereCredentialsSent = async (orderId: string, sent: boolean = true): Promise<boolean> => {
+    if (currentUser?.role !== 'admin') return false;
+    const prevOrder = orders.find((o) => o.id === orderId);
+    const nowIso = new Date().toISOString();
+    const adminName = currentUser.username || 'admin';
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              credentialsSentAt: sent ? nowIso : undefined,
+              credentialsSentBy: sent ? adminName : undefined,
+            }
+          : o
+      )
+    );
+
+    try {
+      if (adminPaymentTokenRef.current) {
+        const { data, error } = await supabase.rpc('admin_mark_payhere_credentials_sent', {
+          p_admin_token: adminPaymentTokenRef.current,
+          p_order_id: orderId,
+          p_sent: sent,
+        });
+        if (!error && data?.success) {
+          setOrders((prev) =>
+            prev.map((o) =>
+              o.id === orderId
+                ? {
+                    ...o,
+                    credentialsSentAt: data.credentials_sent_at || undefined,
+                    credentialsSentBy: data.credentials_sent_by || undefined,
+                  }
+                : o
+            )
+          );
+          setNotification(
+            sent
+              ? 'WhatsApp Login තොරතුරු යැවූ ලැයිස්තුවට සජීවීව සුරකින ලදී.'
+              : 'Login තොරතුරු නැවත යැවිය යුතු ලැයිස්තුවට ගෙන එන ලදී.'
+          );
+          return true;
+        }
+      }
+
+      const { error: directErr } = await supabase
+        .from('payment_orders')
+        .update({
+          credentials_sent_at: sent ? nowIso : null,
+          credentials_sent_by: sent ? adminName : null,
+        })
+        .eq('id', orderId);
+
+      if (directErr) {
+        throw directErr;
+      }
+
+      setNotification(
+        sent
+          ? 'WhatsApp Login තොරතුරු යැවූ ලැයිස්තුවට සජීවීව සුරකින ලදී.'
+          : 'Login තොරතුරු නැවත යැවිය යුතු ලැයිස්තුවට ගෙන එන ලදී.'
+      );
+      return true;
+    } catch (err: any) {
+      if (prevOrder) {
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? prevOrder : o)));
+      }
+      setNotification(
+        `ඩේටාබේස් යාවත්කාලීන කිරීම අසාර්ථකයි: ${err?.message || 'කරුණාකර නව SQL Migration එක Run කරන්න.'}`
+      );
+      return false;
+    }
   };
 
   // ==================== DICTIONARY CRUD ====================
@@ -3261,6 +3602,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
+  const verifyAdminActionPin = useCallback(
+    async (pin: string): Promise<{ success: boolean; error?: string }> => {
+      const cleanPin = pin.trim();
+      const username = currentUserRef.current?.username || 'admin';
+      if (!cleanPin) {
+        return { success: false, error: 'කරුණාකර ආරක්ෂක PIN අංකය ඇතුළත් කරන්න.' };
+      }
+      try {
+        const { data, error } = await supabase.rpc('verify_admin_action_pin', {
+          p_pin: cleanPin,
+          p_admin_username: username,
+        });
+        if (!error && data?.success) {
+          if (typeof data.token === 'string' && data.token) {
+            adminPaymentTokenRef.current = data.token;
+            setNeedsAdminPaymentUnlock(false);
+          }
+          return { success: true };
+        }
+        return {
+          success: false,
+          error: data?.error || error?.message || 'ආරක්ෂක PIN අංකය වැරදියි.',
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          error: err?.message || 'PIN තහවුරු කිරීම අසාර්ථකයි.',
+        };
+      }
+    },
+    []
+  );
+
   const requireAdminTokenForSecuredWrite = (): string | null => {
     if (adminPaymentTokenRef.current) {
       return adminPaymentTokenRef.current;
@@ -3284,7 +3658,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   };
 
-  const persistBankAccountsToDb = (nextAccounts: BankAccount[], adminToken?: string | null) => {
+  const persistBankAccountsToDb = async (
+    nextAccounts: BankAccount[],
+    adminToken?: string | null
+  ): Promise<boolean> => {
     const primary = nextAccounts.find((a) => a.isActive) || nextAccounts[0];
     const primaryQr = paymentQrMethodsRef.current.find((q) => q.isActive) || paymentQrMethodsRef.current[0];
     if (primary) {
@@ -3301,23 +3678,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (hasDedicatedPayHereTableRef.current && adminToken) {
-      supabase
-        .rpc('admin_save_bank_accounts', {
-          p_admin_token: adminToken,
-          p_accounts: nextAccounts,
-        })
-        .then(({ error }) => {
-          if (error) {
-            if (!handleSecuredRpcError(error)) {
-              console.error('[Supabase] admin_save_bank_accounts error:', error);
-            }
-          }
-        });
-      return;
+      const { error } = await supabase.rpc('admin_save_bank_accounts', {
+        p_admin_token: adminToken,
+        p_accounts: nextAccounts,
+      });
+      if (error) {
+        if (!handleSecuredRpcError(error)) {
+          console.error('[Supabase] admin_save_bank_accounts error:', error);
+          setNotification(`බැංකු ගිණුම් ඩේටාබේස් යාවත්කාලීන දෝෂය: ${error.message}`);
+        }
+        return false;
+      }
+      return true;
     }
 
+    let ok = true;
     if (primary) {
-      supabase
+      const { error } = await supabase
         .from('bank_settings')
         .upsert(
           mapBankToDb({
@@ -3329,78 +3706,102 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             whatsappAdminNumber: '',
             supportPhone: '',
           })
-        )
-        .then(({ error }) => {
-          if (error) console.error('[Supabase] bank_settings sync error:', error);
-        });
+        );
+      if (error) {
+        console.error('[Supabase] bank_settings sync error:', error);
+        ok = false;
+      }
+    } else {
+      await supabase.from('bank_settings').delete().eq('id', 'default');
     }
 
-    supabase
-      .from('notification_ads')
-      .upsert({
-        id: 'eps_bank_accounts_store',
-        title: 'EPS Bank Accounts Store',
-        message: JSON.stringify(nextAccounts),
-        image_url: null,
-        action_text: null,
-        action_url: null,
-        target_placement: 'home',
-        type: 'info',
-        is_active: false,
-      })
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] bank_accounts store error:', error);
-      });
+    const { error: storeErr } = await supabase.from('notification_ads').upsert({
+      id: 'eps_bank_accounts_store',
+      title: 'EPS Bank Accounts Store',
+      message: JSON.stringify(nextAccounts),
+      image_url: null,
+      action_text: null,
+      action_url: null,
+      target_placement: 'home',
+      type: 'info',
+      is_active: false,
+    });
+    if (storeErr) {
+      console.error('[Supabase] bank_accounts store error:', storeErr);
+      ok = false;
+    }
+    return ok;
   };
 
-  const addBankAccount = (account: Omit<BankAccount, 'id' | 'createdAt'>) => {
+  const addBankAccount = async (account: Omit<BankAccount, 'id' | 'createdAt'>): Promise<boolean> => {
     let token: string | null = null;
     if (hasDedicatedPayHereTableRef.current) {
       token = requireAdminTokenForSecuredWrite();
-      if (!token) return;
+      if (!token) return false;
     }
     const newAcc: BankAccount = {
       ...account,
       id: `bank_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       createdAt: new Date().toISOString(),
     };
-    setBankAccounts((prev) => {
-      const next = [...prev, newAcc];
-      persistBankAccountsToDb(next, token);
-      return next;
-    });
+    const prev = bankAccountsRef.current;
+    const next = [...prev, newAcc];
+    bankAccountsRef.current = next;
+    setBankAccounts(next);
+    const saved = await persistBankAccountsToDb(next, token);
+    if (!saved) {
+      bankAccountsRef.current = prev;
+      setBankAccounts(prev);
+      return false;
+    }
     setNotification('නව බැංකු ගිණුම ඩේටාබේස් එකට සාර්ථකව එක් කළා.');
+    return true;
   };
 
-  const updateBankAccount = (id: string, updates: Partial<BankAccount>) => {
+  const updateBankAccount = async (id: string, updates: Partial<BankAccount>): Promise<boolean> => {
     let token: string | null = null;
     if (hasDedicatedPayHereTableRef.current) {
       token = requireAdminTokenForSecuredWrite();
-      if (!token) return;
+      if (!token) return false;
     }
-    setBankAccounts((prev) => {
-      const next = prev.map((b) => (b.id === id ? { ...b, ...updates } : b));
-      persistBankAccountsToDb(next, token);
-      return next;
-    });
+    const prev = bankAccountsRef.current;
+    const next = prev.map((b) => (b.id === id ? { ...b, ...updates } : b));
+    bankAccountsRef.current = next;
+    setBankAccounts(next);
+    const saved = await persistBankAccountsToDb(next, token);
+    if (!saved) {
+      bankAccountsRef.current = prev;
+      setBankAccounts(prev);
+      return false;
+    }
     setNotification('බැංකු ගිණුම් තොරතුරු යාවත්කාලීන කර ඩේටාබේස් එකේ සුරැකුණි.');
+    return true;
   };
 
-  const deleteBankAccount = (id: string) => {
+  const deleteBankAccount = async (id: string): Promise<boolean> => {
     let token: string | null = null;
     if (hasDedicatedPayHereTableRef.current) {
       token = requireAdminTokenForSecuredWrite();
-      if (!token) return;
+      if (!token) return false;
     }
-    setBankAccounts((prev) => {
-      const next = prev.filter((b) => b.id !== id);
-      persistBankAccountsToDb(next, token);
-      return next;
-    });
-    setNotification('බැංකු ගිණුම ඉවත් කරන ලදී.');
+    const prev = bankAccountsRef.current;
+    const next = prev.filter((b) => b.id !== id);
+    bankAccountsRef.current = next;
+    setBankAccounts(next);
+    const saved = await persistBankAccountsToDb(next, token);
+    if (!saved) {
+      bankAccountsRef.current = prev;
+      setBankAccounts(prev);
+      return false;
+    }
+    setNotification('බැංකු ගිණුම ඩේටාබේස් එකෙන් ඉවත් කරන ලදී.');
+    return true;
   };
 
-  const persistPaymentQrMethodsToDb = (nextQrs: PaymentQrMethod[], adminToken?: string | null) => {
+  const persistPaymentQrMethodsToDb = async (
+    nextQrs: PaymentQrMethod[],
+    adminToken?: string | null
+  ): Promise<boolean> => {
     const primaryQr = nextQrs.find((q) => q.isActive) || nextQrs[0];
     let updatedSettings: BankSettings | null = null;
     setBankSettings((prev) => {
@@ -3415,93 +3816,110 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (hasDedicatedPayHereTableRef.current && adminToken) {
-      supabase
-        .rpc('admin_save_payment_qr_methods', {
-          p_admin_token: adminToken,
-          p_qr_methods: nextQrs,
-        })
-        .then(({ error }) => {
-          if (error) {
-            if (!handleSecuredRpcError(error)) {
-              console.error('[Supabase] admin_save_payment_qr_methods error:', error);
-            }
-          }
-        });
-      return;
-    }
-
-    if (updatedSettings) {
-      supabase
-        .from('bank_settings')
-        .upsert(mapBankToDb(updatedSettings))
-        .then(({ error }) => {
-          if (error) console.error('[Supabase] bank_settings qr sync error:', error);
-        });
-    }
-
-    supabase
-      .from('notification_ads')
-      .upsert({
-        id: 'eps_payment_qr_store',
-        title: 'EPS Payment QR Store',
-        message: JSON.stringify(nextQrs),
-        image_url: null,
-        action_text: null,
-        action_url: null,
-        target_placement: 'home',
-        type: 'info',
-        is_active: false,
-      })
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] payment_qr store error:', error);
+      const { error } = await supabase.rpc('admin_save_payment_qr_methods', {
+        p_admin_token: adminToken,
+        p_qr_methods: nextQrs,
       });
+      if (error) {
+        if (!handleSecuredRpcError(error)) {
+          console.error('[Supabase] admin_save_payment_qr_methods error:', error);
+          setNotification(`QR ගෙවීම් ක්‍රම ඩේටාබේස් යාවත්කාලීන දෝෂය: ${error.message}`);
+        }
+        return false;
+      }
+      return true;
+    }
+
+    let ok = true;
+    if (updatedSettings) {
+      const { error } = await supabase.from('bank_settings').upsert(mapBankToDb(updatedSettings));
+      if (error) {
+        console.error('[Supabase] bank_settings qr sync error:', error);
+        ok = false;
+      }
+    }
+
+    const { error: storeErr } = await supabase.from('notification_ads').upsert({
+      id: 'eps_payment_qr_store',
+      title: 'EPS Payment QR Store',
+      message: JSON.stringify(nextQrs),
+      image_url: null,
+      action_text: null,
+      action_url: null,
+      target_placement: 'home',
+      type: 'info',
+      is_active: false,
+    });
+    if (storeErr) {
+      console.error('[Supabase] payment_qr store error:', storeErr);
+      ok = false;
+    }
+    return ok;
   };
 
-  const addPaymentQrMethod = (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => {
+  const addPaymentQrMethod = async (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>): Promise<boolean> => {
     let token: string | null = null;
     if (hasDedicatedPayHereTableRef.current) {
       token = requireAdminTokenForSecuredWrite();
-      if (!token) return;
+      if (!token) return false;
     }
     const newQr: PaymentQrMethod = {
       ...qr,
       id: `qr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       createdAt: new Date().toISOString(),
     };
-    setPaymentQrMethods((prev) => {
-      const next = [...prev, newQr];
-      persistPaymentQrMethodsToDb(next, token);
-      return next;
-    });
+    const prev = paymentQrMethodsRef.current;
+    const next = [...prev, newQr];
+    paymentQrMethodsRef.current = next;
+    setPaymentQrMethods(next);
+    const saved = await persistPaymentQrMethodsToDb(next, token);
+    if (!saved) {
+      paymentQrMethodsRef.current = prev;
+      setPaymentQrMethods(prev);
+      return false;
+    }
     setNotification('නව QR ගෙවීම් ක්‍රමය (.png) ඩේටාබේස් එකට සාර්ථකව එක් කළා.');
+    return true;
   };
 
-  const updatePaymentQrMethod = (id: string, updates: Partial<PaymentQrMethod>) => {
+  const updatePaymentQrMethod = async (id: string, updates: Partial<PaymentQrMethod>): Promise<boolean> => {
     let token: string | null = null;
     if (hasDedicatedPayHereTableRef.current) {
       token = requireAdminTokenForSecuredWrite();
-      if (!token) return;
+      if (!token) return false;
     }
-    setPaymentQrMethods((prev) => {
-      const next = prev.map((q) => (q.id === id ? { ...q, ...updates } : q));
-      persistPaymentQrMethodsToDb(next, token);
-      return next;
-    });
+    const prev = paymentQrMethodsRef.current;
+    const next = prev.map((q) => (q.id === id ? { ...q, ...updates } : q));
+    paymentQrMethodsRef.current = next;
+    setPaymentQrMethods(next);
+    const saved = await persistPaymentQrMethodsToDb(next, token);
+    if (!saved) {
+      paymentQrMethodsRef.current = prev;
+      setPaymentQrMethods(prev);
+      return false;
+    }
     setNotification('QR ගෙවීම් ක්‍රමය යාවත්කාලීන කර ඩේටාබේස් එකේ සුරැකුණි.');
+    return true;
   };
 
-  const deletePaymentQrMethod = (id: string) => {
+  const deletePaymentQrMethod = async (id: string): Promise<boolean> => {
     let token: string | null = null;
     if (hasDedicatedPayHereTableRef.current) {
       token = requireAdminTokenForSecuredWrite();
-      if (!token) return;
+      if (!token) return false;
     }
-    setPaymentQrMethods((prev) => {
-      const next = prev.filter((q) => q.id !== id);
-      persistPaymentQrMethodsToDb(next, token);
-      return next;
-    });
-    setNotification('QR ගෙවීම් ක්‍රමය ඉවත් කරන ලදී.');
+    const prev = paymentQrMethodsRef.current;
+    const next = prev.filter((q) => q.id !== id);
+    paymentQrMethodsRef.current = next;
+    setPaymentQrMethods(next);
+    const saved = await persistPaymentQrMethodsToDb(next, token);
+    if (!saved) {
+      paymentQrMethodsRef.current = prev;
+      setPaymentQrMethods(prev);
+      return false;
+    }
+    setNotification('QR ගෙවීම් ක්‍රමය ඩේටාබේස් එකෙන් ඉවත් කරන ලදී.');
+    return true;
   };
 
   const persistPayHereFallbackStore = async (nextLinks: PayHerePaymentLink[]) => {
@@ -3676,9 +4094,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       linkId?: string;
       linkTitle?: string;
       payId?: string;
+      promoCode?: string;
+      publisherId?: string;
+      originalAmount?: number;
+      discountAmount?: number;
     }): Promise<boolean> => {
       try {
-        const { data, error } = await supabase.rpc('register_payhere_checkout_intent', {
+        const rpcParams: Record<string, unknown> = {
           p_intent_token: payload.intentToken,
           p_full_name: payload.fullName || 'EPS Student',
           p_whatsapp: payload.whatsapp,
@@ -3690,11 +4112,549 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           p_link_id: payload.linkId || null,
           p_link_title: payload.linkTitle || null,
           p_pay_id: payload.payId || null,
-        });
-        return Boolean(!error && data?.success);
+          p_promo_code: payload.promoCode || null,
+          p_publisher_id: payload.publisherId || null,
+          p_original_amount: payload.originalAmount ?? null,
+          p_discount_amount: payload.discountAmount ?? null,
+        };
+        const { data, error } = await supabase.rpc('register_payhere_checkout_intent', rpcParams);
+        if (error) {
+          // Legacy signature fallback if promo SQL hasn't been applied yet
+          const fallbackRes = await supabase.rpc('register_payhere_checkout_intent', {
+            p_intent_token: payload.intentToken,
+            p_full_name: payload.fullName || 'EPS Student',
+            p_whatsapp: payload.whatsapp,
+            p_email: payload.email || null,
+            p_nic: payload.nic || null,
+            p_city: payload.city || null,
+            p_package_tier: payload.packageTier,
+            p_amount: payload.amount || 0,
+            p_link_id: payload.linkId || null,
+            p_link_title: payload.linkTitle || null,
+            p_pay_id: payload.payId || null,
+          });
+          return Boolean(!fallbackRes.error && fallbackRes.data?.success);
+        }
+        return Boolean(data?.success);
       } catch {
         return false;
       }
+    },
+    []
+  );
+
+  // ==================== PROMO CODE & CONTENT CREATOR / PUBLISHER PORTAL ====================
+  const validatePromoCode = useCallback(
+    async (
+      code: string,
+      pkg: CheckoutPackageSelection,
+      basePrice?: number
+    ): Promise<PromoCodeValidation> => {
+      const clean = code.trim().toUpperCase();
+      if (!clean) {
+        return { valid: false, error: 'කරුණාකර Promo Code එක ඇතුළත් කරන්න.' };
+      }
+      try {
+        const { data, error } = await supabase.rpc('validate_promo_code_for_checkout', {
+          p_promo_code: clean,
+          p_package_tier: pkg,
+          p_base_price: basePrice ?? null,
+        });
+        if (error || !data) {
+          return {
+            valid: false,
+            error: error?.message || 'Promo Code පරීක්ෂා කිරීමේදී දෝෂයක් ඇති විය.',
+          };
+        }
+        if (!data.valid) {
+          return { valid: false, error: data.error || 'වලංගු නොවන Promo Code එකකි.' };
+        }
+        return {
+          valid: true,
+          promoCode: String(data.promo_code || clean),
+          publisherId: data.publisher_id,
+          creatorName: data.creator_name,
+          discountType: data.discount_type,
+          discountValue: Number(data.discount_value ?? 0),
+          originalAmount: Number(data.original_amount ?? basePrice ?? 0),
+          discountAmount: Number(data.discount_amount ?? 0),
+          finalAmount: Number(data.final_amount ?? basePrice ?? 0),
+          isLifetime: Boolean(data.is_lifetime),
+          validUntil: data.valid_until || undefined,
+        };
+      } catch (err: any) {
+        return { valid: false, error: err?.message || 'Promo Code පරීක්ෂාව අසාර්ථකයි.' };
+      }
+    },
+    []
+  );
+
+  const loginPublisher = useCallback(
+    async (email: string, nic: string): Promise<{ success: boolean; error?: string }> => {
+      try {
+        const { data, error } = await supabase.rpc('verify_publisher_login', {
+          p_email: email.trim(),
+          p_password: nic.trim(),
+        });
+        if (error || !data?.success || !data?.token) {
+          return {
+            success: false,
+            error: data?.error || error?.message || 'Email හෝ NIC මුරපදය වැරදියි.',
+          };
+        }
+        publisherTokenRef.current = String(data.token);
+        setIsPublisherLoggedIn(true);
+        setNotification('Content Creator / Publisher ගිණුමට සාර්ථකව පිවිසුණා!');
+        return { success: true };
+      } catch (err: any) {
+        return { success: false, error: err?.message || 'Publisher පිවිසීම අසාර්ථකයි.' };
+      }
+    },
+    []
+  );
+
+  const logoutPublisher = useCallback(() => {
+    publisherTokenRef.current = null;
+    setIsPublisherLoggedIn(false);
+    setNotification('Publisher ගිණුමෙන් ඉවත් විය.');
+  }, []);
+
+  const fetchPublisherDashboard = useCallback(async (): Promise<PublisherDashboardPayload | null> => {
+    const token = publisherTokenRef.current;
+    if (!token) return null;
+    try {
+      const { data, error } = await supabase.rpc('get_publisher_dashboard', {
+        p_token: token,
+      });
+      if (error || !data?.success) {
+        if (String(error?.message || data?.error || '').includes('SESSION')) {
+          publisherTokenRef.current = null;
+          setIsPublisherLoggedIn(false);
+        }
+        return null;
+      }
+      const p = data.publisher || {};
+      const b = data.balances || {};
+      return {
+        publisher: {
+          id: p.id,
+          fullName: p.fullName || '',
+          dateOfBirth: p.dateOfBirth || '',
+          whatsapp: p.whatsapp || '',
+          email: p.email || '',
+          bankName: p.bankName || '',
+          bankBranch: p.bankBranch || '',
+          bankAccountHolder: p.bankAccountHolder || '',
+          bankAccountNumber: p.bankAccountNumber || '',
+          promoCode: p.promoCode || '',
+          discountType: p.discountType === 'fixed' ? 'fixed' : 'percentage',
+          discountValue: Number(p.discountValue ?? 0),
+          commissionType: p.commissionType === 'fixed' ? 'fixed' : 'percentage',
+          commissionValue: Number(p.commissionValue ?? 0),
+          payhereFeePercent: Number(p.payhereFeePercent ?? 4),
+          commissionBase: p.commissionBase === 'paid_amount' ? 'paid_amount' : 'net_after_gateway',
+          validFrom: p.validFrom || undefined,
+          validUntil: p.validUntil || null,
+          isLifetime: Boolean(p.isLifetime),
+          allowedPackages: Array.isArray(p.allowedPackages) ? p.allowedPackages : [],
+          channelUrl: p.channelUrl || '',
+          isActive: Boolean(p.isActive),
+          createdAt: p.createdAt || undefined,
+        },
+        balances: {
+          mainBalance: Number(b.mainBalance ?? 0),
+          pendingBalance: Number(b.pendingBalance ?? 0),
+          completedTotal: Number(b.completedTotal ?? 0),
+          thisMonthEarned: Number(b.thisMonthEarned ?? 0),
+          totalReferrals: Number(b.totalReferrals ?? 0),
+        },
+        sales: Array.isArray(data.sales)
+          ? data.sales.map((s: any) => ({
+              id: s.id,
+              studentName: s.studentName || 'Student',
+              packageTier: s.packageTier,
+              paymentMethod: s.paymentMethod,
+              originalAmount: Number(s.originalAmount ?? 0),
+              discountAmount: Number(s.discountAmount ?? 0),
+              paidAmount: Number(s.paidAmount ?? 0),
+              payhereFeePercent: Number(s.payhereFeePercent ?? 0),
+              payhereFeeAmount: Number(s.payhereFeeAmount ?? 0),
+              netAmount: Number(s.netAmount ?? 0),
+              commissionType: s.commissionType || 'percentage',
+              commissionValue: Number(s.commissionValue ?? 0),
+              commissionAmount: Number(s.commissionAmount ?? 0),
+              withdrawalId: s.withdrawalId || null,
+              earnedAt: s.earnedAt,
+            }))
+          : [],
+        withdrawals: Array.isArray(data.withdrawals)
+          ? data.withdrawals.map((w: any) => ({
+              id: w.id,
+              publisherId: w.publisherId || p.id || '',
+              amount: Number(w.amount ?? 0),
+              commissionsCount: Number(w.commissionsCount ?? 0),
+              status: w.status,
+              bankName: w.bankName || '',
+              bankBranch: w.bankBranch || '',
+              bankAccountHolder: w.bankAccountHolder || '',
+              bankAccountNumber: w.bankAccountNumber || '',
+              bankReference: w.bankReference || null,
+              adminNote: w.adminNote || null,
+              requestedAt: w.requestedAt,
+              acceptedAt: w.acceptedAt || null,
+              checkingAt: w.checkingAt || null,
+              pendingBankAt: w.pendingBankAt || null,
+              completedAt: w.completedAt || null,
+            }))
+          : [],
+        notifications: Array.isArray(data.notifications)
+          ? data.notifications.map((n: any) => ({
+              id: n.id,
+              withdrawalId: n.withdrawalId || null,
+              statusStep: n.statusStep || 'info',
+              title: n.title,
+              message: n.message,
+              isRead: Boolean(n.isRead),
+              createdAt: n.createdAt,
+            }))
+          : [],
+      };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const requestPublisherWithdrawal = useCallback(async () => {
+    const token = publisherTokenRef.current;
+    if (!token) {
+      return { success: false, error: 'කරුණාකර නැවත Publisher ගිණුමට පිවිසෙන්න.' };
+    }
+    try {
+      const { data, error } = await supabase.rpc('request_publisher_withdrawal', {
+        p_token: token,
+      });
+      if (error || !data?.success) {
+        return {
+          success: false,
+          error: data?.error || error?.message || 'Withdrawal ඉල්ලීම යොමු කිරීම අසාර්ථකයි.',
+        };
+      }
+      setNotification('Withdrawal ඉල්ලීම සාර්ථකව යොමු කළා! Main Balance Pending වෙත මාරු විය.');
+      return {
+        success: true,
+        withdrawalId: data.withdrawal_id,
+        amount: Number(data.amount ?? 0),
+      };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Withdrawal ඉල්ලීම අසාර්ථකයි.' };
+    }
+  }, []);
+
+  const markPublisherNotificationsRead = useCallback(async () => {
+    const token = publisherTokenRef.current;
+    if (!token) return;
+    await supabase.rpc('mark_publisher_notifications_read', { p_token: token });
+  }, []);
+
+  const fetchAdminPublishersAndWithdrawals = useCallback(async () => {
+    const adminUsername = currentUserRef.current?.username || 'admin';
+    try {
+      const { data, error } = await supabase.rpc('admin_list_publishers_and_withdrawals', {
+        p_admin_username: adminUsername,
+      });
+      if (error || !data?.success) {
+        return {
+          ok: false,
+          publishers: [],
+          withdrawals: [],
+          error: data?.error || error?.message || 'Publisher දත්ත පූරණය අසාර්ථකයි.',
+        };
+      }
+      const publishers: PublisherProfile[] = Array.isArray(data?.publishers)
+        ? data.publishers.map((p: any) => ({
+            id: p.id,
+            fullName: p.fullName || '',
+            dateOfBirth: p.dateOfBirth || '',
+            nicNumber: p.nicNumber || '',
+            whatsapp: p.whatsapp || '',
+            email: p.email || '',
+            bankName: p.bankName || '',
+            bankBranch: p.bankBranch || '',
+            bankAccountHolder: p.bankAccountHolder || '',
+            bankAccountNumber: p.bankAccountNumber || '',
+            promoCode: p.promoCode || '',
+            requestedPromoCode: p.requestedPromoCode || '',
+            approvalStatus:
+              p.approvalStatus === 'pending' || p.approvalStatus === 'rejected'
+                ? p.approvalStatus
+                : 'approved',
+            discountType: p.discountType === 'fixed' ? 'fixed' : 'percentage',
+            discountValue: Number(p.discountValue ?? 0),
+            commissionType: p.commissionType === 'fixed' ? 'fixed' : 'percentage',
+            commissionValue: Number(p.commissionValue ?? 0),
+            payhereFeePercent: Number(p.payhereFeePercent ?? 4),
+            commissionBase: p.commissionBase === 'paid_amount' ? 'paid_amount' : 'net_after_gateway',
+            validFrom: p.validFrom || undefined,
+            validUntil: p.validUntil || null,
+            isLifetime: Boolean(p.isLifetime),
+            allowedPackages: Array.isArray(p.allowedPackages) ? p.allowedPackages : [],
+            channelUrl: p.channelUrl || '',
+            notes: p.notes || '',
+            isActive: Boolean(p.isActive),
+            createdAt: p.createdAt,
+            mainBalance: Number(p.mainBalance ?? 0),
+            pendingBalance: Number(p.pendingBalance ?? 0),
+            completedTotal: Number(p.completedTotal ?? 0),
+            totalReferrals: Number(p.totalReferrals ?? 0),
+          }))
+        : [];
+
+      const withdrawals: PublisherWithdrawal[] = Array.isArray(data?.withdrawals)
+        ? data.withdrawals.map((w: any) => ({
+            id: w.id,
+            publisherId: w.publisherId,
+            publisherName: w.publisherName || '',
+            publisherEmail: w.publisherEmail || '',
+            publisherWhatsapp: w.publisherWhatsapp || '',
+            promoCode: w.promoCode || '',
+            amount: Number(w.amount ?? 0),
+            commissionsCount: Number(w.commissionsCount ?? 0),
+            status: w.status,
+            bankName: w.bankName || '',
+            bankBranch: w.bankBranch || '',
+            bankAccountHolder: w.bankAccountHolder || '',
+            bankAccountNumber: w.bankAccountNumber || '',
+            bankReference: w.bankReference || null,
+            adminNote: w.adminNote || null,
+            requestedAt: w.requestedAt,
+            acceptedAt: w.acceptedAt || null,
+            checkingAt: w.checkingAt || null,
+            pendingBankAt: w.pendingBankAt || null,
+            completedAt: w.completedAt || null,
+            updatedByAdmin: w.updatedByAdmin || null,
+            commissions: Array.isArray(w.commissions)
+              ? w.commissions.map((item: any) => ({
+                  id: item.id,
+                  orderId: item.orderId || undefined,
+                  studentName: item.studentName || 'Student',
+                  studentUsername: item.studentUsername || '',
+                  packageTier: item.packageTier,
+                  paymentMethod: item.paymentMethod,
+                  originalAmount: Number(item.originalAmount ?? 0),
+                  discountAmount: Number(item.discountAmount ?? 0),
+                  paidAmount: Number(item.paidAmount ?? 0),
+                  payhereFeePercent: Number(item.payhereFeePercent ?? 0),
+                  payhereFeeAmount: Number(item.payhereFeeAmount ?? 0),
+                  netAmount: Number(item.netAmount ?? 0),
+                  commissionType: item.commissionType || 'percentage',
+                  commissionValue: Number(item.commissionValue ?? 0),
+                  commissionAmount: Number(item.commissionAmount ?? 0),
+                  earnedAt: item.earnedAt,
+                }))
+              : [],
+          }))
+        : [];
+
+      return { ok: true, publishers, withdrawals };
+    } catch (err: any) {
+      return { ok: false, publishers: [], withdrawals: [], error: err?.message || 'Fetch error' };
+    }
+  }, []);
+
+  const saveAdminPublisher = useCallback(async (payload: any) => {
+    const adminUsername = currentUserRef.current?.username || 'admin';
+    try {
+      const { data, error } = await supabase.rpc('admin_upsert_publisher', {
+        p_admin_username: adminUsername,
+        p_id: payload.id || null,
+        p_full_name: payload.fullName,
+        p_date_of_birth: payload.dateOfBirth || '',
+        p_nic_number: payload.nicNumber || '',
+        p_whatsapp: payload.whatsapp,
+        p_email: payload.email,
+        p_bank_name: payload.bankName || '',
+        p_bank_branch: payload.bankBranch || '',
+        p_bank_account_holder: payload.bankAccountHolder || '',
+        p_bank_account_number: payload.bankAccountNumber || '',
+        p_promo_code: payload.promoCode,
+        p_discount_type: payload.discountType,
+        p_discount_value: payload.discountValue,
+        p_commission_type: payload.commissionType,
+        p_commission_value: payload.commissionValue,
+        p_payhere_fee_percent: payload.payhereFeePercent,
+        p_commission_base: payload.commissionBase,
+        p_is_lifetime: payload.isLifetime,
+        p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
+        p_allowed_packages: payload.allowedPackages,
+        p_channel_url: payload.channelUrl || '',
+        p_notes: payload.notes || '',
+        p_is_active: payload.isActive,
+        p_approval_status: payload.approvalStatus || 'approved',
+      });
+      if (error || !data?.success) {
+        return { ok: false, error: data?.error || error?.message || 'Publisher save failed' };
+      }
+      setNotification('Content Creator / Publisher සහ Promo Code ඩේටාබේස් එකේ සුරකින ලදී!');
+      return {
+        ok: true,
+        publisherId: data.id,
+        promoCode: data.promo_code,
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Save failed' };
+    }
+  }, []);
+
+  const registerPendingPublisher = useCallback(
+    async (payload: {
+      fullName: string;
+      dateOfBirth?: string;
+      nicNumber: string;
+      whatsapp: string;
+      email: string;
+      bankName?: string;
+      bankBranch?: string;
+      bankAccountHolder?: string;
+      bankAccountNumber?: string;
+      channelUrl?: string;
+      requestedPromoCode?: string;
+      notes?: string;
+    }): Promise<{ success: boolean; error?: string; id?: string; requestedPromoCode?: string }> => {
+      try {
+        const { data, error } = await supabase.rpc('register_pending_publisher', {
+          p_full_name: payload.fullName.trim(),
+          p_date_of_birth: payload.dateOfBirth?.trim() || '',
+          p_nic_number: payload.nicNumber.trim(),
+          p_whatsapp: payload.whatsapp.trim(),
+          p_email: payload.email.trim().toLowerCase(),
+          p_bank_name: payload.bankName?.trim() || '',
+          p_bank_branch: payload.bankBranch?.trim() || '',
+          p_bank_account_holder: payload.bankAccountHolder?.trim() || '',
+          p_bank_account_number: payload.bankAccountNumber?.trim() || '',
+          p_channel_url: payload.channelUrl?.trim() || '',
+          p_requested_promo_code: payload.requestedPromoCode?.trim() || '',
+          p_notes: payload.notes?.trim() || '',
+        });
+        if (error || !data?.success) {
+          return {
+            success: false,
+            error: data?.error || error?.message || 'ලියාපදිංචි ඉල්ලීම යොමු කිරීම අසාර්ථකයි.',
+          };
+        }
+        return {
+          success: true,
+          id: data.id,
+          requestedPromoCode: data.requested_promo_code || '',
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          error: err?.message || 'ලියාපදිංචි ඉල්ලීම යොමු කිරීම අසාර්ථකයි.',
+        };
+      }
+    },
+    []
+  );
+
+  const approvePendingPublisher = useCallback(
+    async (payload: {
+      publisherId: string;
+      promoCode: string;
+      discountType: PublisherValueType;
+      discountValue: number;
+      commissionType: PublisherValueType;
+      commissionValue: number;
+      payhereFeePercent: number;
+      commissionBase: PublisherCommissionBase;
+      isLifetime: boolean;
+      validUntil?: string | null;
+      allowedPackages: string[];
+      notes?: string;
+    }): Promise<{ ok: boolean; promoCode?: string; error?: string }> => {
+      const adminUsername = currentUserRef.current?.username || 'admin';
+      try {
+        const { data, error } = await supabase.rpc('admin_approve_pending_publisher', {
+          p_publisher_id: payload.publisherId,
+          p_promo_code: payload.promoCode.trim().toUpperCase(),
+          p_discount_type: payload.discountType,
+          p_discount_value: payload.discountValue,
+          p_commission_type: payload.commissionType,
+          p_commission_value: payload.commissionValue,
+          p_payhere_fee_percent: payload.payhereFeePercent,
+          p_commission_base: payload.commissionBase,
+          p_is_lifetime: payload.isLifetime,
+          p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
+          p_allowed_packages: payload.allowedPackages,
+          p_notes: payload.notes || null,
+          p_admin_username: adminUsername,
+        });
+        if (error || !data?.success) {
+          return {
+            ok: false,
+            error: data?.error || error?.message || 'Creator අනුමත කිරීම අසාර්ථකයි.',
+          };
+        }
+        setNotification(`Content Creator අනුමත කර Promo Code (${data.promo_code}) සක්‍රිය කරන ලදී!`);
+        return { ok: true, promoCode: data.promo_code };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'Creator අනුමත කිරීම අසාර්ථකයි.' };
+      }
+    },
+    []
+  );
+
+  const rejectPendingPublisher = useCallback(
+    async (publisherId: string, reason?: string): Promise<boolean> => {
+      const adminUsername = currentUserRef.current?.username || 'admin';
+      const { data, error } = await supabase.rpc('admin_reject_pending_publisher', {
+        p_publisher_id: publisherId,
+        p_reason: reason || '',
+        p_admin_username: adminUsername,
+      });
+      if (error || !data?.success) {
+        setNotification(data?.error || error?.message || 'Creator ඉල්ලීම ප්‍රතික්ෂේප කිරීම අසාර්ථකයි.');
+        return false;
+      }
+      setNotification('Pending Creator ඉල්ලීම ප්‍රතික්ෂේප කරන ලදී.');
+      return true;
+    },
+    []
+  );
+
+  const deleteAdminPublisher = useCallback(async (id: string): Promise<boolean> => {
+    const adminUsername = currentUserRef.current?.username || 'admin';
+    const { data, error } = await supabase.rpc('admin_delete_publisher', {
+      p_publisher_id: id,
+      p_admin_username: adminUsername,
+    });
+    if (error || !data?.success) {
+      setNotification(data?.error || error?.message || 'Publisher ඉවත් කිරීම අසාර්ථකයි.');
+      return false;
+    }
+    setNotification('Content Creator / Publisher ඉවත් කරන ලදී.');
+    return true;
+  }, []);
+
+  const updateAdminWithdrawalStatus = useCallback(
+    async (
+      withdrawalId: string,
+      status: PublisherWithdrawalStatus,
+      bankReference?: string,
+      adminNote?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const adminUsername = currentUserRef.current?.username || 'admin';
+      const { data, error } = await supabase.rpc('admin_update_withdrawal_status', {
+        p_withdrawal_id: withdrawalId,
+        p_status: status,
+        p_bank_reference: bankReference || null,
+        p_admin_note: adminNote || null,
+        p_admin_username: adminUsername,
+      });
+      if (error || !data?.success) {
+        return { ok: false, error: data?.error || error?.message || 'Status update failed' };
+      }
+      setNotification('Withdrawal තත්ත්වය යාවත්කාලීන කර Publisher වෙත Notification යවන ලදී.');
+      return { ok: true };
     },
     []
   );
@@ -4612,12 +5572,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         needsAdminPaymentUnlock,
         setNeedsAdminPaymentUnlock,
         unlockAdminPaymentSession,
+        verifyAdminActionPin,
         addPayHerePaymentLink,
         updatePayHerePaymentLink,
         deletePayHerePaymentLink,
         refreshPayHereNotifications,
         registerPayHereCheckoutIntent,
         invokeAdminPayHereApi,
+        validatePromoCode,
+        isPublisherLoggedIn,
+        loginPublisher,
+        logoutPublisher,
+        fetchPublisherDashboard,
+        requestPublisherWithdrawal,
+        markPublisherNotificationsRead,
+        fetchAdminPublishersAndWithdrawals,
+        saveAdminPublisher,
+        registerPendingPublisher,
+        approvePendingPublisher,
+        rejectPendingPublisher,
+        deleteAdminPublisher,
+        updateAdminWithdrawalStatus,
         packages,
         updatePackageConfig,
         liveMembersCount,
@@ -4680,6 +5655,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         markPaymentSlipViewed,
         approvePaymentOrder,
         rejectPaymentOrder,
+        markPayHereCredentialsSent,
         refreshData,
         addDictionaryWord,
         mergeAutoSavedDictionaryWord,

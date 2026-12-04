@@ -1,0 +1,628 @@
+import React, { useState } from 'react';
+import { useApp } from '../context/AppContext';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Award,
+  BarChart3,
+  Building2,
+  CheckCircle2,
+  FileText,
+  Globe,
+  KeyRound,
+  Loader2,
+  LogIn,
+  ShieldCheck,
+  Sparkles,
+  Tag,
+  UserPlus,
+  Wallet,
+} from 'lucide-react';
+
+type LangMode = 'si' | 'en';
+
+export const PublisherRegisterPage: React.FC = () => {
+  const { registerPendingPublisher, setActiveView, setNotification } = useApp();
+  const [lang, setLang] = useState<LangMode>('si');
+
+  // Self-registration form fields
+  const [fullName, setFullName] = useState('');
+  const [dob, setDob] = useState('');
+  const [nic, setNic] = useState('');
+  const [whatsapp, setWhatsapp] = useState('');
+  const [email, setEmail] = useState('');
+  const [channelUrl, setChannelUrl] = useState('');
+  const [requestedPromo, setRequestedPromo] = useState('');
+  const [bankName, setBankName] = useState('');
+  const [bankBranch, setBankBranch] = useState('');
+  const [bankHolder, setBankHolder] = useState('');
+  const [bankAccNo, setBankAccNo] = useState('');
+  const [notes, setNotes] = useState('');
+
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [submittedInfo, setSubmittedInfo] = useState<{
+    fullName: string;
+    email: string;
+    requestedPromoCode: string;
+  } | null>(null);
+
+  const t = {
+    badge:
+      lang === 'si'
+        ? 'EPS Sri Lanka · Content Creator Affiliate Program'
+        : 'EPS Sri Lanka · Content Creator Affiliate Program',
+    heroTitle:
+      lang === 'si'
+        ? 'කොරියානු සිහිනය ජයගන්නා සිසුන්ට මඟ පෙන්වා ස්ථාවර ආදායමක් උපයන්න!'
+        : 'Partner With EPS Sri Lanka & Earn 10% Commission on Every Enrollment!',
+    heroDesc:
+      lang === 'si'
+        ? 'ඔබ YouTube, TikTok, Facebook හෝ Instagram Content Creator කෙනෙක් නම්, EPS Sri Lanka හි නිල ප්‍රවර්ධන හවුල්කරුවෙකු (Content Creator / Publisher) ලෙස ලියාපදිංචි වී ඔබටම වෙන්වූ අනන්‍ය Promo Code එකක් ලබාගන්න.'
+        : 'Are you a YouTube, TikTok, Facebook, or Instagram Content Creator? Register as an official EPS Sri Lanka Content Creator / Publisher, receive your unique 1-to-1 Promo Code, give students exclusive discounts, and earn transparent commissions.',
+    applyBtn:
+      lang === 'si' ? 'දැන්ම ලියාපදිංචි වන්න (Register Now)' : 'Apply Now — Free Registration',
+    loginBtn: lang === 'si' ? 'දැනටමත් ගිණුමක් තිබේද? Login වන්න' : 'Already Approved? Publisher Login',
+    benefitsHeading:
+      lang === 'si'
+        ? 'වැඩසටහනට සම්බන්ධ වීමෙන් ඔබට ලැබෙන ප්‍රතිලාභ'
+        : 'Why Join the EPS Sri Lanka Creator Program?',
+    benefitsSub:
+      lang === 'si'
+        ? 'ලියාපදිංචි වීමට පෙර ඔබට හිමිවන සියලුම වරප්‍රසාද සහ ආදායම් ගණනය වන ආකාරය පරීක්ෂා කරන්න.'
+        : 'Review every program benefit, commission rule, and payout feature before submitting your application.',
+    benefits:
+      lang === 'si'
+        ? [
+            {
+              icon: Tag,
+              title: '10% කොමිස් මුදලක් (Every Sale Commission)',
+              desc: 'ඔබගේ Promo Code එක හරහා සිසුන් Silver, Gold, Premium හෝ 60-Lesson Video පැකේජයක් මිලදී ගන්නා සෑම අවස්ථාවකම ශුද්ධ ගෙවූ මුදලින් 10% කොමිස් මුදලක් ඔබගේ ගිණුමට එක්වේ.',
+              tone: 'bg-blue-50 text-[#092B63] border-blue-200',
+            },
+            {
+              icon: Sparkles,
+              title: 'සිසුන්ට විශේෂ වට්ටමක් + අනන්‍ය Promo Code',
+              desc: 'ඔබගේ නමින් අනන්‍ය (1-to-1 Unique) Promo Code එකක් සහ සෘජු Share Link එකක් ලැබෙන අතර එමගින් සිසුන්ටද සැබෑ මිලෙන් වට්ටමක් හිමිවේ.',
+              tone: 'bg-amber-50 text-amber-800 border-amber-200',
+            },
+            {
+              icon: BarChart3,
+              title: 'සජීවී ආදායම් පුවරුව & Prasthara (Live Dashboard)',
+              desc: '/publisher පිවිසුම හරහා දිනපතා, සතිපතා, මාසික සහ වාර්ෂික ආදායම් ප්‍රස්ථාර සජීවීව බැලිය හැක.',
+              tone: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+            },
+            {
+              icon: Wallet,
+              title: 'සෘජු බැංකු ගෙවීම් & Pay Sheet PDF',
+              desc: 'Main Balance හි එකතු වන මුදල් ඕනෑම වේලාවක Withdraw ඉල්ලීමක් හරහා ඔබගේ බැංකු ගිණුමට ලබාගත හැකි අතර නිල Pay Sheet PDF බාගත කළ හැක.',
+              tone: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+            },
+            {
+              icon: ShieldCheck,
+              title: 'පැහැදිලි ගණනය කිරීම (PayHere 4% / Bank 0%)',
+              desc: 'Bank Transfer හෝ LankaQR ගෙවීම් සඳහා කිසිදු Gateway ගාස්තුවක් (0%) අඩු නොවේ. PayHere කාඩ් ගෙවීම් සඳහා පමණක් 4% Gateway ගාස්තුව අඩු කර කොමිස් ගණනය වේ.',
+              tone: 'bg-purple-50 text-purple-800 border-purple-200',
+            },
+            {
+              icon: Award,
+              title: 'Admin අනුමැතිය සහ WhatsApp මඟ පෙන්වීම',
+              desc: 'අයදුම්පත යොමු කළ පසු Admin විසින් පරීක්ෂා කර අනුමත කළ විගස ඔබගේ Promo Code සහ Login විස්තර WhatsApp හරහා එවනු ලැබේ.',
+              tone: 'bg-rose-50 text-rose-800 border-rose-200',
+            },
+          ]
+        : [
+            {
+              icon: Tag,
+              title: '10% Commission on Every Enrollment',
+              desc: 'Earn 10% commission whenever a student subscribes to Silver, Gold, Premium, or the 60-Lesson Video Course using your Promo Code.',
+              tone: 'bg-blue-50 text-[#092B63] border-blue-200',
+            },
+            {
+              icon: Sparkles,
+              title: 'Unique 1-to-1 Promo Code & Share Link',
+              desc: 'Receive your own exclusive Promo Code and direct referral URL (?promo=CODE) that automatically applies a discount for your audience.',
+              tone: 'bg-amber-50 text-amber-800 border-amber-200',
+            },
+            {
+              icon: BarChart3,
+              title: 'Real-Time Earnings & Charts (/publisher)',
+              desc: 'Track Daily, Weekly, Monthly, and Yearly earnings with interactive charts, real-time notifications, and full sales breakdowns.',
+              tone: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+            },
+            {
+              icon: Wallet,
+              title: 'Direct Bank Payouts & Pay Sheet PDF',
+              desc: 'Request withdrawals anytime from your Main Balance to your Sri Lankan bank account and download official Pay Sheet PDF receipts.',
+              tone: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+            },
+            {
+              icon: ShieldCheck,
+              title: 'Transparent Math (PayHere 4% / Bank 0%)',
+              desc: 'Bank Transfer & LankaQR payments incur 0% gateway fees. Online PayHere orders deduct only the 4% gateway fee before your 10% commission.',
+              tone: 'bg-purple-50 text-purple-800 border-purple-200',
+            },
+            {
+              icon: Award,
+              title: 'Fast Admin Review & WhatsApp Onboarding',
+              desc: 'Once you apply, our Admin team activates your Promo Code and sends your login credentials directly to your WhatsApp number.',
+              tone: 'bg-rose-50 text-rose-800 border-rose-200',
+            },
+          ],
+    formTitle:
+      lang === 'si'
+        ? 'Content Creator ස්වයං ලියාපදිංචි අයදුම්පත'
+        : 'Content Creator Registration Form',
+    formSub:
+      lang === 'si'
+        ? 'ඔබගේ Email ලිපිනය Username ලෙසත්, NIC අංකය Password ලෙසත් Admin අනුමැතියෙන් පසු /publisher පිවිසුමට භාවිතා වේ.'
+        : 'After Admin approval, your Email becomes your Username and your NIC Number becomes your Login Password for /publisher.',
+    sec1: lang === 'si' ? '1. පෞද්ගලික සහ පිවිසුම් තොරතුරු' : '1. Personal & Login Details',
+    sec2: lang === 'si' ? '2. සමාජ මාධ්‍ය සහ කැමති Promo Code' : '2. Social Channel & Preferred Promo Code',
+    sec3: lang === 'si' ? '3. බැංකු ගිණුම් තොරතුරු (කොමිස් මුදල් ලබාගැනීමට)' : '3. Bank Account Details (For Payouts)',
+    submitBtn: lang === 'si' ? 'අයදුම්පත යොමු කරන්න (Submit Application)' : 'Submit Creator Application',
+    submittingBtn: lang === 'si' ? 'යොමු වෙමින් පවතී...' : 'Submitting...',
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+
+    if (!fullName.trim() || !nic.trim() || !whatsapp.trim() || !email.trim()) {
+      setFormError(
+        lang === 'si'
+          ? 'කරුණාකර සම්පූර්ණ නම, NIC අංකය, WhatsApp අංකය සහ Email ලිපිනය සම්පූර්ණ කරන්න.'
+          : 'Please complete Full Name, NIC Number, WhatsApp Number, and Email Address.'
+      );
+      return;
+    }
+
+    setIsSubmitting(true);
+    const res = await registerPendingPublisher({
+      fullName: fullName.trim(),
+      dateOfBirth: dob.trim(),
+      nicNumber: nic.trim(),
+      whatsapp: whatsapp.trim(),
+      email: email.trim().toLowerCase(),
+      channelUrl: channelUrl.trim(),
+      requestedPromoCode: requestedPromo.trim().toUpperCase().replace(/\s+/g, ''),
+      bankName: bankName.trim(),
+      bankBranch: bankBranch.trim(),
+      bankAccountHolder: bankHolder.trim(),
+      bankAccountNumber: bankAccNo.trim(),
+      notes: notes.trim(),
+    });
+    setIsSubmitting(false);
+
+    if (!res.success) {
+      setFormError(res.error || 'ලියාපදිංචි කිරීම අසාර්ථකයි.');
+      return;
+    }
+
+    setSubmittedInfo({
+      fullName: fullName.trim(),
+      email: email.trim().toLowerCase(),
+      requestedPromoCode: res.requestedPromoCode || '',
+    });
+    setNotification(
+      lang === 'si'
+        ? 'ඔබගේ Creator අයදුම්පත Admin අනුමැතිය සඳහා යොමු කරන ලදී!'
+        : 'Your Creator application has been submitted for Admin approval!'
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-20">
+      {/* Top Hero Banner with Bilingual Toggle */}
+      <div className="bg-[#092B63] text-white border-b border-blue-900">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setActiveView('home')}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-100 hover:text-white cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>{lang === 'si' ? 'මුල් පිටුවට' : 'Back to Home'}</span>
+            </button>
+
+            <div className="flex items-center gap-2">
+              <div className="inline-flex items-center bg-white/10 border border-white/20 rounded-xl p-1 text-xs font-bold">
+                <Globe className="w-3.5 h-3.5 text-amber-300 mx-2" />
+                <button
+                  type="button"
+                  onClick={() => setLang('si')}
+                  className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
+                    lang === 'si' ? 'bg-amber-400 text-[#092B63] font-black' : 'text-white hover:bg-white/10'
+                  }`}
+                >
+                  සිංහල
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang('en')}
+                  className={`px-3 py-1 rounded-lg transition-colors cursor-pointer ${
+                    lang === 'en' ? 'bg-amber-400 text-[#092B63] font-black' : 'text-white hover:bg-white/10'
+                  }`}
+                >
+                  English
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="max-w-3xl space-y-4">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-400/15 border border-amber-300/30 text-amber-300 text-xs font-extrabold">
+              <Tag className="w-3.5 h-3.5" />
+              <span>{t.badge}</span>
+            </div>
+            <h1 className="text-2xl sm:text-4xl font-black tracking-tight leading-tight">
+              {t.heroTitle}
+            </h1>
+            <p className="text-sm sm:text-base text-blue-100 leading-relaxed">
+              {t.heroDesc}
+            </p>
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() =>
+                  document.getElementById('creator-reg-form')?.scrollIntoView({ behavior: 'smooth' })
+                }
+                className="px-5 py-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#092B63] font-black text-xs sm:text-sm inline-flex items-center gap-2 shadow-sm cursor-pointer transition-colors"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>{t.applyBtn}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('publisher')}
+                className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/25 text-white font-bold text-xs sm:text-sm inline-flex items-center gap-2 cursor-pointer transition-colors"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>{t.loginBtn}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 mt-10 space-y-12">
+        {/* SECTION 1: PROGRAM BENEFITS BEFORE FORM */}
+        <section className="space-y-6">
+          <div className="text-center max-w-2xl mx-auto space-y-2">
+            <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+              {t.benefitsHeading}
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600">
+              {t.benefitsSub}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+            {t.benefits.map((b, idx) => {
+              const Icon = b.icon;
+              return (
+                <div
+                  key={idx}
+                  className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs space-y-3 hover:border-[#092B63]/30 transition-colors"
+                >
+                  <div className={`w-11 h-11 rounded-xl border flex items-center justify-center ${b.tone}`}>
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-sm sm:text-base font-black text-slate-900">
+                    {b.title}
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    {b.desc}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* SECTION 2: SELF-REGISTRATION FORM OR SUCCESS CONFIRMATION */}
+        <section id="creator-reg-form" className="scroll-mt-8">
+          {submittedInfo ? (
+            <div className="max-w-2xl mx-auto bg-white rounded-3xl border border-emerald-200 shadow-lg p-7 sm:p-10 text-center space-y-5">
+              <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-200 mx-auto flex items-center justify-center">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
+              <div className="space-y-2">
+                <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                  {lang === 'si'
+                    ? `ස්තුතියි ${submittedInfo.fullName}! ඔබගේ අයදුම්පත සාර්ථකව ලැබුණි.`
+                    : `Thank you ${submittedInfo.fullName}! Application Received.`}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  {lang === 'si'
+                    ? 'ඔබගේ ගිණුම දැනට "Pending Approval" තත්ත්වයේ පවතී. Admin විසින් ඔබගේ තොරතුරු පරීක්ෂා කර අනන්‍ය Promo Code එක සක්‍රිය කළ පසු WhatsApp හරහා ඔබට දැනුම් දෙනු ඇත.'
+                    : 'Your Creator account is currently Pending Approval. Once our Admin reviews your application and activates your unique Promo Code, we will notify you via WhatsApp.'}
+                </p>
+              </div>
+
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs text-left space-y-1.5">
+                <div>
+                  <span className="text-slate-500">Login Email (Username): </span>
+                  <strong className="text-slate-900">{submittedInfo.email}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Login Password: </span>
+                  <strong className="text-slate-900">
+                    {lang === 'si' ? 'ඔබ ඇතුළත් කළ NIC අංකය' : 'Your submitted NIC Number'}
+                  </strong>
+                </div>
+                {submittedInfo.requestedPromoCode && (
+                  <div>
+                    <span className="text-slate-500">Requested Promo Code: </span>
+                    <strong className="font-mono text-[#092B63]">{submittedInfo.requestedPromoCode}</strong>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveView('publisher')}
+                  className="px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold flex items-center gap-2 cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4" />
+                  <span>{lang === 'si' ? 'Publisher Login පිටුවට' : 'Go to Publisher Login'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('home')}
+                  className="px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  {lang === 'si' ? 'මුල් පිටුවට' : 'Back to Home'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleSubmit}
+              className="bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden"
+            >
+              <div className="bg-slate-900 text-white p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-lg sm:text-xl font-black flex items-center gap-2">
+                    <UserPlus className="w-5 h-5 text-amber-300" />
+                    <span>{t.formTitle}</span>
+                  </h2>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {t.formSub}
+                  </p>
+                </div>
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 text-amber-300 text-[11px] font-bold shrink-0">
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>10% Commission · Pending Review</span>
+                </div>
+              </div>
+
+              <div className="p-6 sm:p-8 space-y-7 text-xs">
+                {formError && (
+                  <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 font-bold">
+                    {formError}
+                  </div>
+                )}
+
+                {/* Group 1: Personal & Login Info */}
+                <div className="space-y-4">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-[#092B63] flex items-center gap-2 border-b border-slate-100 pb-2">
+                    <KeyRound className="w-4 h-4" />
+                    <span>{t.sec1}</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'සම්පූර්ණ නම *' : 'Full Name *'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={fullName}
+                        onChange={(e) => setFullName(e.target.value)}
+                        placeholder={lang === 'si' ? 'උදා: කසුන් පෙරේරා' : 'e.g. Kasun Perera'}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'උපන් දිනය (Date of Birth)' : 'Date of Birth'}
+                      </label>
+                      <input
+                        type="date"
+                        value={dob}
+                        onChange={(e) => setDob(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'NIC අංකය (Login Password) *' : 'NIC Number (Login Password) *'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={nic}
+                        onChange={(e) => setNic(e.target.value)}
+                        placeholder="981234567V / 200012345678"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'WhatsApp අංකය *' : 'WhatsApp Number *'}
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={whatsapp}
+                        onChange={(e) => setWhatsapp(e.target.value)}
+                        placeholder="0771234567"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'Email ලිපිනය (Login Username) *' : 'Email Address (Login Username) *'}
+                      </label>
+                      <input
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="creator@gmail.com"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Group 2: Social Channel & Requested Promo */}
+                <div className="space-y-4">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-[#092B63] flex items-center gap-2 border-b border-slate-100 pb-2">
+                    <Tag className="w-4 h-4" />
+                    <span>{t.sec2}</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si'
+                          ? 'YouTube / TikTok / Facebook Channel Link'
+                          : 'Social Media Channel / Page URL'}
+                      </label>
+                      <input
+                        type="text"
+                        value={channelUrl}
+                        onChange={(e) => setChannelUrl(e.target.value)}
+                        placeholder="https://youtube.com/@yourchannel"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si'
+                          ? 'කැමති Promo Code නම (විකල්ප / Admin අනුමත කරයි)'
+                          : 'Preferred Promo Code (Optional — confirmed by Admin)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={requestedPromo}
+                        onChange={(e) =>
+                          setRequestedPromo(e.target.value.toUpperCase().replace(/\s+/g, ''))
+                        }
+                        placeholder="KASUN10"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono font-bold uppercase"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Group 3: Bank Account Details */}
+                <div className="space-y-4">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-[#092B63] flex items-center gap-2 border-b border-slate-100 pb-2">
+                    <Building2 className="w-4 h-4" />
+                    <span>{t.sec3}</span>
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'බැංකුවේ නම' : 'Bank Name'}
+                      </label>
+                      <input
+                        type="text"
+                        value={bankName}
+                        onChange={(e) => setBankName(e.target.value)}
+                        placeholder="BOC / Commercial / HNB"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'ශාඛාව (Branch)' : 'Branch'}
+                      </label>
+                      <input
+                        type="text"
+                        value={bankBranch}
+                        onChange={(e) => setBankBranch(e.target.value)}
+                        placeholder="Kurunegala / Colombo"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'ගිණුම් හිමියාගේ නම' : 'Account Holder Name'}
+                      </label>
+                      <input
+                        type="text"
+                        value={bankHolder}
+                        onChange={(e) => setBankHolder(e.target.value)}
+                        placeholder="K. Perera"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">
+                        {lang === 'si' ? 'ගිණුම් අංකය' : 'Account Number'}
+                      </label>
+                      <input
+                        type="text"
+                        value={bankAccNo}
+                        onChange={(e) => setBankAccNo(e.target.value)}
+                        placeholder="8001234567"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    {lang === 'si' ? 'අමතර සටහන් (විකල්ප)' : 'Additional Notes (Optional)'}
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder={
+                      lang === 'si'
+                        ? 'ඔබගේ Follower ගණන හෝ ප්‍රවර්ධන සැලසුම ගැන කෙටියෙන් සඳහන් කරන්න...'
+                        : 'Briefly share your audience size or promotion plan...'
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('publisher')}
+                    className="text-xs font-bold text-[#092B63] hover:underline cursor-pointer"
+                  >
+                    {lang === 'si'
+                      ? 'දැනටමත් අනුමත Creator ගිණුමක් තිබේද? Login වන්න →'
+                      : 'Already approved? Login to Publisher Dashboard →'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="px-6 py-3 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 text-white font-black text-xs sm:text-sm flex items-center gap-2 shadow-sm cursor-pointer transition-colors"
+                  >
+                    {isSubmitting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4 text-amber-300" />
+                    )}
+                    <span>{isSubmitting ? t.submittingBtn : t.submitBtn}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+};

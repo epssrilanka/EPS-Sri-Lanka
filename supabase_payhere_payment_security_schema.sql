@@ -470,7 +470,7 @@ BEGIN
     RAISE EXCEPTION 'p_accounts must be a JSON array';
   END IF;
 
-  DELETE FROM public.bank_accounts;
+  DELETE FROM public.bank_accounts WHERE id IS NOT NULL;
 
   FOR v_elem IN SELECT value FROM jsonb_array_elements(p_accounts)
   LOOP
@@ -520,6 +520,10 @@ BEGIN
       account_name = EXCLUDED.account_name,
       account_number = EXCLUDED.account_number,
       branch = EXCLUDED.branch;
+  ELSE
+    UPDATE public.bank_settings
+    SET bank_name = '', account_name = '', account_number = '', branch = ''
+    WHERE id = 'default';
   END IF;
 
   INSERT INTO public.notification_ads (
@@ -568,7 +572,7 @@ BEGIN
     RAISE EXCEPTION 'p_qr_methods must be a JSON array';
   END IF;
 
-  DELETE FROM public.payment_qr_methods;
+  DELETE FROM public.payment_qr_methods WHERE id IS NOT NULL;
 
   FOR v_elem IN SELECT value FROM jsonb_array_elements(p_qr_methods)
   LOOP

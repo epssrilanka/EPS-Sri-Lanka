@@ -32,10 +32,20 @@ const AdminPanel = lazyWithRetry(
   'AdminPanel'
 );
 
+const PublisherPortalPage = lazyWithRetry(
+  () => import('./components/PublisherPortalPage').then((m) => ({ default: m.PublisherPortalPage })),
+  'PublisherPortalPage'
+);
+
+const PublisherRegisterPage = lazyWithRetry(
+  () => import('./components/PublisherRegisterPage').then((m) => ({ default: m.PublisherRegisterPage })),
+  'PublisherRegisterPage'
+);
+
 const AdminLoadingFallback: React.FC = () => (
   <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-8 text-center">
     <Loader2 className="w-8 h-8 text-[#092B63] animate-spin" />
-    <p className="text-sm font-bold text-slate-700">Admin Portal පූරණය වෙමින් පවතී...</p>
+    <p className="text-sm font-bold text-slate-700">පූරණය වෙමින් පවතී...</p>
   </div>
 );
 
@@ -45,11 +55,12 @@ const MainContent: React.FC = () => {
   const isLegalView =
     activeView === 'terms' || activeView === 'privacy' || activeView === 'refund';
   const isThankYouView = activeView === 'thankyou';
+  const isPublisherView = activeView === 'publisher' || activeView === 'publisher_register';
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
       <Header />
-      {!isStudent && !isLegalView && !isThankYouView && <NotificationAdBanner />}
+      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && <NotificationAdBanner />}
 
       <main className="flex-1 w-full min-w-0">
         <ErrorBoundary>
@@ -57,6 +68,14 @@ const MainContent: React.FC = () => {
             <LegalPolicyPage policyKey={activeView} />
           ) : isThankYouView ? (
             <PayHereReturnPage />
+          ) : activeView === 'publisher_register' ? (
+            <Suspense fallback={<AdminLoadingFallback />}>
+              <PublisherRegisterPage />
+            </Suspense>
+          ) : isPublisherView ? (
+            <Suspense fallback={<AdminLoadingFallback />}>
+              <PublisherPortalPage />
+            </Suspense>
           ) : isStudent ? (
             <StudentDashboard />
           ) : (
@@ -104,14 +123,14 @@ const MainContent: React.FC = () => {
         </ErrorBoundary>
       </main>
 
-      {(!isStudent || isLegalView || isThankYouView || activeView === 'support') && <Footer />}
+      {(!isStudent || isLegalView || isThankYouView || isPublisherView || activeView === 'support') && <Footer />}
 
       {/* Global Modals, Live Chat & Notifications */}
       <AuthModal />
       <PackagePurchaseModal />
       <NotificationToast />
-      <StudentSupportChatWidget />
-      {!isStudent && !isLegalView && !isThankYouView && activeView !== 'support' && <PopupAdModal />}
+      {!isPublisherView && <StudentSupportChatWidget />}
+      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && activeView !== 'support' && <PopupAdModal />}
     </div>
   );
 };

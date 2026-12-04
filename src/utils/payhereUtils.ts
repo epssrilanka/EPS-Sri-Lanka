@@ -123,7 +123,7 @@ export function sanitizePayHereUrl(rawInput: string): string {
   return parsePayHereLinkOrCode(rawInput).normalizedUrl;
 }
 
-export function getCheckoutPackageDisplayName(tier: CheckoutPackageSelection): string {
+export function getCheckoutPackageDisplayName(tier: CheckoutPackageSelection | string): string {
   switch (tier) {
     case 'silver':
       return 'Silver Package';
@@ -267,12 +267,16 @@ export function matchPayHereLinksForCheckout(
 }
 
 export const PENDING_PAYHERE_SESSION_KEY = 'eps_pending_payhere_checkout';
+export const PENDING_PAYHERE_INTENT_COOKIE = 'eps_pending_payhere_intent';
 
 export interface PendingPayHereCheckoutContext {
   intentToken?: string;
   packageTier: CheckoutPackageSelection;
   packageName: string;
   amount: number;
+  originalAmount?: number;
+  discountAmount?: number;
+  promoCode?: string;
   linkId: string;
   linkTitle: string;
   payId?: string;
@@ -282,4 +286,42 @@ export interface PendingPayHereCheckoutContext {
   nic?: string;
   city?: string;
   startedAt: string;
+}
+
+export function setPendingPayHereIntentCookie(intentToken: string): void {
+  if (!intentToken || typeof document === 'undefined') return;
+  try {
+    const secureAttr = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${PENDING_PAYHERE_INTENT_COOKIE}=${encodeURIComponent(intentToken)}; Path=/; Max-Age=3600; SameSite=Lax${secureAttr}`;
+  } catch {
+    // Ignore cookie restrictions
+  }
+}
+
+export function getPendingPayHereIntentCookie(): string {
+  if (typeof document === 'undefined') return '';
+  try {
+    const parts = (document.cookie || '').split(';');
+    for (const part of parts) {
+      const idx = part.indexOf('=');
+      if (idx === -1) continue;
+      const key = part.slice(0, idx).trim();
+      if (key === PENDING_PAYHERE_INTENT_COOKIE) {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      }
+    }
+  } catch {
+    // Ignore cookie parse errors
+  }
+  return '';
+}
+
+export function clearPendingPayHereIntentCookie(): void {
+  if (typeof document === 'undefined') return;
+  try {
+    const secureAttr = window.location.protocol === 'https:' ? '; Secure' : '';
+    document.cookie = `${PENDING_PAYHERE_INTENT_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax${secureAttr}`;
+  } catch {
+    // Ignore cookie restrictions
+  }
 }

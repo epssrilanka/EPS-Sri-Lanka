@@ -13,6 +13,7 @@ import JSZip from 'jszip';
 import { attachSupportChatServer } from './serverChat';
 import { attachDictionaryServer } from './serverDictionary';
 import {
+  createPayHereCheckoutSession,
   handleAdminPayHereMerchantApi,
   processPayHereNotification,
   verifyPayHerePaymentAndActivate,
@@ -1608,6 +1609,33 @@ async function createApp() {
       res.status(500).json({ ok: false, error: 'PayHere Merchant API proxy error' });
     }
   });
+
+  app.post(
+    '/api/payhere/create-checkout-session',
+    payHereParsers,
+    async (req: express.Request, res: express.Response) => {
+      try {
+        const rawBody =
+          req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+        const result = await createPayHereCheckoutSession(rawBody, {
+          PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+          PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+          PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+          PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+          PAYHERE_ENV: process.env.PAYHERE_ENV,
+          VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+          SUPABASE_URL: process.env.SUPABASE_URL,
+          VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+          SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(result.status).json(result.body);
+      } catch {
+        res.status(500).json({ ok: false, error: 'Failed to create PayHere checkout session' });
+      }
+    }
+  );
 
   // 1. Inspect Google Drive ZIP, Drive Folder, or direct ZIP archive via HTTP Range (Audio Clips)
   app.get('/api/zip-tracks', async (req, res) => {

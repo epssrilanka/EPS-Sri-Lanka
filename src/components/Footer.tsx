@@ -165,6 +165,40 @@ export const Footer: React.FC = () => {
                   Support &amp; පැමිණිලි
                 </a>
               </li>
+              <li>
+                <a
+                  href="/publisher"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    setActiveView('publisher');
+                  }}
+                  className={`inline-block transition-colors hover:underline underline-offset-4 ${
+                    activeView === 'publisher'
+                      ? 'text-amber-300 font-bold'
+                      : 'text-slate-200 hover:text-white'
+                  }`}
+                >
+                  Content Creator / Publisher Login
+                </a>
+              </li>
+              <li>
+                <a
+                  href="/publisher/register"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    setActiveView('publisher_register');
+                  }}
+                  className={`inline-block transition-colors hover:underline underline-offset-4 ${
+                    activeView === 'publisher_register'
+                      ? 'text-amber-300 font-bold'
+                      : 'text-slate-200 hover:text-white'
+                  }`}
+                >
+                  Become a Creator / Join Affiliate
+                </a>
+              </li>
             </ul>
           </div>
         </div>

@@ -489,6 +489,9 @@ export async function verifyPayHerePaymentAndActivate(
         package_tier: intentData.package_tier || packageTier || null,
         package_valid_until: intentData.package_valid_until || null,
         paid_at: intentData.paid_at || null,
+        promo_code: intentData.promo_code || null,
+        original_amount: intentData.original_amount ?? null,
+        discount_amount: intentData.discount_amount ?? null,
         is_new_student: Boolean(intentData.is_new_student),
         initial_password: intentData.initial_password || null,
         reason: intentData.reason || null,
@@ -638,12 +641,177 @@ export async function verifyPayHerePaymentAndActivate(
       package_tier: actData.package_tier || packageTier || null,
       package_valid_until: actData.package_valid_until || null,
       paid_at: actData.paid_at || null,
+      promo_code: actData.promo_code || null,
+      original_amount: actData.original_amount ?? null,
+      discount_amount: actData.discount_amount ?? null,
       is_new_student: Boolean(actData.is_new_student),
       initial_password: actData.initial_password || null,
       reason: actData.reason || null,
     },
   };
 }
+
+/**
+ * Generates a signed PayHere Checkout API session (with server-computed MD5 hash)
+ * when PAYHERE_MERCHANT_ID and PAYHERE_MERCHANT_SECRET are configured.
+ * Supports Promo Code server-side price validation so students pay the exact discounted amount.
+ */
+export async function createPayHereCheckoutSession(
+  rawBody: Record<string, unknown>,
+  env: PayHereEnv = {}
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const merchantId = (env.PAYHERE_MERCHANT_ID || '').trim();
+  const merchantSecret = (env.PAYHERE_MERCHANT_SECRET || '').trim();
+
+  if (!merchantId || !merchantSecret) {
+    return {
+      status: 200,
+      body: { ok: true, mode: 'not_configured', configured: false },
+    };
+  }
+
+  const str = (k: string) => (typeof rawBody[k] === 'string' ? (rawBody[k] as string).trim() : '');
+  const packageTier = str('packageTier') || str('package_tier');
+  const fullName = str('fullName') || str('full_name') || 'EPS Student';
+  const whatsapp = str('whatsapp');
+  const email = str('email') || 'student@epssrilanka.lk';
+  const nic = str('nic');
+  const city = str('city') || 'Colombo';
+  const promoCode = str('promoCode') || str('promo_code');
+  const origin = str('origin').replace(/\/+$/, '');
+  const intentToken = str('intentToken') || str('intent_token') || `PHINT-${Date.now()}`;
+  const rawBaseAmount = Number(rawBody.baseAmount ?? rawBody.amount ?? 0);
+
+  if (!['silver', 'gold', 'premium', 'video_course'].includes(packageTier) || !whatsapp) {
+    return {
+      status: 400,
+      body: { ok: false, error: 'packageTier සහ whatsapp අනිවාර්ය වේ.' },
+    };
+  }
+
+  let finalAmount = Number.isFinite(rawBaseAmount) && rawBaseAmount > 0 ? rawBaseAmount : 0;
+  let originalAmount = finalAmount;
+  let discountAmount = 0;
+  let publisherId: string | null = null;
+  let verifiedPromoCode: string | null = null;
+
+  if (promoCode) {
+    const promoRes = await callSupabaseRpc(env, 'validate_promo_code_for_checkout', {
+      p_promo_code: promoCode,
+      p_package_tier: packageTier,
+      p_base_price: finalAmount > 0 ? finalAmount : null,
+    });
+    const pData = (promoRes.data && typeof promoRes.data === 'object' ? promoRes.data : {}) as Record<
+      string,
+      unknown
+    >;
+    if (!promoRes.ok || !pData.valid) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: (typeof pData.error === 'string' && pData.error) || 'වලංගු නොවන Promo Code එකකි.',
+        },
+      };
+    }
+    verifiedPromoCode = String(pData.promo_code || promoCode).toUpperCase();
+    publisherId = typeof pData.publisher_id === 'string' ? pData.publisher_id : null;
+    originalAmount = Number(pData.original_amount ?? originalAmount);
+    discountAmount = Number(pData.discount_amount ?? 0);
+    finalAmount = Number(pData.final_amount ?? finalAmount);
+  }
+
+  if (!Number.isFinite(finalAmount) || finalAmount <= 0) {
+    return {
+      status: 400,
+      body: { ok: false, error: 'වලංගු ගෙවීම් මුදලක් නොමැත.' },
+    };
+  }
+
+  const amountFormatted = finalAmount.toFixed(2);
+  const orderId = str('orderId') || `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  const currency = 'LKR';
+  const secretHash = md5Hex(merchantSecret).toUpperCase();
+  const hash = md5Hex(merchantId + orderId + amountFormatted + currency + secretHash).toUpperCase();
+
+  // Register intent on Supabase before redirecting student
+  await callSupabaseRpc(env, 'register_payhere_checkout_intent', {
+    p_intent_token: intentToken,
+    p_full_name: fullName,
+    p_whatsapp: whatsapp,
+    p_email: email || null,
+    p_nic: nic || null,
+    p_city: city || null,
+    p_package_tier: packageTier,
+    p_amount: finalAmount,
+    p_link_id: null,
+    p_link_title: `PayHere Checkout (${packageTier.toUpperCase()})`,
+    p_pay_id: null,
+    p_promo_code: verifiedPromoCode,
+    p_publisher_id: publisherId,
+    p_original_amount: originalAmount,
+    p_discount_amount: discountAmount,
+  });
+
+  const nameParts = fullName.split(/\s+/).filter(Boolean);
+  const firstName = nameParts[0] || 'EPS';
+  const lastName = nameParts.slice(1).join(' ') || 'Student';
+  const itemLabelMap: Record<string, string> = {
+    silver: 'EPS Sri Lanka - Silver Package',
+    gold: 'EPS Sri Lanka - Gold Package',
+    premium: 'EPS Sri Lanka - Premium Package',
+    video_course: 'EPS Sri Lanka - 60-Lesson Video Package',
+  };
+
+  const baseReturnUrl = origin ? `${origin}/thankyou` : '/thankyou';
+  const returnParams = new URLSearchParams({
+    intent: intentToken,
+    order_id: orderId,
+    tier: packageTier,
+    amount: amountFormatted,
+  });
+  const notifyUrl = origin ? `${origin}/api/payhere/notify` : '/api/payhere/notify';
+  const baseUrl = getPayHereApiBaseUrl(env);
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      mode: 'checkout_form',
+      configured: true,
+      checkoutUrl: `${baseUrl}/pay/checkout`,
+      intentToken,
+      orderId,
+      finalAmount,
+      originalAmount,
+      discountAmount,
+      promoCode: verifiedPromoCode,
+      fields: {
+        merchant_id: merchantId,
+        return_url: `${baseReturnUrl}?${returnParams.toString()}`,
+        cancel_url: `${baseReturnUrl}?intent=${encodeURIComponent(intentToken)}&status_code=-1`,
+        notify_url: notifyUrl,
+        order_id: orderId,
+        items: verifiedPromoCode
+          ? `${itemLabelMap[packageTier] || packageTier} (Promo: ${verifiedPromoCode})`
+          : itemLabelMap[packageTier] || packageTier,
+        currency,
+        amount: amountFormatted,
+        first_name: firstName,
+        last_name: lastName,
+        email,
+        phone: whatsapp,
+        address: city || 'Sri Lanka',
+        city: city || 'Colombo',
+        country: 'Sri Lanka',
+        custom_1: intentToken,
+        custom_2: packageTier,
+        hash,
+      },
+    },
+  };
+}
+
 
 /**
  * Admin-Only Proxy for PayHere Merchant APIs:
