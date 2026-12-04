@@ -133,29 +133,43 @@ export async function openOrCreateStudentSessionDirect(
     unreadForStudent: 0,
   };
 
-  await supabase.from('support_chat_sessions').upsert({
-    id: newSession.id,
-    student_id: newSession.studentId,
-    student_name: newSession.studentName,
-    student_username: newSession.studentUsername,
-    student_email: newSession.studentEmail || null,
-    student_whatsapp: newSession.studentWhatsapp || null,
-    student_package_tier: newSession.studentPackageTier,
-    has_video_package: newSession.hasVideoPackageAccess,
-    status: 'active',
-    started_at: newSession.startedAt,
-    student_is_online: true,
-    student_last_seen_at: nowIso,
-    admin_is_online: false,
-    admin_last_seen_at: nowIso,
-    unread_for_admin: 0,
-    unread_for_student: 0,
-  });
+  const { data: upsertedRow, error } = await supabase
+    .from('support_chat_sessions')
+    .upsert({
+      id: newSession.id,
+      student_id: newSession.studentId,
+      student_name: newSession.studentName,
+      student_username: newSession.studentUsername,
+      student_email: newSession.studentEmail || null,
+      student_whatsapp: newSession.studentWhatsapp || null,
+      student_package_tier: newSession.studentPackageTier,
+      has_video_package: newSession.hasVideoPackageAccess,
+      status: 'active',
+      started_at: newSession.startedAt,
+      student_is_online: true,
+      student_last_seen_at: nowIso,
+      admin_is_online: false,
+      admin_last_seen_at: nowIso,
+      unread_for_admin: 0,
+      unread_for_student: 0,
+    })
+    .select('*')
+    .maybeSingle();
 
-  return { session: newSession, messages: [] };
+  if (error) {
+    const retry = await fetchStudentSnapshotDirect(user.id);
+    if (retry.session) return retry;
+    throw new Error(error.message || 'Failed to create support session');
+  }
+
+  return {
+    session: upsertedRow ? mapSessionRow(upsertedRow as Record<string, unknown>) : newSession,
+    messages: [],
+  };
 }
 
 export async function sendChatMessageDirect(params: {
+  id?: string;
   sessionId: string;
   senderRole: 'student' | 'admin';
   senderId: string;
@@ -166,7 +180,7 @@ export async function sendChatMessageDirect(params: {
   attachmentData?: string;
 }): Promise<SupportChatMessage | null> {
   const cleanMsg = params.message.trim().slice(0, 2000);
-  const msgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const msgId = params.id || `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const nowIso = new Date().toISOString();
 
   const msg: SupportChatMessage = {
@@ -183,23 +197,37 @@ export async function sendChatMessageDirect(params: {
     createdAt: nowIso,
   };
 
-  const { error } = await supabase.from('support_chat_messages').insert({
-    id: msg.id,
-    session_id: msg.sessionId,
-    sender_role: msg.senderRole,
-    sender_id: msg.senderId,
-    sender_name: msg.senderName,
-    message: msg.message,
-    attachment_name: msg.attachmentName || null,
-    attachment_type: msg.attachmentType || null,
-    attachment_data: msg.attachmentData || null,
-    delivery_status: 'sent',
-    created_at: msg.createdAt,
-  });
+  const { error } = await supabase.from('support_chat_messages').upsert(
+    {
+      id: msg.id,
+      session_id: msg.sessionId,
+      sender_role: msg.senderRole,
+      sender_id: msg.senderId,
+      sender_name: msg.senderName,
+      message: msg.message,
+      attachment_name: msg.attachmentName || null,
+      attachment_type: msg.attachmentType || null,
+      attachment_data: msg.attachmentData || null,
+      delivery_status: 'sent',
+      created_at: msg.createdAt,
+    },
+    { onConflict: 'id', ignoreDuplicates: true }
+  );
 
   if (error) {
     return null;
   }
+
+  const { data: sessRow } = await supabase
+    .from('support_chat_sessions')
+    .select('unread_for_admin, unread_for_student')
+    .eq('id', params.sessionId)
+    .maybeSingle();
+
+  const nextUnreadAdmin =
+    params.senderRole === 'student' ? Number(sessRow?.unread_for_admin || 0) + 1 : undefined;
+  const nextUnreadStudent =
+    params.senderRole === 'admin' ? Number(sessRow?.unread_for_student || 0) + 1 : undefined;
 
   await supabase
     .from('support_chat_sessions')
@@ -207,8 +235,16 @@ export async function sendChatMessageDirect(params: {
       last_message_text: cleanMsg || (params.attachmentName ? `📎 ${params.attachmentName}` : 'Attachment'),
       last_message_at: nowIso,
       ...(params.senderRole === 'student'
-        ? { student_is_online: true, student_last_seen_at: nowIso }
-        : { admin_is_online: true, admin_last_seen_at: nowIso }),
+        ? {
+            student_is_online: true,
+            student_last_seen_at: nowIso,
+            ...(nextUnreadAdmin !== undefined ? { unread_for_admin: nextUnreadAdmin } : {}),
+          }
+        : {
+            admin_is_online: true,
+            admin_last_seen_at: nowIso,
+            ...(nextUnreadStudent !== undefined ? { unread_for_student: nextUnreadStudent } : {}),
+          }),
     })
     .eq('id', params.sessionId);
 

@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { supabase } from '../lib/supabase';
 import type {
   SupportChatFeedback,
   SupportChatMessage,
@@ -231,6 +232,32 @@ export function useAdminSupportChat(options: {
     }, 3500);
     return () => clearInterval(poll);
   }, [enabled, isConnected, fetchAdminBootstrap]);
+
+  // Supabase Realtime sync layer so even direct-Supabase fallback messages from phones appear immediately
+  useEffect(() => {
+    if (!enabled) return;
+    const channel = supabase
+      .channel('admin-support-chat-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'support_chat_sessions' },
+        () => {
+          void fetchAdminBootstrap();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'support_chat_messages' },
+        () => {
+          void fetchAdminBootstrap();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [enabled, fetchAdminBootstrap]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -494,8 +521,29 @@ export function useAdminSupportChat(options: {
 
     connect();
 
+    const handleResumeAdminSync = () => {
+      if (disposed || document.visibilityState === 'hidden') return;
+      void fetchAdminBootstrap();
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        retryAttempt = 0;
+        connect();
+      }
+    };
+
+    window.addEventListener('online', handleResumeAdminSync);
+    window.addEventListener('focus', handleResumeAdminSync);
+    document.addEventListener('visibilitychange', handleResumeAdminSync);
+
     return () => {
       disposed = true;
+      window.removeEventListener('online', handleResumeAdminSync);
+      window.removeEventListener('focus', handleResumeAdminSync);
+      document.removeEventListener('visibilitychange', handleResumeAdminSync);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       if (wsRef.current) {
@@ -503,7 +551,7 @@ export function useAdminSupportChat(options: {
         wsRef.current = null;
       }
     };
-  }, [enabled, adminId, markSessionRead, setNotification]);
+  }, [enabled, adminId, markSessionRead, setNotification, fetchAdminBootstrap]);
 
   // Automatically select first available session when sessions change
   useEffect(() => {
@@ -542,24 +590,9 @@ export function useAdminSupportChat(options: {
         }
       }
 
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(
-          JSON.stringify({
-            type: 'message:send',
-            sessionId,
-            message: clean,
-            senderId: adminId || 'admin',
-            senderName: adminName || 'EPS Sri Lanka Support',
-            attachmentName: uploadedAtt?.attachmentName,
-            attachmentType: uploadedAtt?.attachmentType,
-            attachmentData: uploadedAtt?.attachmentData,
-          })
-        );
-        return;
-      }
+      const clientMsgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-      // HTTP REST + Direct Supabase fallback when WS isn't open
+      // Authoritative HTTP REST send (persists to DB + pushes instantaneously to student WS)
       let savedMessage: SupportChatMessage | null = null;
       try {
         const res = await fetch('/api/chat/message/send', {
@@ -569,6 +602,7 @@ export function useAdminSupportChat(options: {
             'x-admin-id': adminId || 'admin_master',
           },
           body: JSON.stringify({
+            id: clientMsgId,
             senderRole: 'admin',
             sessionId,
             senderId: adminId || 'admin_master',
@@ -589,6 +623,7 @@ export function useAdminSupportChat(options: {
 
       if (!savedMessage) {
         savedMessage = await sendChatMessageDirect({
+          id: clientMsgId,
           sessionId,
           senderRole: 'admin',
           senderId: adminId || 'admin_master',

@@ -35,6 +35,12 @@ import {
   sanitizePayHereUrl,
 } from '../utils/payhereUtils';
 import {
+  buildIdentifierCandidates,
+  buildPasswordCandidates,
+  cleanAuthText,
+  normalizeSriLankanPhone,
+} from '../utils/authInput';
+import {
   INITIAL_BANK_SETTINGS,
   INITIAL_QUESTIONS,
   INITIAL_USERS,
@@ -422,25 +428,44 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 const AUTH_SESSION_KEY = 'eps_auth_session';
+const memorySessionFallback = new Map<string, string>();
 
 const setSessionItem = (key: string, value: string) => {
+  memorySessionFallback.set(key, value);
   try {
     window.sessionStorage.setItem(key, value);
   } catch {}
+  if (key === AUTH_SESSION_KEY) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {}
+  }
 };
 
 const getSessionItem = (key: string): string | null => {
   try {
-    return window.sessionStorage.getItem(key);
-  } catch {
-    return null;
+    const val = window.sessionStorage.getItem(key);
+    if (val !== null) return val;
+  } catch {}
+  if (key === AUTH_SESSION_KEY) {
+    try {
+      const lsVal = window.localStorage.getItem(key);
+      if (lsVal !== null) return lsVal;
+    } catch {}
   }
+  return memorySessionFallback.get(key) ?? null;
 };
 
 const removeSessionItem = (key: string) => {
+  memorySessionFallback.delete(key);
   try {
     window.sessionStorage.removeItem(key);
   } catch {}
+  if (key === AUTH_SESSION_KEY) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {}
+  }
 };
 
 // Enforce package validity date -> downgrade expired paid packages to 'free'
@@ -2409,7 +2434,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const legacyKeys: string[] = [];
       for (let i = 0; i < window.localStorage.length; i++) {
         const k = window.localStorage.key(i);
-        if (k && k.startsWith('eps_') && k !== 'eps_device_id' && k !== 'eps_legal_lang' && k !== 'eps_player_volume' && !k.startsWith('eps_watched_')) {
+        if (k && k.startsWith('eps_') && k !== 'eps_device_id' && k !== 'eps_legal_lang' && k !== 'eps_player_volume' && k !== AUTH_SESSION_KEY && !k.startsWith('eps_watched_')) {
           legacyKeys.push(k);
         }
       }
@@ -2613,86 +2638,161 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // ==================== SECURE AUTHENTICATION VIA SUPABASE RPC ====================
+  // ==================== SECURE AUTHENTICATION VIA SERVER API + SUPABASE RPC ====================
+  const applyAdminLoginSuccess = (adminRaw: any, paymentToken?: string | null): LoginResult => {
+    const adminUser: User = {
+      id: adminRaw.id,
+      name: adminRaw.name || 'Administrator',
+      email: '',
+      whatsapp: '',
+      role: 'admin',
+      packageTier: 'premium',
+      packageValidUntil: 'unlimited',
+      username: adminRaw.username,
+      dailyQuestionsSolvedToday: 0,
+      totalQuestionsSolved: 0,
+      lastActiveDate: new Date().toISOString().split('T')[0],
+    };
+    if (paymentToken) {
+      adminPaymentTokenRef.current = paymentToken;
+      setNeedsAdminPaymentUnlock(false);
+    }
+    setCurrentUser(adminUser);
+    setActiveView('admin');
+    setNotification(`සාදරයෙන් පිළිගනිමු, ${adminUser.name}! Admin Panel විවෘත කරන ලදී.`);
+    refreshData();
+    return { success: true };
+  };
+
+  const applyStudentLoginSuccess = async (studentRaw: any): Promise<LoginResult> => {
+    const mapped = mapStudentFromDb(studentRaw);
+    const { user: validStudent, expired } = checkPackageExpired(mapped);
+    if (expired) {
+      try {
+        await supabase
+          .from('students')
+          .update({ package_tier: 'free', package_valid_until: 'expired' })
+          .eq('id', validStudent.id);
+      } catch {
+        // Non-blocking expiry sync
+      }
+    }
+
+    setCurrentUser(validStudent);
+    setUsers((prev) => {
+      const exists = prev.some((u) => u.id === validStudent.id);
+      return exists ? prev.map((u) => (u.id === validStudent.id ? validStudent : u)) : [validStudent, ...prev];
+    });
+    setActiveView('dashboard');
+    setNotification(
+      expired
+        ? `සාදරයෙන් පිළිගනිමු ${validStudent.name}! ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇති බැවින් Free Plan වෙත මාරු වී ඇත.`
+        : `සාදරයෙන් පිළිගනිමු, ${validStudent.name}!`
+    );
+    return { success: true };
+  };
+
   const login = async (identifier: string, password: string): Promise<LoginResult> => {
-    const cleanIdentifier = identifier.trim();
-    const cleanPassword = password;
+    const idCandidates = buildIdentifierCandidates(identifier);
+    const pwCandidates = buildPasswordCandidates(password);
+    const cleanIdentifier = idCandidates[0] || cleanAuthText(identifier);
+    const cleanPassword = pwCandidates[0] || password;
 
     if (!cleanIdentifier || !cleanPassword) {
       return { success: false, error: 'කරුණාකර Username (හෝ NIC/Email) සහ Password ඇතුළත් කරන්න.' };
     }
 
+    // 1. Primary path: Same-origin server auth endpoint (avoids Android/iOS CORS & WebView quirks and executes candidate matching in 1 round-trip)
     try {
-      // 1. Verify against hidden admin_secrets table via RPC
-      const { data: adminRes, error: adminErr } = await supabase.rpc('verify_admin_login', {
-        p_username: cleanIdentifier,
-        p_password: cleanPassword,
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, password }),
+        ...(controller ? { signal: controller.signal } : {}),
       });
+      if (timer) clearTimeout(timer);
 
-      if (!adminErr && adminRes?.success && adminRes?.user) {
-        const adminUser: User = {
-          id: adminRes.user.id,
-          name: adminRes.user.name || 'Administrator',
-          email: '',
-          whatsapp: '',
-          role: 'admin',
-          packageTier: 'premium',
-          packageValidUntil: 'unlimited',
-          username: adminRes.user.username,
-          dailyQuestionsSolvedToday: 0,
-          totalQuestionsSolved: 0,
-          lastActiveDate: new Date().toISOString().split('T')[0],
-        };
-        try {
-          const { data: sessionRes } = await supabase.rpc('admin_create_payment_session', {
-            p_username: adminUser.username || cleanIdentifier,
-            p_password: cleanPassword,
-          });
-          if (sessionRes?.success && typeof sessionRes.token === 'string') {
-            adminPaymentTokenRef.current = sessionRes.token;
-            setNeedsAdminPaymentUnlock(false);
-          }
-        } catch {
-          // Safe fallback before security SQL is executed
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        const apiData = await res.json().catch(() => null);
+        if (apiData?.ok && apiData.role === 'admin' && apiData.user) {
+          return applyAdminLoginSuccess(apiData.user, apiData.adminPaymentToken || null);
         }
-        setCurrentUser(adminUser);
-        setActiveView('admin');
-        setNotification(`සාදරයෙන් පිළිගනිමු, ${adminUser.name}! Admin Panel විවෘත කරන ලදී.`);
-        refreshData();
-        return { success: true };
+        if (apiData?.ok && apiData.role === 'student' && apiData.student) {
+          return await applyStudentLoginSuccess(apiData.student);
+        }
+        if (apiData && apiData.ok === false && apiData.verified === true) {
+          return {
+            success: false,
+            error:
+              apiData.error ||
+              'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
+          };
+        }
       }
+    } catch {
+      // Fallback directly to Supabase RPC when server proxy is unavailable
+    }
 
-      // 2. Verify against hidden student_credentials table via RPC
-      const { data: studentRes, error: studentErr } = await supabase.rpc('verify_student_login', {
-        p_identifier: cleanIdentifier,
-        p_password: cleanPassword,
-      });
-
-      if (!studentErr && studentRes?.success && studentRes?.student) {
-        const mapped = mapStudentFromDb(studentRes.student);
-        const { user: validStudent, expired } = checkPackageExpired(mapped);
-        if (expired) {
-          await supabase
-            .from('students')
-            .update({ package_tier: 'free', package_valid_until: 'expired' })
-            .eq('id', validStudent.id);
-        }
-
-        setCurrentUser(validStudent);
-        setUsers((prev) => {
-          const exists = prev.some((u) => u.id === validStudent.id);
-          return exists ? prev.map((u) => (u.id === validStudent.id ? validStudent : u)) : [validStudent, ...prev];
+    try {
+      // 2. Fallback path: Direct Supabase RPC with smart mobile candidate normalization
+      let sawNetworkError = false;
+      for (const pwTry of pwCandidates.slice(0, 2)) {
+        const { data: adminRes, error: adminErr } = await supabase.rpc('verify_admin_login', {
+          p_username: cleanIdentifier,
+          p_password: pwTry,
         });
-        setActiveView('dashboard');
-        setNotification(
-          expired
-            ? `සාදරයෙන් පිළිගනිමු ${validStudent.name}! ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇති බැවින් Free Plan වෙත මාරු වී ඇත.`
-            : `සාදරයෙන් පිළිගනිමු, ${validStudent.name}!`
-        );
-        return { success: true };
+        if (adminErr) sawNetworkError = true;
+        if (!adminErr && adminRes?.success && adminRes?.user) {
+          let token: string | null = null;
+          try {
+            const { data: sessionRes } = await supabase.rpc('admin_create_payment_session', {
+              p_username: adminRes.user.username || cleanIdentifier,
+              p_password: pwTry,
+            });
+            if (sessionRes?.success && typeof sessionRes.token === 'string') {
+              token = sessionRes.token;
+            }
+          } catch {
+            // Safe fallback before security SQL is executed
+          }
+          return applyAdminLoginSuccess(adminRes.user, token);
+        }
       }
 
-      if (!adminErr && !studentErr) {
+      for (const idTry of idCandidates) {
+        const { data: firstRes, error: firstErr } = await supabase.rpc('verify_student_login', {
+          p_identifier: idTry,
+          p_password: pwCandidates[0],
+        });
+        if (firstErr) {
+          sawNetworkError = true;
+          continue;
+        }
+        if (firstRes?.success && firstRes?.student) {
+          return await applyStudentLoginSuccess(firstRes.student);
+        }
+        // If this identifier exists in DB (error is 'Invalid password'), check remaining mobile password variants only on this identifier
+        if (firstRes?.error === 'Invalid password') {
+          for (let i = 1; i < pwCandidates.length; i++) {
+            const { data: retryRes, error: retryErr } = await supabase.rpc('verify_student_login', {
+              p_identifier: idTry,
+              p_password: pwCandidates[i],
+            });
+            if (!retryErr && retryRes?.success && retryRes?.student) {
+              return await applyStudentLoginSuccess(retryRes.student);
+            }
+          }
+          return {
+            success: false,
+            error: 'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
+          };
+        }
+      }
+
+      if (!sawNetworkError) {
         return {
           success: false,
           error: 'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
@@ -2713,34 +2813,74 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const registerStudent = async (payload: RegisterPayload): Promise<LoginResult> => {
-    const cleanName = payload.name.trim();
-    const cleanNic = payload.nic.trim();
-    const cleanWhatsapp = payload.whatsapp.trim();
-    const cleanEmail = payload.email?.trim() || `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
-    const cleanPassword = payload.password?.trim() || cleanWhatsapp;
+    const cleanName = cleanAuthText(payload.name);
+    const cleanNic = cleanAuthText(payload.nic).replace(/\s+/g, '');
+    const normalizedNic = /^[0-9]{9}[vx]$/i.test(cleanNic) ? cleanNic.toUpperCase() : cleanNic;
+    const cleanWhatsapp = normalizeSriLankanPhone(payload.whatsapp);
+    const cleanEmailRaw = payload.email ? cleanAuthText(payload.email) : '';
+    const cleanEmail = cleanEmailRaw || `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
+    const cleanPassword = payload.password
+      ? normalizeSriLankanPhone(payload.password) || cleanAuthText(payload.password)
+      : cleanWhatsapp;
     const studentId = `user_${Date.now()}`;
 
-    if (!cleanName || !cleanNic || !cleanWhatsapp) {
+    if (!cleanName || !normalizedNic || !cleanWhatsapp) {
       return { success: false, error: 'කරුණාකර නම, NIC අංකය සහ WhatsApp අංකය ඇතුළත් කරන්න.' };
+    }
+
+    const completeRegistration = (studentRow: any): LoginResult => {
+      const newStudent = mapStudentFromDb(studentRow);
+      setUsers((prev) => [newStudent, ...prev]);
+      setCurrentUser(newStudent);
+      setActiveView('dashboard');
+      setNotification(`සාදරයෙන් පිළිගනිමු, ${newStudent.name}! ඔබගේ ගිණුම Supabase ඩේටාබේස් එකේ සුරකින ලදී.`);
+      return { success: true };
+    };
+
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: studentId,
+          name: cleanName,
+          nic: normalizedNic,
+          whatsapp: cleanWhatsapp,
+          email: cleanEmail,
+          password: cleanPassword,
+        }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (timer) clearTimeout(timer);
+
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('application/json')) {
+        const apiData = await res.json().catch(() => null);
+        if (apiData?.ok && apiData.student) {
+          return completeRegistration(apiData.student);
+        }
+        if (apiData && apiData.ok === false && apiData.verified === true && apiData.error) {
+          return { success: false, error: apiData.error };
+        }
+      }
+    } catch {
+      // Fallback directly to Supabase RPC
     }
 
     try {
       const { data, error } = await supabase.rpc('register_student_account', {
         p_id: studentId,
         p_name: cleanName,
-        p_nic: cleanNic,
+        p_nic: normalizedNic,
         p_whatsapp: cleanWhatsapp,
         p_email: cleanEmail,
         p_password: cleanPassword,
       });
 
       if (!error && data?.success && data?.student) {
-        const newStudent = mapStudentFromDb(data.student);
-        setUsers((prev) => [newStudent, ...prev]);
-        setCurrentUser(newStudent);
-        setActiveView('dashboard');
-        setNotification(`සාදරයෙන් පිළිගනිමු, ${newStudent.name}! ඔබගේ ගිණුම Supabase ඩේටාබේස් එකේ සුරකින ලදී.`);
-        return { success: true };
+        return completeRegistration(data.student);
       }
 
       if (!error && data?.error) {

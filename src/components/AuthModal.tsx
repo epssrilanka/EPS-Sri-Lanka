@@ -150,10 +150,10 @@ export const AuthModal: React.FC = () => {
 
         {/* Form Body */}
         {currentTab === 'login' ? (
-          <form onSubmit={handleLoginSubmit} method="post" action="#login" className="p-4 sm:p-6 space-y-4">
-            <div className="space-y-3 text-xs">
+          <form onSubmit={handleLoginSubmit} noValidate className="p-4 sm:p-6 space-y-4">
+            <div className="space-y-3">
               <div>
-                <label htmlFor="auth-login-identifier" className="block font-bold text-slate-700 mb-1">
+                <label htmlFor="auth-login-identifier" className="block text-xs font-bold text-slate-700 mb-1">
                   Username, NIC අංකය, Email හෝ WhatsApp අංකය *
                 </label>
                 <input
@@ -162,18 +162,19 @@ export const AuthModal: React.FC = () => {
                   type="text"
                   autoComplete="username"
                   autoCapitalize="none"
+                  autoCorrect="off"
+                  enterKeyHint="next"
                   spellCheck={false}
-                  required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   placeholder="NIC අංකය, Username හෝ WhatsApp අංකය"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-base sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                 />
               </div>
 
               <div>
                 <div className="flex justify-between items-center mb-1">
-                  <label htmlFor="auth-login-password" className="block font-bold text-slate-700">
+                  <label htmlFor="auth-login-password" className="block text-xs font-bold text-slate-700">
                     මුරපදය (Password / WhatsApp අංකය) *
                   </label>
                 </div>
@@ -183,23 +184,26 @@ export const AuthModal: React.FC = () => {
                     name="password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
-                    required
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    enterKeyHint="done"
+                    spellCheck={false}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="••••••••"
-                    className="w-full px-3.5 py-2.5 pr-10 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                    className="w-full px-3.5 py-2.5 pr-11 rounded-lg border border-slate-300 text-base sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
                     aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 min-w-8 min-h-8 flex items-center justify-center bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer touch-manipulation"
                     tabIndex={-1}
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <span className="text-[10px] text-slate-500 mt-1 block">
+                <span className="text-[11px] text-slate-500 mt-1 block">
                   සිසුන් සඳහා: ඔබගේ NIC අංකය Username ලෙසත් WhatsApp අංකය Password ලෙසත් භාවිතා කළ හැක.
                 </span>
               </div>
@@ -208,7 +212,7 @@ export const AuthModal: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 shadow-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full py-3 sm:py-2.5 px-4 rounded-xl text-sm sm:text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 shadow-xs flex items-center justify-center gap-2 transition-colors cursor-pointer touch-manipulation"
             >
               {isSubmitting ? (
                 <>
@@ -224,25 +228,25 @@ export const AuthModal: React.FC = () => {
             </button>
           </form>
         ) : (
-          <form onSubmit={handleRegisterSubmit} method="post" action="#register" className="p-4 sm:p-6 space-y-4">
-            <div className="space-y-3 text-xs">
+          <form onSubmit={handleRegisterSubmit} noValidate className="p-4 sm:p-6 space-y-4">
+            <div className="space-y-3">
               <div>
-                <label htmlFor="auth-reg-name" className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
+                <label htmlFor="auth-reg-name" className="block text-xs font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
                 <input
                   id="auth-reg-name"
                   name="name"
                   type="text"
                   autoComplete="name"
-                  required
+                  enterKeyHint="next"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="ඔබගේ නම"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-base sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                 />
               </div>
 
               <div>
-                <label htmlFor="auth-reg-nic" className="block font-bold text-slate-700 mb-1">
+                <label htmlFor="auth-reg-nic" className="block text-xs font-bold text-slate-700 mb-1">
                   ජාතික හැඳුනුම්පත් අංකය (NIC - Username ලෙස) *
                 </label>
                 <input
@@ -251,17 +255,18 @@ export const AuthModal: React.FC = () => {
                   type="text"
                   autoComplete="username"
                   autoCapitalize="characters"
+                  autoCorrect="off"
+                  enterKeyHint="next"
                   spellCheck={false}
-                  required
                   value={nic}
                   onChange={(e) => setNic(e.target.value)}
                   placeholder="උදා: 199812345678 හෝ 981234567V"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-base sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                 />
               </div>
 
               <div>
-                <label htmlFor="auth-reg-whatsapp" className="block font-bold text-slate-700 mb-1">
+                <label htmlFor="auth-reg-whatsapp" className="block text-xs font-bold text-slate-700 mb-1">
                   WhatsApp දුරකථන අංකය (Password ලෙස) *
                 </label>
                 <input
@@ -270,26 +275,29 @@ export const AuthModal: React.FC = () => {
                   type="tel"
                   autoComplete="tel"
                   inputMode="tel"
-                  required
+                  enterKeyHint="next"
                   value={whatsapp}
                   onChange={(e) => setWhatsapp(e.target.value)}
                   placeholder="දුරකථන අංකය ඇතුළත් කරන්න"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-base sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                 />
               </div>
 
               <div>
-                <label htmlFor="auth-reg-email" className="block font-bold text-slate-700 mb-1">Email ලිපිනය (විකල්ප)</label>
+                <label htmlFor="auth-reg-email" className="block text-xs font-bold text-slate-700 mb-1">Email ලිපිනය (විකල්ප)</label>
                 <input
                   id="auth-reg-email"
                   name="email"
                   type="email"
                   autoComplete="email"
                   inputMode="email"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  enterKeyHint="done"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@gmail.com"
-                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 text-base sm:text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                 />
               </div>
 
@@ -304,7 +312,7 @@ export const AuthModal: React.FC = () => {
                     setSelectedCheckoutPackage('premium');
                     setActiveModal('checkout');
                   }}
-                  className="mt-2 text-xs font-bold text-white bg-[#092B63] px-3 py-1.5 rounded-lg hover:bg-[#164B9B]"
+                  className="mt-2 text-xs font-bold text-white bg-[#092B63] px-3 py-1.5 rounded-lg hover:bg-[#164B9B] touch-manipulation"
                 >
                   පැකේජ මිලදී ගැනීමේ පිටුවට →
                 </button>
@@ -314,7 +322,7 @@ export const AuthModal: React.FC = () => {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 shadow-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full py-3 sm:py-2.5 px-4 rounded-xl text-sm sm:text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 shadow-xs flex items-center justify-center gap-2 transition-colors cursor-pointer touch-manipulation"
             >
               {isSubmitting ? (
                 <>
