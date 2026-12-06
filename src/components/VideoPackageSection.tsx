@@ -1236,7 +1236,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                       )}
                     </div>
                   </div>
-                ) : shouldRenderIframe ? (
+                ) : shouldRenderIframe && activeVideo.previewUrl ? (
                   <iframe
                     key={activeVideo.previewUrl}
                     src={activeVideo.previewUrl}
@@ -1252,8 +1252,8 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
                       playsInline
                       x-webkit-airplay="allow"
                       preload="metadata"
-                      poster={activeVideo.thumbnailUrl}
-                      src={currentStreamSrc}
+                      poster={activeVideo.thumbnailUrl || undefined}
+                      src={currentStreamSrc || undefined}
                       disablePictureInPicture={!canDownloadPaidContent}
                       onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
                       onClick={triggerPlayPause}

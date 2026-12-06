@@ -352,11 +352,13 @@ export const PaymentSlipPreviewModal: React.FC<PaymentSlipPreviewModalProps> = (
                   style={{ width: `${Math.round(zoom * 100)}%`, maxWidth: `${pg.width * zoom}px` }}
                   className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden"
                 >
-                  <img
-                    src={pg.dataUrl}
-                    alt={`Payment Slip Page ${pg.pageNum}`}
-                    className="w-full h-auto block"
-                  />
+                  {pg.dataUrl && (
+                    <img
+                      src={pg.dataUrl}
+                      alt={`Payment Slip Page ${pg.pageNum}`}
+                      className="w-full h-auto block"
+                    />
+                  )}
                   {pdfPages.length > 1 && (
                     <div className="text-[10px] font-bold text-slate-500 text-center py-1 bg-slate-50 border-t border-slate-100">
                       පිටුව {pg.pageNum} / {pdfPages.length}
@@ -367,7 +369,7 @@ export const PaymentSlipPreviewModal: React.FC<PaymentSlipPreviewModalProps> = (
             </div>
           )}
 
-          {mode === 'image' && (
+          {mode === 'image' && imageSrc && (
             <div className="flex justify-center">
               <img
                 src={imageSrc}

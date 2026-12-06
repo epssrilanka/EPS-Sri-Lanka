@@ -172,6 +172,10 @@ export interface PublisherProfile {
   commissionType: PublisherValueType;
   commissionValue: number;
   payhereFeePercent: number;
+  serviceFeeType: PublisherValueType;
+  serviceFeeValue: number;
+  transactionFeeType: PublisherValueType;
+  transactionFeeValue: number;
   commissionBase: PublisherCommissionBase;
   validFrom?: string;
   validUntil?: string | null;
@@ -215,6 +219,12 @@ export interface PublisherSaleRecord {
   paidAmount: number;
   payhereFeePercent: number;
   payhereFeeAmount: number;
+  serviceFeeType?: PublisherValueType | string;
+  serviceFeeValue?: number;
+  serviceFeeAmount?: number;
+  transactionFeeType?: PublisherValueType | string;
+  transactionFeeValue?: number;
+  transactionFeeAmount?: number;
   netAmount: number;
   commissionType: PublisherValueType | string;
   commissionValue: number;
@@ -535,4 +545,39 @@ export interface SupportTicket {
   packageTier: PackageTier;
   status: 'open' | 'ended';
   createdAt: string;
+}
+
+export type PublisherChatSenderRole = 'publisher' | 'admin';
+
+export interface PublisherChatMessage {
+  id: string;
+  sessionId: string;
+  senderRole: PublisherChatSenderRole;
+  senderName: string;
+  message: string;
+  attachmentName?: string;
+  attachmentType?: string;
+  attachmentData?: string;
+  isRead: boolean;
+  createdAt: string;
+  readAt?: string | null;
+}
+
+export interface PublisherChatSession {
+  id: string;
+  publisherId?: string | null;
+  chatToken?: string;
+  publisherName: string;
+  publisherEmail: string;
+  publisherWhatsapp?: string;
+  promoCode?: string;
+  isApprovedPublisher: boolean;
+  status: 'active' | 'ended';
+  unreadForAdmin: number;
+  unreadForPublisher: number;
+  lastMessageText?: string;
+  lastMessageAt?: string;
+  createdAt: string;
+  updatedAt?: string;
+  publisherDetails?: PublisherProfile | null;
 }

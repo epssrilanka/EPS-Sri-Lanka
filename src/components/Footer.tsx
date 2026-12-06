@@ -58,6 +58,15 @@ export const Footer: React.FC = () => {
               <li>
                 <button
                   type="button"
+                  onClick={() => setActiveView('beginner')}
+                  className="hover:text-white transition-colors cursor-pointer"
+                >
+                  මුල සිට කොරියානු ඉගෙනුම
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={() => setActiveView('ubt_exam')}
                   className="hover:text-white transition-colors cursor-pointer"
                 >

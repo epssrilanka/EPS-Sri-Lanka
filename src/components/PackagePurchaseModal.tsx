@@ -773,9 +773,9 @@ export const PackagePurchaseModal: React.FC = () => {
               >
                 <div className="flex items-center gap-3 border-b border-slate-200 pb-2.5">
                   <div className="w-11 h-11 rounded-lg bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0">
-                    {acc.logoUrl ? (
+                    {acc.logoUrl?.trim() ? (
                       <img
-                        src={acc.logoUrl}
+                        src={acc.logoUrl.trim()}
                         alt={acc.bankName}
                         className="w-full h-full object-contain p-1"
                       />
@@ -845,11 +845,17 @@ export const PackagePurchaseModal: React.FC = () => {
                   </div>
                   <div className="flex justify-center">
                     <div className="p-2.5 bg-white rounded-xl border border-slate-200 shadow-xs">
-                      <img
-                        src={qr.qrCodeUrl}
-                        alt={`${qr.title} QR Code`}
-                        className="w-36 h-36 sm:w-40 sm:h-40 max-w-full object-contain mx-auto"
-                      />
+                      {qr.qrCodeUrl?.trim() ? (
+                        <img
+                          src={qr.qrCodeUrl.trim()}
+                          alt={`${qr.title} QR Code`}
+                          className="w-36 h-36 sm:w-40 sm:h-40 max-w-full object-contain mx-auto"
+                        />
+                      ) : (
+                        <div className="w-36 h-36 sm:w-40 sm:h-40 flex items-center justify-center bg-slate-50 rounded-lg">
+                          <QrCode className="w-12 h-12 text-slate-400" />
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="text-slate-700">
@@ -1073,13 +1079,13 @@ export const PackagePurchaseModal: React.FC = () => {
               {(slipFile || slipRawFile) && (
                 <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    {isPdfSlip ? (
+                    {isPdfSlip || !slipFile ? (
                       <div className="w-10 h-10 rounded border border-emerald-300 bg-white flex items-center justify-center shrink-0">
                         <FileText className="w-5 h-5 text-red-600" />
                       </div>
                     ) : (
                       <img
-                        src={slipFile || ''}
+                        src={slipFile}
                         alt="Slip Preview"
                         className="w-10 h-10 object-cover rounded border shrink-0"
                       />

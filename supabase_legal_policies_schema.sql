@@ -5,12 +5,30 @@
 
 -- 1. Create dedicated legal_policies table storing English & Sinhala documents
 CREATE TABLE IF NOT EXISTS public.legal_policies (
-  id TEXT PRIMARY KEY CHECK (id IN ('terms', 'privacy', 'refund')),
+  id TEXT PRIMARY KEY CHECK (id IN ('terms', 'privacy', 'refund', 'publisher_terms', 'publisher_privacy')),
   path TEXT NOT NULL,
   en_doc JSONB NOT NULL,
   si_doc JSONB NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+DO $$
+DECLARE
+  c_name TEXT;
+BEGIN
+  FOR c_name IN
+    SELECT conname
+    FROM pg_constraint
+    WHERE conrelid = 'public.legal_policies'::regclass
+      AND contype = 'c'
+  LOOP
+    EXECUTE format('ALTER TABLE public.legal_policies DROP CONSTRAINT IF EXISTS %I', c_name);
+  END LOOP;
+  ALTER TABLE public.legal_policies
+    ADD CONSTRAINT legal_policies_id_check
+    CHECK (id IN ('terms', 'privacy', 'refund', 'publisher_terms', 'publisher_privacy'));
+EXCEPTION WHEN undefined_table THEN NULL;
+END $$;
 
 -- 2. Auto-update updated_at timestamp trigger on every Admin save
 CREATE OR REPLACE FUNCTION public.set_legal_policies_updated_at()

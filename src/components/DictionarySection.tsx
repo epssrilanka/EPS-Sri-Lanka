@@ -11,6 +11,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { detectQueryLanguage, getKoreanPronunciation } from '../utils/koreanPronunciation';
+import {
+  classifyDictionaryCategory,
+  isCompleteWordEntry,
+  sanitizeOptionalEnglish,
+} from '../utils/dictionaryAutoSave';
 import { getOrCreateDeviceId } from '../utils/deviceId';
 import type { DictionaryWord } from '../types';
 
@@ -82,6 +87,7 @@ export const DictionarySection: React.FC = () => {
     dictionaryWords,
     dictionaryCategories,
     mergeAutoSavedDictionaryWord,
+    persistSearchedDictionaryWord,
     packages,
     currentUser,
     dailyDictionarySearches,
@@ -100,6 +106,7 @@ export const DictionarySection: React.FC = () => {
 
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [visibleLimit, setVisibleLimit] = useState<number>(60);
   const [limitModalOpen, setLimitModalOpen] = useState(false);
 
   const [liveEntry, setLiveEntry] = useState<LiveDictionaryEntry | null>(null);
@@ -112,6 +119,7 @@ export const DictionarySection: React.FC = () => {
   const lastCountedQueryRef = useRef<string>('');
   const abortControllerRef = useRef<AbortController | null>(null);
   const clientMemoryCacheRef = useRef<Map<string, LiveDictionaryEntry>>(new Map());
+  const committedKoreanRef = useRef<Set<string>>(new Set());
 
   const categories = useMemo(() => {
     const merged = Array.from(
@@ -167,6 +175,15 @@ export const DictionarySection: React.FC = () => {
     });
   }, [dictionaryWords, selectedCategory, searchTerm]);
 
+  useEffect(() => {
+    setVisibleLimit(60);
+  }, [selectedCategory, searchTerm]);
+
+  const displayedWords = useMemo(
+    () => filteredWords.slice(0, visibleLimit),
+    [filteredWords, visibleLimit]
+  );
+
   const isIncompleteTypingFragment = (raw: string): boolean => {
     const q = raw.trim();
     if (!q) return true;
@@ -217,6 +234,82 @@ export const DictionarySection: React.FC = () => {
     return true;
   };
 
+  const ensureResolvedEntrySavedToDb = async (
+    entry: LiveDictionaryEntry,
+    rawQuery: string,
+    serverSavedWord: DictionaryWord | null = null,
+    skipHitPost = false
+  ) => {
+    const cleanKorean = entry.korean.trim();
+    const cleanSinhala = entry.sinhala.trim();
+    const cleanEnglish = sanitizeOptionalEnglish(entry.english);
+    if (!cleanKorean || !cleanSinhala) return;
+
+    if (serverSavedWord) {
+      committedKoreanRef.current.add(cleanKorean.toLowerCase());
+      mergeAutoSavedDictionaryWord(serverSavedWord);
+      return;
+    }
+
+    const kKey = cleanKorean.toLowerCase();
+    const alreadySavedInState = dictionaryWords.some(
+      (w) => w.korean.trim().toLowerCase() === kKey
+    );
+    if (alreadySavedInState || committedKoreanRef.current.has(kKey)) {
+      return;
+    }
+
+    if (!isCompleteWordEntry(cleanKorean, cleanSinhala, cleanEnglish, rawQuery)) {
+      return;
+    }
+
+    if (!skipHitPost) {
+      try {
+        const hitRes = await fetch('/api/dictionary/hit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...entry,
+            korean: cleanKorean,
+            sinhala: cleanSinhala,
+            english: cleanEnglish,
+            category:
+              entry.category || classifyDictionaryCategory(cleanKorean, cleanSinhala, cleanEnglish),
+          }),
+        });
+        const contentType = hitRes.headers.get('content-type') || '';
+        if (hitRes.ok && contentType.includes('application/json')) {
+          const hitData = await hitRes.json();
+          if (hitData?.ok) {
+            if (Array.isArray(hitData.popularWords)) {
+              setPopularWords(hitData.popularWords);
+            }
+            if (hitData.savedWord) {
+              committedKoreanRef.current.add(kKey);
+              mergeAutoSavedDictionaryWord(hitData.savedWord as DictionaryWord);
+              return;
+            }
+          }
+        }
+      } catch {
+        // Fall back to direct Supabase client persistence below
+      }
+    }
+
+    const directSaved = await persistSearchedDictionaryWord({
+      korean: cleanKorean,
+      sinhala: cleanSinhala,
+      pronunciation: entry.pronunciation,
+      english: cleanEnglish,
+      category:
+        entry.category || classifyDictionaryCategory(cleanKorean, cleanSinhala, cleanEnglish),
+      query: rawQuery,
+    });
+    if (directSaved) {
+      committedKoreanRef.current.add(kKey);
+    }
+  };
+
   const runLiveLookup = async (
     rawQuery: string,
     options: { commit?: boolean; forceImmediate?: boolean } = {}
@@ -248,20 +341,26 @@ export const DictionarySection: React.FC = () => {
       setLiveEntry(memCached);
       setIsLookingUp(false);
       setLookupError(false);
-      if (commit && !isIncompleteTypingFragment(clean)) {
-        fetch('/api/dictionary/hit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(memCached),
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
+      if (commit && (forceImmediate || !isIncompleteTypingFragment(clean))) {
+        let hitSavedWord: DictionaryWord | null = null;
+        try {
+          const r = await fetch('/api/dictionary/hit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(memCached),
+          });
+          const ct = r.headers.get('content-type') || '';
+          if (r.ok && ct.includes('application/json')) {
+            const d = await r.json();
             if (d?.ok) {
               if (Array.isArray(d.popularWords)) setPopularWords(d.popularWords);
-              if (d.savedWord) mergeAutoSavedDictionaryWord(d.savedWord);
+              if (d.savedWord) hitSavedWord = d.savedWord as DictionaryWord;
             }
-          })
-          .catch(() => {});
+          }
+        } catch {
+          // Will persist directly via Supabase below
+        }
+        await ensureResolvedEntrySavedToDb(memCached, clean, hitSavedWord, true);
       }
       return;
     }
@@ -382,11 +481,21 @@ export const DictionarySection: React.FC = () => {
       if (controller.signal.aborted) return;
 
       if (resolvedEntry) {
+        if (!resolvedEntry.category) {
+          resolvedEntry = {
+            ...resolvedEntry,
+            category: classifyDictionaryCategory(
+              resolvedEntry.korean,
+              resolvedEntry.sinhala,
+              resolvedEntry.english
+            ),
+          };
+        }
         clientMemoryCacheRef.current.set(normalized, resolvedEntry);
         setLiveEntry(resolvedEntry);
         setLookupError(false);
-        if (commit && savedWord) {
-          mergeAutoSavedDictionaryWord(savedWord);
+        if (commit) {
+          void ensureResolvedEntrySavedToDb(resolvedEntry, clean, savedWord, false);
         }
       } else {
         setLiveEntry(null);
@@ -405,7 +514,7 @@ export const DictionarySection: React.FC = () => {
 
   // Two-phase typing pipeline:
   // 1) Fast 200ms preview (no DB/trending pollution while typing single letters or half-words)
-  // 2) 1100ms settled commit (saves complete word to DB + updates Most Searched Words)
+  // 2) 750ms settled commit (saves complete word to DB + updates Most Searched Words)
   useEffect(() => {
     const clean = searchTerm.trim();
     if (!clean) {
@@ -474,7 +583,7 @@ export const DictionarySection: React.FC = () => {
 
     const commitTimer = setTimeout(() => {
       void runLiveLookup(clean, { commit: true, forceImmediate: false });
-    }, 1100);
+    }, 750);
 
     return () => {
       clearTimeout(previewTimer);
@@ -970,8 +1079,9 @@ export const DictionarySection: React.FC = () => {
                 </p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredWords.map((word) => {
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {displayedWords.map((word) => {
                   const phonetic = getKoreanPronunciation(word.korean);
                   const audioKey = `word_${word.id}`;
                   const exAudioKey = `ex_${word.id}`;
@@ -1068,7 +1178,26 @@ export const DictionarySection: React.FC = () => {
                     </div>
                   );
                 })}
-              </div>
+                </div>
+                {filteredWords.length > visibleLimit && (
+                  <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((prev) => prev + 60)}
+                      className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs transition-colors cursor-pointer"
+                    >
+                      තව වචන පෙන්වන්න (+{Math.min(60, filteredWords.length - visibleLimit)} / ඉතිරි {filteredWords.length - visibleLimit})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit(filteredWords.length)}
+                      className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+                    >
+                      සියල්ලම පෙන්වන්න ({filteredWords.length})
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

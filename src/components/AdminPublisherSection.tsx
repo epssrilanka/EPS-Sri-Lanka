@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { supabase } from '../lib/supabase';
 import {
   CheckoutPackageSelection,
   PublisherCommissionBase,
@@ -12,6 +13,8 @@ import { downloadAdminWithdrawalAuditPdf } from '../utils/publisherPdf';
 import { formatWhatsAppDirectUrl } from '../utils/chatAttachments';
 import { getCheckoutPackageDisplayName } from '../utils/payhereUtils';
 import { openSafeExternalLink } from '../utils/imageUtils';
+import { AdminPublisherChatConsole } from './AdminPublisherChatConsole';
+import { AdminLegalPoliciesEditor } from './AdminLegalPoliciesEditor';
 import {
   AlertTriangle,
   Building2,
@@ -29,6 +32,7 @@ import {
   MessageCircle,
   Plus,
   RefreshCw,
+  Scale,
   Search,
   Share2,
   Tag,
@@ -40,7 +44,7 @@ import {
   X,
 } from 'lucide-react';
 
-type AdminPubSubTab = 'creators' | 'pending' | 'withdrawals' | 'paid';
+type AdminPubSubTab = 'creators' | 'pending' | 'withdrawals' | 'paid' | 'chat' | 'policies';
 
 const PACKAGE_OPTIONS: { id: CheckoutPackageSelection; label: string }[] = [
   { id: 'silver', label: 'Silver Package' },
@@ -91,8 +95,52 @@ function formatDateTime(raw?: string | null): string {
   }
 }
 
+function computeCommissionPreview(params: {
+  grossAmount: number;
+  discountType: PublisherValueType;
+  discountValue: number;
+  commissionType: PublisherValueType;
+  commissionValue: number;
+  commissionBase: PublisherCommissionBase;
+  payhereFeePercent: number;
+  serviceFeeType: PublisherValueType;
+  serviceFeeValue: number;
+  transactionFeeType: PublisherValueType;
+  transactionFeeValue: number;
+  isPayHere: boolean;
+}) {
+  const gross = Math.max(0, Number(params.grossAmount || 0));
+  const discRaw =
+    params.discountType === 'percentage'
+      ? Math.round(gross * (Math.max(0, params.discountValue) / 100) * 100) / 100
+      : Math.min(Math.max(0, params.discountValue), gross);
+  const paid = Math.max(0, Math.round((gross - discRaw) * 100) / 100);
+  const phFee = params.isPayHere
+    ? Math.round(paid * (Math.max(0, params.payhereFeePercent) / 100) * 100) / 100
+    : 0;
+  const svcFee =
+    params.serviceFeeType === 'percentage'
+      ? Math.round(paid * (Math.max(0, params.serviceFeeValue) / 100) * 100) / 100
+      : Math.min(Math.max(0, params.serviceFeeValue), Math.max(0, paid - phFee));
+  const txFee =
+    params.transactionFeeType === 'percentage'
+      ? Math.round(paid * (Math.max(0, params.transactionFeeValue) / 100) * 100) / 100
+      : Math.min(Math.max(0, params.transactionFeeValue), Math.max(0, paid - phFee - svcFee));
+  const net = Math.max(0, Math.round((paid - phFee - svcFee - txFee) * 100) / 100);
+  const base = params.commissionBase === 'paid_amount' ? paid : net;
+  const comm =
+    params.commissionType === 'percentage'
+      ? Math.round(base * (Math.max(0, params.commissionValue) / 100) * 100) / 100
+      : params.commissionBase === 'net_after_gateway'
+      ? Math.min(Math.max(0, params.commissionValue), net)
+      : Math.min(Math.max(0, params.commissionValue), paid);
+  return { gross, discount: discRaw, paid, phFee, svcFee, txFee, net, comm };
+}
+
 export const AdminPublisherSection: React.FC = () => {
   const {
+    currentUser,
+    packages,
     fetchAdminPublishersAndWithdrawals,
     saveAdminPublisher,
     approvePendingPublisher,
@@ -103,6 +151,7 @@ export const AdminPublisherSection: React.FC = () => {
   } = useApp();
 
   const [subTab, setSubTab] = useState<AdminPubSubTab>('creators');
+  const [chatUnreadCount, setChatUnreadCount] = useState(0);
   const [publishers, setPublishers] = useState<PublisherProfile[]>([]);
   const [withdrawals, setWithdrawals] = useState<PublisherWithdrawal[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -119,6 +168,11 @@ export const AdminPublisherSection: React.FC = () => {
   const [appCommValue, setAppCommValue] = useState('10');
   const [appCommBase, setAppCommBase] = useState<PublisherCommissionBase>('net_after_gateway');
   const [appPayHereFee, setAppPayHereFee] = useState('4');
+  const [appServiceFeeType, setAppServiceFeeType] = useState<PublisherValueType>('fixed');
+  const [appServiceFeeValue, setAppServiceFeeValue] = useState('0');
+  const [appTxFeeType, setAppTxFeeType] = useState<PublisherValueType>('fixed');
+  const [appTxFeeValue, setAppTxFeeValue] = useState('0');
+  const [appPreviewPkg, setAppPreviewPkg] = useState<CheckoutPackageSelection>('premium');
   const [appIsLifetime, setAppIsLifetime] = useState(true);
   const [appValidUntil, setAppValidUntil] = useState('');
   const [appAllowedPkgs, setAppAllowedPkgs] = useState<CheckoutPackageSelection[]>([
@@ -157,6 +211,11 @@ export const AdminPublisherSection: React.FC = () => {
   const [fCommissionValue, setFCommissionValue] = useState('10');
   const [fCommissionBase, setFCommissionBase] = useState<PublisherCommissionBase>('net_after_gateway');
   const [fPayHereFee, setFPayHereFee] = useState('4');
+  const [fServiceFeeType, setFServiceFeeType] = useState<PublisherValueType>('fixed');
+  const [fServiceFeeValue, setFServiceFeeValue] = useState('0');
+  const [fTxFeeType, setFTxFeeType] = useState<PublisherValueType>('fixed');
+  const [fTxFeeValue, setFTxFeeValue] = useState('0');
+  const [fPreviewPkg, setFPreviewPkg] = useState<CheckoutPackageSelection>('premium');
   const [fIsLifetime, setFIsLifetime] = useState(true);
   const [fValidUntil, setFValidUntil] = useState('');
   const [fAllowedPkgs, setFAllowedPkgs] = useState<CheckoutPackageSelection[]>([
@@ -198,6 +257,36 @@ export const AdminPublisherSection: React.FC = () => {
     void loadData();
   }, [loadData]);
 
+  // Keep Partner Live Chat unread badge updated in background
+  useEffect(() => {
+    const refreshChatUnread = async () => {
+      try {
+        const { data } = await supabase.rpc('admin_list_publisher_chats', {
+          p_admin_username: currentUser?.username || 'admin',
+          p_session_id: null,
+        });
+        const res = data as { success?: boolean; totalUnread?: number } | null;
+        if (res?.success) {
+          setChatUnreadCount(Number(res.totalUnread || 0));
+        }
+      } catch {}
+    };
+    void refreshChatUnread();
+    const channel = supabase
+      .channel('eps-admin-pub-badge')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'publisher_chat_signals' },
+        () => {
+          void refreshChatUnread();
+        }
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [currentUser?.username]);
+
   const resetForm = () => {
     setEditingPubId(null);
     setFFullName('');
@@ -216,6 +305,11 @@ export const AdminPublisherSection: React.FC = () => {
     setFCommissionValue('10');
     setFCommissionBase('net_after_gateway');
     setFPayHereFee('4');
+    setFServiceFeeType('fixed');
+    setFServiceFeeValue('0');
+    setFTxFeeType('fixed');
+    setFTxFeeValue('0');
+    setFPreviewPkg('premium');
     setFIsLifetime(true);
     setFValidUntil('');
     setFAllowedPkgs(['silver', 'gold', 'premium', 'video_course']);
@@ -247,6 +341,11 @@ export const AdminPublisherSection: React.FC = () => {
     setAppCommValue(String(pub.commissionValue ?? 10));
     setAppCommBase(pub.commissionBase || 'net_after_gateway');
     setAppPayHereFee(String(pub.payhereFeePercent ?? 4));
+    setAppServiceFeeType(pub.serviceFeeType || 'fixed');
+    setAppServiceFeeValue(String(pub.serviceFeeValue ?? 0));
+    setAppTxFeeType(pub.transactionFeeType || 'fixed');
+    setAppTxFeeValue(String(pub.transactionFeeValue ?? 0));
+    setAppPreviewPkg('premium');
     setAppIsLifetime(pub.isLifetime ?? true);
     setAppValidUntil(pub.validUntil ? pub.validUntil.slice(0, 10) : '');
     setAppAllowedPkgs(
@@ -295,6 +394,10 @@ export const AdminPublisherSection: React.FC = () => {
       commissionValue: Number(appCommValue) || 0,
       payhereFeePercent: Number(appPayHereFee) >= 0 ? Number(appPayHereFee) : 4,
       commissionBase: appCommBase,
+      serviceFeeType: appServiceFeeType,
+      serviceFeeValue: Math.max(0, Number(appServiceFeeValue) || 0),
+      transactionFeeType: appTxFeeType,
+      transactionFeeValue: Math.max(0, Number(appTxFeeValue) || 0),
       isLifetime: appIsLifetime,
       validUntil: appIsLifetime ? null : `${appValidUntil}T23:59:59+05:30`,
       allowedPackages: appAllowedPkgs,
@@ -337,6 +440,11 @@ export const AdminPublisherSection: React.FC = () => {
     setFCommissionValue(String(pub.commissionValue));
     setFCommissionBase(pub.commissionBase || 'net_after_gateway');
     setFPayHereFee(String(pub.payhereFeePercent ?? 4));
+    setFServiceFeeType(pub.serviceFeeType || 'fixed');
+    setFServiceFeeValue(String(pub.serviceFeeValue ?? 0));
+    setFTxFeeType(pub.transactionFeeType || 'fixed');
+    setFTxFeeValue(String(pub.transactionFeeValue ?? 0));
+    setFPreviewPkg('premium');
     setFIsLifetime(pub.isLifetime);
     setFValidUntil(pub.validUntil ? pub.validUntil.slice(0, 10) : '');
     setFAllowedPkgs(
@@ -415,6 +523,10 @@ export const AdminPublisherSection: React.FC = () => {
       commissionValue: Number(fCommissionValue) || 0,
       commissionBase: fCommissionBase,
       payhereFeePercent: Number(fPayHereFee) >= 0 ? Number(fPayHereFee) : 4,
+      serviceFeeType: fServiceFeeType,
+      serviceFeeValue: Math.max(0, Number(fServiceFeeValue) || 0),
+      transactionFeeType: fTxFeeType,
+      transactionFeeValue: Math.max(0, Number(fTxFeeValue) || 0),
       isLifetime: fIsLifetime,
       validUntil: fIsLifetime ? null : `${fValidUntil}T23:59:59+05:30`,
       allowedPackages: fAllowedPkgs,
@@ -453,6 +565,10 @@ export const AdminPublisherSection: React.FC = () => {
       commissionValue: pub.commissionValue,
       commissionBase: pub.commissionBase,
       payhereFeePercent: pub.payhereFeePercent,
+      serviceFeeType: pub.serviceFeeType || 'fixed',
+      serviceFeeValue: pub.serviceFeeValue ?? 0,
+      transactionFeeType: pub.transactionFeeType || 'fixed',
+      transactionFeeValue: pub.transactionFeeValue ?? 0,
       isLifetime: pub.isLifetime,
       validUntil: pub.validUntil || null,
       allowedPackages: pub.allowedPackages,
@@ -773,6 +889,39 @@ export const AdminPublisherSection: React.FC = () => {
             <FileText className="w-3.5 h-3.5" />
             <span>මුදල් ගෙවූ පබ්ලිෂර් ලැයිස්තුව ({completedWithdrawals.length})</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('chat')}
+            className={`px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors ${
+              subTab === 'chat'
+                ? 'bg-[#092B63] text-white'
+                : chatUnreadCount > 0
+                ? 'bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <MessageCircle className="w-3.5 h-3.5" />
+            <span>Partner Live Chat</span>
+            {chatUnreadCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black">
+                {chatUnreadCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSubTab('policies')}
+            className={`px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer transition-colors ${
+              subTab === 'policies'
+                ? 'bg-[#092B63] text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            <Scale className="w-3.5 h-3.5" />
+            <span>Publisher Policies (Terms &amp; Privacy)</span>
+          </button>
         </div>
       </div>
 
@@ -1024,12 +1173,177 @@ export const AdminPublisherSection: React.FC = () => {
                     onChange={(e) => setFCommissionBase(e.target.value as PublisherCommissionBase)}
                     className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
                   >
-                    <option value="net_after_gateway">PayHere 4% අඩු කළ පසු</option>
+                    <option value="net_after_gateway">PayHere, Service &amp; Tx ගාස්තු අඩු කළ පසු</option>
                     <option value="paid_amount">මුළු ගෙවූ මුදල මත</option>
                   </select>
                 </div>
               </div>
             </div>
+
+            {/* Service Fee & Transaction Fee Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 bg-blue-50/40 border border-blue-200 rounded-2xl p-4">
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">
+                  සේවා ගාස්තුව (Service Fee — % හෝ රු.)
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={fServiceFeeType}
+                    onChange={(e) => setFServiceFeeType(e.target.value as PublisherValueType)}
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                  >
+                    <option value="fixed">රු.</option>
+                    <option value="percentage">%</option>
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={fServiceFeeValue}
+                    onChange={(e) => setFServiceFeeValue(e.target.value)}
+                    placeholder="0"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold tabular-nums"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  කොමිස් ගණනයට පෙර සෑම ගෙවීමකින්ම අඩු වන සේවා ගාස්තුව.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">
+                  ගනුදෙනු ගාස්තුව (Transaction Fee — % හෝ රු.)
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    value={fTxFeeType}
+                    onChange={(e) => setFTxFeeType(e.target.value as PublisherValueType)}
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                  >
+                    <option value="fixed">රු.</option>
+                    <option value="percentage">%</option>
+                  </select>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={fTxFeeValue}
+                    onChange={(e) => setFTxFeeValue(e.target.value)}
+                    placeholder="0"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold tabular-nums"
+                  />
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  කොමිස් ගණනයට පෙර සෑම ගෙවීමකින්ම අඩු වන ගනුදෙනු ගාස්තුව.
+                </p>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-800 mb-1">
+                  පෙරදසුන් පැකේජය (Fee Preview Package)
+                </label>
+                <select
+                  value={fPreviewPkg}
+                  onChange={(e) => setFPreviewPkg(e.target.value as CheckoutPackageSelection)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                >
+                  {PACKAGE_OPTIONS.map((opt) => {
+                    const priceMap: Record<CheckoutPackageSelection, number> = {
+                      silver: packages.find((p) => p.tier === 'silver')?.discountedPrice ?? 1500,
+                      gold: packages.find((p) => p.tier === 'gold')?.discountedPrice ?? 4500,
+                      premium: packages.find((p) => p.tier === 'premium')?.discountedPrice ?? 6000,
+                      video_course: 5000,
+                    };
+                    return (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label} (රු. {priceMap[opt.id].toLocaleString()})
+                      </option>
+                    );
+                  })}
+                </select>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  පහළින් සජීවී ගාස්තු හා කොමිස් ගණනය නරඹන්න.
+                </p>
+              </div>
+            </div>
+
+            {/* Live Commission & Fee Deduction Preview Calculator */}
+            {(() => {
+              const priceMap: Record<CheckoutPackageSelection, number> = {
+                silver: packages.find((p) => p.tier === 'silver')?.discountedPrice ?? 1500,
+                gold: packages.find((p) => p.tier === 'gold')?.discountedPrice ?? 4500,
+                premium: packages.find((p) => p.tier === 'premium')?.discountedPrice ?? 6000,
+                video_course: 5000,
+              };
+              const gross = priceMap[fPreviewPkg] ?? 6000;
+              const phSim = computeCommissionPreview({
+                grossAmount: gross,
+                discountType: fDiscountType,
+                discountValue: Number(fDiscountValue) || 0,
+                commissionType: fCommissionType,
+                commissionValue: Number(fCommissionValue) || 0,
+                commissionBase: fCommissionBase,
+                payhereFeePercent: Number(fPayHereFee) >= 0 ? Number(fPayHereFee) : 4,
+                serviceFeeType: fServiceFeeType,
+                serviceFeeValue: Number(fServiceFeeValue) || 0,
+                transactionFeeType: fTxFeeType,
+                transactionFeeValue: Number(fTxFeeValue) || 0,
+                isPayHere: true,
+              });
+              const bankSim = computeCommissionPreview({
+                grossAmount: gross,
+                discountType: fDiscountType,
+                discountValue: Number(fDiscountValue) || 0,
+                commissionType: fCommissionType,
+                commissionValue: Number(fCommissionValue) || 0,
+                commissionBase: fCommissionBase,
+                payhereFeePercent: Number(fPayHereFee) >= 0 ? Number(fPayHereFee) : 4,
+                serviceFeeType: fServiceFeeType,
+                serviceFeeValue: Number(fServiceFeeValue) || 0,
+                transactionFeeType: fTxFeeType,
+                transactionFeeValue: Number(fTxFeeValue) || 0,
+                isPayHere: false,
+              });
+              return (
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] tabular-nums">
+                  <div className="bg-white rounded-xl border border-indigo-200 p-3 space-y-1">
+                    <div className="font-black text-indigo-900">
+                      PayHere Online Preview ({getCheckoutPackageDisplayName(fPreviewPkg)})
+                    </div>
+                    <div className="text-slate-600">
+                      Original: <strong>රු. {phSim.gross.toLocaleString()}</strong> → Student Paid:{' '}
+                      <strong>රු. {phSim.paid.toLocaleString()}</strong>
+                    </div>
+                    <div className="text-rose-700">
+                      PayHere ({fPayHereFee || 0}%): -රු. {phSim.phFee.toLocaleString()} · Service: -රු.{' '}
+                      {phSim.svcFee.toLocaleString()} · Tx: -රු. {phSim.txFee.toLocaleString()}
+                    </div>
+                    <div className="font-black text-emerald-700">
+                      Net Base: රු. {phSim.net.toLocaleString()} ⇒ Creator කොමිස්: +රු.{' '}
+                      {phSim.comm.toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div className="bg-white rounded-xl border border-emerald-200 p-3 space-y-1">
+                    <div className="font-black text-emerald-900">
+                      Bank Deposit / LankaQR Preview ({getCheckoutPackageDisplayName(fPreviewPkg)})
+                    </div>
+                    <div className="text-slate-600">
+                      Original: <strong>රු. {bankSim.gross.toLocaleString()}</strong> → Student Paid:{' '}
+                      <strong>රු. {bankSim.paid.toLocaleString()}</strong>
+                    </div>
+                    <div className="text-rose-700">
+                      PayHere: රු. 0 · Service: -රු. {bankSim.svcFee.toLocaleString()} · Tx: -රු.{' '}
+                      {bankSim.txFee.toLocaleString()}
+                    </div>
+                    <div className="font-black text-emerald-700">
+                      Net Base: රු. {bankSim.net.toLocaleString()} ⇒ Creator කොමිස්: +රු.{' '}
+                      {bankSim.comm.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               {/* Validity */}
@@ -1240,7 +1554,7 @@ export const AdminPublisherSection: React.FC = () => {
                     </div>
 
                     {/* Terms & Bank Snapshot */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
                       <div>
                         <span className="text-[10px] text-slate-500 block">සිසු වට්ටම</span>
                         <span className="font-black text-slate-900">
@@ -1255,6 +1569,26 @@ export const AdminPublisherSection: React.FC = () => {
                           {pub.commissionType === 'percentage'
                             ? `${pub.commissionValue}%`
                             : `රු. ${pub.commissionValue.toLocaleString()}`}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-500 block">අඩුවන ගාස්තු</span>
+                        <span className="font-bold text-rose-700 text-[11px]">
+                          PH {pub.payhereFeePercent}%
+                          {Number(pub.serviceFeeValue || 0) > 0
+                            ? ` · Svc ${
+                                pub.serviceFeeType === 'percentage'
+                                  ? `${pub.serviceFeeValue}%`
+                                  : `රු.${pub.serviceFeeValue}`
+                              }`
+                            : ''}
+                          {Number(pub.transactionFeeValue || 0) > 0
+                            ? ` · Tx ${
+                                pub.transactionFeeType === 'percentage'
+                                  ? `${pub.transactionFeeValue}%`
+                                  : `රු.${pub.transactionFeeValue}`
+                              }`
+                            : ''}
                         </span>
                       </div>
                       <div>
@@ -1480,12 +1814,145 @@ export const AdminPublisherSection: React.FC = () => {
                       onChange={(e) => setAppCommBase(e.target.value as PublisherCommissionBase)}
                       className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
                     >
-                      <option value="net_after_gateway">PayHere 4% අඩු කළ පසු</option>
+                      <option value="net_after_gateway">PayHere, Service &amp; Tx ගාස්තු අඩු කළ පසු</option>
                       <option value="paid_amount">මුළු ගෙවූ මුදල මත</option>
                     </select>
                   </div>
                 </div>
               </div>
+
+              {/* Service Fee & Transaction Fee Row for Pending Creator Approval */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-indigo-50/40 border border-indigo-200 rounded-2xl p-4">
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">
+                    සේවා ගාස්තුව (Service Fee — % / රු.)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={appServiceFeeType}
+                      onChange={(e) => setAppServiceFeeType(e.target.value as PublisherValueType)}
+                      className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                    >
+                      <option value="fixed">රු.</option>
+                      <option value="percentage">%</option>
+                    </select>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={appServiceFeeValue}
+                      onChange={(e) => setAppServiceFeeValue(e.target.value)}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">
+                    ගනුදෙනු ගාස්තුව (Transaction Fee — % / රු.)
+                  </label>
+                  <div className="flex gap-1.5">
+                    <select
+                      value={appTxFeeType}
+                      onChange={(e) => setAppTxFeeType(e.target.value as PublisherValueType)}
+                      className="px-2.5 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                    >
+                      <option value="fixed">රු.</option>
+                      <option value="percentage">%</option>
+                    </select>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={appTxFeeValue}
+                      onChange={(e) => setAppTxFeeValue(e.target.value)}
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold tabular-nums"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-800 mb-1">Preview Package</label>
+                  <select
+                    value={appPreviewPkg}
+                    onChange={(e) => setAppPreviewPkg(e.target.value as CheckoutPackageSelection)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                  >
+                    {PACKAGE_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {(() => {
+                const priceMap: Record<CheckoutPackageSelection, number> = {
+                  silver: packages.find((p) => p.tier === 'silver')?.discountedPrice ?? 1500,
+                  gold: packages.find((p) => p.tier === 'gold')?.discountedPrice ?? 4500,
+                  premium: packages.find((p) => p.tier === 'premium')?.discountedPrice ?? 6000,
+                  video_course: 5000,
+                };
+                const gross = priceMap[appPreviewPkg] ?? 6000;
+                const phSim = computeCommissionPreview({
+                  grossAmount: gross,
+                  discountType: appDiscountType,
+                  discountValue: Number(appDiscountValue) || 0,
+                  commissionType: appCommType,
+                  commissionValue: Number(appCommValue) || 0,
+                  commissionBase: appCommBase,
+                  payhereFeePercent: Number(appPayHereFee) >= 0 ? Number(appPayHereFee) : 4,
+                  serviceFeeType: appServiceFeeType,
+                  serviceFeeValue: Number(appServiceFeeValue) || 0,
+                  transactionFeeType: appTxFeeType,
+                  transactionFeeValue: Number(appTxFeeValue) || 0,
+                  isPayHere: true,
+                });
+                const bankSim = computeCommissionPreview({
+                  grossAmount: gross,
+                  discountType: appDiscountType,
+                  discountValue: Number(appDiscountValue) || 0,
+                  commissionType: appCommType,
+                  commissionValue: Number(appCommValue) || 0,
+                  commissionBase: appCommBase,
+                  payhereFeePercent: Number(appPayHereFee) >= 0 ? Number(appPayHereFee) : 4,
+                  serviceFeeType: appServiceFeeType,
+                  serviceFeeValue: Number(appServiceFeeValue) || 0,
+                  transactionFeeType: appTxFeeType,
+                  transactionFeeValue: Number(appTxFeeValue) || 0,
+                  isPayHere: false,
+                });
+                return (
+                  <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px] tabular-nums">
+                    <div className="bg-white rounded-xl border border-indigo-200 p-3 space-y-1">
+                      <div className="font-black text-indigo-900">
+                        PayHere Online Preview ({getCheckoutPackageDisplayName(appPreviewPkg)})
+                      </div>
+                      <div className="text-rose-700">
+                        Paid: රු. {phSim.paid.toLocaleString()} · PH: -රු. {phSim.phFee.toLocaleString()} ·
+                        Service: -රු. {phSim.svcFee.toLocaleString()} · Tx: -රු. {phSim.txFee.toLocaleString()}
+                      </div>
+                      <div className="font-black text-emerald-700">
+                        Net: රු. {phSim.net.toLocaleString()} ⇒ Creator කොමිස්: +රු. {phSim.comm.toLocaleString()}
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-xl border border-emerald-200 p-3 space-y-1">
+                      <div className="font-black text-emerald-900">
+                        Bank / LankaQR Preview ({getCheckoutPackageDisplayName(appPreviewPkg)})
+                      </div>
+                      <div className="text-rose-700">
+                        Paid: රු. {bankSim.paid.toLocaleString()} · PH: රු. 0 · Service: -රු.{' '}
+                        {bankSim.svcFee.toLocaleString()} · Tx: -රු. {bankSim.txFee.toLocaleString()}
+                      </div>
+                      <div className="font-black text-emerald-700">
+                        Net: රු. {bankSim.net.toLocaleString()} ⇒ Creator කොමිස්: +රු.{' '}
+                        {bankSim.comm.toLocaleString()}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2">
@@ -1874,26 +2341,56 @@ export const AdminPublisherSection: React.FC = () => {
                               <th className="py-2.5 px-3">සිසුවාගේ නම</th>
                               <th className="py-2.5 px-3">Username</th>
                               <th className="py-2.5 px-3">පැකේජය</th>
+                              <th className="py-2.5 px-3">Method</th>
                               <th className="py-2.5 px-3 text-right">ගෙවූ මුදල</th>
-                              <th className="py-2.5 px-3 text-right">PayHere 4%</th>
+                              <th className="py-2.5 px-3 text-right">PayHere Fee</th>
+                              <th className="py-2.5 px-3 text-right">Service &amp; Tx Fees</th>
                               <th className="py-2.5 px-3 text-right">කොමිස් මුදල</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100">
-                            {auditItems.map((item) => (
-                              <tr key={item.id}>
-                                <td className="py-2 px-3 font-bold text-slate-900">{item.studentName}</td>
-                                <td className="py-2 px-3 font-mono text-slate-600">{item.studentUsername || '—'}</td>
-                                <td className="py-2 px-3">{getCheckoutPackageDisplayName(item.packageTier)}</td>
-                                <td className="py-2 px-3 text-right tabular-nums">රු. {item.paidAmount.toLocaleString()}</td>
-                                <td className="py-2 px-3 text-right text-rose-700 tabular-nums">
-                                  {item.payhereFeeAmount > 0 ? `- රු. ${item.payhereFeeAmount.toLocaleString()}` : '0'}
-                                </td>
-                                <td className="py-2 px-3 text-right font-black text-emerald-700 tabular-nums">
-                                  රු. {item.commissionAmount.toLocaleString()}
-                                </td>
-                              </tr>
-                            ))}
+                            {auditItems.map((item) => {
+                              const isPh =
+                                (item.paymentMethod || '').toLowerCase() === 'payhere' ||
+                                Number(item.payhereFeeAmount || 0) > 0;
+                              const extraFees =
+                                Number(item.serviceFeeAmount || 0) +
+                                Number(item.transactionFeeAmount || 0);
+                              return (
+                                <tr key={item.id}>
+                                  <td className="py-2 px-3 font-bold text-slate-900">{item.studentName}</td>
+                                  <td className="py-2 px-3 font-mono text-slate-600">{item.studentUsername || '—'}</td>
+                                  <td className="py-2 px-3">{getCheckoutPackageDisplayName(item.packageTier)}</td>
+                                  <td className="py-2 px-3">
+                                    <span
+                                      className={`inline-block px-2 py-0.5 rounded font-bold text-[10px] ${
+                                        isPh
+                                          ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                          : 'bg-slate-100 text-slate-700 border border-slate-200'
+                                      }`}
+                                    >
+                                      {isPh ? 'PayHere' : 'Bank / QR'}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 text-right tabular-nums">රු. {item.paidAmount.toLocaleString()}</td>
+                                  <td className="py-2 px-3 text-right text-rose-700 tabular-nums">
+                                    {item.payhereFeeAmount > 0 ? `- රු. ${item.payhereFeeAmount.toLocaleString()}` : '0'}
+                                  </td>
+                                  <td className="py-2 px-3 text-right text-rose-700 tabular-nums">
+                                    {extraFees > 0 ? (
+                                      <span title={`Service: රු. ${item.serviceFeeAmount ?? 0} | Tx: රු. ${item.transactionFeeAmount ?? 0}`}>
+                                        - රු. {extraFees.toLocaleString()}
+                                      </span>
+                                    ) : (
+                                      '0'
+                                    )}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-black text-emerald-700 tabular-nums">
+                                    රු. {item.commissionAmount.toLocaleString()}
+                                  </td>
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>
@@ -2094,6 +2591,16 @@ export const AdminPublisherSection: React.FC = () => {
             </div>
           )}
         </div>
+      )}
+
+      {/* ==================== SUB-TAB 4: PARTNER LIVE CHAT ==================== */}
+      {subTab === 'chat' && (
+        <AdminPublisherChatConsole onUnreadCountChange={setChatUnreadCount} />
+      )}
+
+      {/* ==================== SUB-TAB 5: PUBLISHER LEGAL POLICIES ==================== */}
+      {subTab === 'policies' && (
+        <AdminLegalPoliciesEditor initialKey="publisher_terms" mode="publisher" />
       )}
     </div>
   );

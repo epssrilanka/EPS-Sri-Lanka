@@ -9,7 +9,11 @@ export function getBrowserNotificationPermission(): NotificationPermission | 'un
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
-  return Notification.permission;
+  try {
+    return Notification.permission;
+  } catch {
+    return 'unsupported';
+  }
 }
 
 export async function requestBrowserNotificationPermission(): Promise<
@@ -18,13 +22,13 @@ export async function requestBrowserNotificationPermission(): Promise<
   if (typeof window === 'undefined' || !('Notification' in window)) {
     return 'unsupported';
   }
-  if (Notification.permission === 'granted' || Notification.permission === 'denied') {
-    return Notification.permission;
-  }
   try {
+    if (Notification.permission === 'granted' || Notification.permission === 'denied') {
+      return Notification.permission;
+    }
     return await Notification.requestPermission();
   } catch {
-    return Notification.permission;
+    return 'unsupported';
   }
 }
 

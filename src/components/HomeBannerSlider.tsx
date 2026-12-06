@@ -39,6 +39,8 @@ export const HomeBannerSlider: React.FC = () => {
     }
   };
 
+  const bannerSrc = formatGoogleDriveUrl(currentBanner.imageUrl);
+
   return (
     <div className="w-full bg-slate-900 border-b border-slate-800 text-white relative">
       <div
@@ -52,18 +54,22 @@ export const HomeBannerSlider: React.FC = () => {
             onClick={() => handleBannerClick(currentBanner)}
             className="w-full h-full relative cursor-pointer overflow-hidden flex items-center justify-center"
           >
-            {/* Soft blurred fill layer for mobile aspect-ratio framing without edge bars */}
-            <img
-              src={formatGoogleDriveUrl(currentBanner.imageUrl)}
-              alt=""
-              aria-hidden="true"
-              className="sm:hidden absolute inset-0 w-full h-full object-cover blur-md scale-110 opacity-45"
-            />
-            <img
-              src={formatGoogleDriveUrl(currentBanner.imageUrl)}
-              alt={currentBanner.title}
-              className="relative w-full h-full object-contain sm:object-cover transition-transform duration-700 sm:group-hover:scale-105"
-            />
+            {bannerSrc && (
+              <>
+                {/* Soft blurred fill layer for mobile aspect-ratio framing without edge bars */}
+                <img
+                  src={bannerSrc}
+                  alt=""
+                  aria-hidden="true"
+                  className="sm:hidden absolute inset-0 w-full h-full object-cover blur-md scale-110 opacity-45"
+                />
+                <img
+                  src={bannerSrc}
+                  alt={currentBanner.title}
+                  className="relative w-full h-full object-contain sm:object-cover transition-transform duration-700 sm:group-hover:scale-105"
+                />
+              </>
+            )}
             {/* Gradient Overlay for Readability */}
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/50 to-transparent flex flex-col justify-end p-3.5 sm:p-8 md:p-10">
               {currentBanner.badgeText && (

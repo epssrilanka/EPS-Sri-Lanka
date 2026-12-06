@@ -24,7 +24,7 @@ import {
 
 const LEGAL_POLICY_SQL = `-- Run inside Supabase Dashboard -> SQL Editor -> Run
 CREATE TABLE IF NOT EXISTS public.legal_policies (
-  id TEXT PRIMARY KEY CHECK (id IN ('terms', 'privacy', 'refund')),
+  id TEXT PRIMARY KEY CHECK (id IN ('terms', 'privacy', 'refund', 'publisher_terms', 'publisher_privacy')),
   path TEXT NOT NULL,
   en_doc JSONB NOT NULL,
   si_doc JSONB NOT NULL,
@@ -73,25 +73,40 @@ BEGIN
   END IF;
 END $$;`;
 
-const POLICY_TABS: { key: LegalPolicyKey; label: string; path: string }[] = [
+const POLICY_TABS: { key: LegalPolicyKey; label: string; path: string; isPublisher?: boolean }[] = [
   { key: 'terms', label: 'Terms & Conditions', path: '/terms' },
   { key: 'privacy', label: 'Privacy Policy', path: '/privacy' },
   { key: 'refund', label: 'Refund Policy', path: '/refund' },
+  { key: 'publisher_terms', label: 'Publisher Terms', path: '/publisher/terms', isPublisher: true },
+  { key: 'publisher_privacy', label: 'Publisher Privacy', path: '/publisher/privacy', isPublisher: true },
 ];
 
 const cloneDoc = (doc: LegalPolicyDocument): LegalPolicyDocument =>
   JSON.parse(JSON.stringify(doc)) as LegalPolicyDocument;
 
-export const AdminLegalPoliciesEditor: React.FC = () => {
+interface AdminLegalPoliciesEditorProps {
+  initialKey?: LegalPolicyKey;
+  mode?: 'all' | 'publisher';
+}
+
+export const AdminLegalPoliciesEditor: React.FC<AdminLegalPoliciesEditorProps> = ({
+  initialKey,
+  mode = 'all',
+}) => {
   const { legalPolicies, updateLegalPolicy, resetLegalPolicy, setActiveView, setNotification } =
     useApp();
 
-  const [selectedKey, setSelectedKey] = useState<LegalPolicyKey>('terms');
+  const visibleTabs =
+    mode === 'publisher' ? POLICY_TABS.filter((t) => t.isPublisher) : POLICY_TABS;
+  const defaultKey: LegalPolicyKey =
+    initialKey || (mode === 'publisher' ? 'publisher_terms' : 'terms');
+
+  const [selectedKey, setSelectedKey] = useState<LegalPolicyKey>(defaultKey);
   const [selectedLang, setSelectedLang] = useState<LegalLanguage>('en');
   const [draftPair, setDraftPair] = useState<{ en: LegalPolicyDocument; si: LegalPolicyDocument }>(
     () => ({
-      en: cloneDoc(legalPolicies.terms.en),
-      si: cloneDoc(legalPolicies.terms.si),
+      en: cloneDoc(legalPolicies[defaultKey].en),
+      si: cloneDoc(legalPolicies[defaultKey].si),
     })
   );
   const [isDirty, setIsDirty] = useState(false);
@@ -241,10 +256,16 @@ export const AdminLegalPoliciesEditor: React.FC = () => {
           <div>
             <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
               <Scale className="w-5 h-5 text-[#092B63] shrink-0" />
-              <span>නීතිමය ප්‍රතිපත්ති සංස්කාරකය (Live Legal Policies Editor)</span>
+              <span>
+                {mode === 'publisher'
+                  ? 'Publisher & Content Creator Policies Editor'
+                  : 'නීතිමය ප්‍රතිපත්ති සංස්කාරකය (Live Legal Policies Editor)'}
+              </span>
             </h3>
             <p className="text-xs text-slate-500 mt-1">
-              Terms (/terms), Privacy (/privacy) සහ Refund (/refund) පිටු English සහ සිංහල භාෂා දෙකෙන්ම සංස්කරණය කර සජීවීව යාවත්කාලීන කරන්න.
+              {mode === 'publisher'
+                ? 'Publisher Terms (/publisher/terms) සහ Publisher Privacy (/publisher/privacy) පිටු English සහ සිංහල භාෂා දෙකෙන්ම සංස්කරණය කර සජීවීව යාවත්කාලීන කරන්න.'
+                : 'Terms (/terms), Privacy (/privacy), Refund (/refund) සහ Publisher Legal Pages English සහ සිංහල භාෂා දෙකෙන්ම සංස්කරණය කර සජීවීව යාවත්කාලීන කරන්න.'}
             </p>
           </div>
 
@@ -304,7 +325,7 @@ export const AdminLegalPoliciesEditor: React.FC = () => {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-2xl p-3.5">
           {/* Document Selector */}
           <div className="flex flex-wrap items-center gap-1.5">
-            {POLICY_TABS.map((tab) => {
+            {visibleTabs.map((tab) => {
               const active = selectedKey === tab.key;
               return (
                 <button

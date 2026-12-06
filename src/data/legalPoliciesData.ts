@@ -1,4 +1,4 @@
-export type LegalPolicyKey = 'terms' | 'privacy' | 'refund';
+export type LegalPolicyKey = 'terms' | 'privacy' | 'refund' | 'publisher_terms' | 'publisher_privacy';
 export type LegalLanguage = 'en' | 'si';
 
 export interface LegalSubsection {
@@ -646,6 +646,186 @@ const ENGLISH_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
       },
     ],
   },
+  publisher_terms: {
+    key: 'publisher_terms',
+    path: '/publisher/terms',
+    navLabel: 'Publisher Terms & Conditions',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — Partner Program',
+    title: 'CONTENT CREATOR & PUBLISHER TERMS & CONDITIONS',
+    effectiveDateLabel: 'Effective Date: 02 December 2026',
+    sections: [
+      {
+        id: 'pub-terms-en-1',
+        heading: '1. Program Overview & Eligibility',
+        paragraphs: [
+          'These Content Creator & Publisher Terms & Conditions ("Publisher Terms") govern participation in the EPS Sri Lanka (EPSSL) Affiliate & Promo Partner Program.',
+          'By submitting a registration application at /publisher/register or accessing the Publisher Dashboard (/publisher), you agree to comply with these Publisher Terms, our platform Privacy Policy, and applicable Sri Lankan laws.',
+        ],
+        bulletsAfter: 1,
+        bullets: [
+          'Applicants must be 18 years of age or older and hold a valid Sri Lankan National Identity Card (NIC).',
+          'You must provide accurate legal name, active WhatsApp contact, email address, and legitimate social media channel/page links.',
+          'Approval and Promo Code assignment remain at the sole discretion of EPS Sri Lanka Administration.',
+        ],
+      },
+      {
+        id: 'pub-terms-en-2',
+        heading: '2. Unique Promo Codes & Permissible Promotion',
+        paragraphs: [
+          'Approved Content Creators receive a unique 1-to-1 Promo Code and referral link (?promo=CODE) assigned strictly for honest educational promotion across YouTube, TikTok, Facebook, Instagram, or approved study groups.',
+        ],
+        bulletsAfter: 0,
+        bullets: [
+          'Promo Codes apply only to eligible packages and validity windows configured by Admin.',
+          'You must accurately describe EPS Sri Lanka packages, pricing, and exam preparation scope without making false guarantees of exam passes or South Korean visa issuance.',
+          'Bidding on brand keywords via paid search ads using misleading official claims, spamming unauthorized groups, or self-referring personal purchases to abuse commissions is strictly prohibited.',
+        ],
+      },
+      {
+        id: 'pub-terms-en-3',
+        heading: '3. Commission Structure, Payment Gateway, Service & Transaction Fees',
+        paragraphs: [
+          'Commissions are earned exclusively on verified, fully paid, Admin-approved or PayHere auto-activated student enrollments linked to your Promo Code.',
+        ],
+        subsections: [
+          {
+            title: '3.1 Bank Deposit & LankaQR Enrollments (0% Gateway Fee)',
+            paragraphs: [
+              'Orders completed via Bank Transfer or LankaQR carry 0% gateway deduction. Your configured commission percentage (default 10%) is calculated on the net paid student amount after discount and any applicable Service & Transaction Fees.',
+            ],
+          },
+          {
+            title: '3.2 PayHere Online Card Enrollments (4% Gateway Fee Deduction)',
+            paragraphs: [
+              'Orders processed via PayHere Online Gateway are subject to a 4% payment gateway processing fee deduction in addition to applicable Service & Transaction Fees prior to commission calculation (Paid Amount - 4% PayHere Fee - Service & Tx Fees = Net Amount; Commission = Commission % of Net Amount, unless otherwise configured by Admin).',
+            ],
+          },
+          {
+            title: '3.3 Service & Transaction Fees (Service: LKR 70.00 · Tx: LKR 35.00)',
+            paragraphs: [
+              'Standard platform Service & Transaction Fees apply per verified transaction prior to commission calculation: Service: LKR 70.00 · Tx: LKR 35.00 (or the custom fixed/percentage fee schedule assigned to your partner account by Admin).',
+              'Both the Service Fee and Transaction Fee (including any applicable tax or processing levies) may change from time to time at the discretion of EPS Sri Lanka Administration. Updated rates are displayed in your Publisher Dashboard (/publisher) and apply to subsequent transactions.',
+            ],
+            note: 'Current Standard Schedule: Service: LKR 70.00 · Tx: LKR 35.00 per order (subject to change from time to time).',
+          },
+          {
+            title: '3.4 Reversals, Duplicates & Rejected Orders',
+            paragraphs: [
+              'Rejected, cancelled, duplicate, or fraudulent orders do not earn commissions. EPS Sri Lanka reserves the right to reverse unpaid or disputed commissions linked to chargebacks or policy breaches.',
+            ],
+          },
+        ],
+      },
+      {
+        id: 'pub-terms-en-4',
+        heading: '4. Withdrawals, Verification & Pay Sheets',
+        paragraphs: [
+          'Earned commissions accrue in your Main Balance and may be withdrawn from the Publisher Dashboard (/publisher) into the Sri Lankan bank account registered on your profile.',
+        ],
+        bulletsAfter: 0,
+        bullets: [
+          'Once requested, withdrawals transition through live verification stages: Requested -> Accepted -> Checking -> Pending Bank Transfer -> Completed.',
+          'Ensure your Bank Name, Branch, Account Holder Name, and Account Number are accurate. EPS Sri Lanka is not liable for delays caused by incorrect bank details submitted by the creator.',
+          'Official PDF Pay Sheets are downloadable directly inside your Withdrawals & Pay Sheets panel for accounting and tax records.',
+        ],
+      },
+      {
+        id: 'pub-terms-en-5',
+        heading: '5. Account Suspension & Termination',
+        paragraphs: [
+          'EPS Sri Lanka may suspend, deactivate, or revoke a Promo Code and Publisher account if there is evidence of misrepresentation, fraudulent referrals, abuse of student data, or breach of these Publisher Terms.',
+          'Legitimate verified commissions earned prior to any non-fraudulent termination will be settled in accordance with standard payout verification.',
+        ],
+      },
+      {
+        id: 'pub-terms-en-6',
+        heading: '6. Partner Support Contact',
+        paragraphs: [
+          'For onboarding questions, payout support, or Promo Code adjustments, please reach out via the Publisher Live Chat inside /publisher or via our official contact channels:',
+        ],
+        highlights: [
+          { label: 'Organization', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'Address', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
+          { label: 'Website', value: 'https://eps-sri-lanka.pages.dev/' },
+        ],
+      },
+    ],
+  },
+  publisher_privacy: {
+    key: 'publisher_privacy',
+    path: '/publisher/privacy',
+    navLabel: 'Publisher Privacy Policy',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — Partner Program',
+    title: 'CONTENT CREATOR & PUBLISHER PRIVACY POLICY',
+    effectiveDateLabel: 'Effective Date: 02 December 2026',
+    sections: [
+      {
+        id: 'pub-privacy-en-1',
+        heading: '1. Scope & Commitment',
+        paragraphs: [
+          'This Publisher Privacy Policy explains how EPS Sri Lanka (EPSSL) collects, processes, protects, and retains personal, identity, and banking details provided by Content Creators and Publishers.',
+          'We respect partner privacy and strictly isolate student confidential information from public partner dashboards.',
+        ],
+      },
+      {
+        id: 'pub-privacy-en-2',
+        heading: '2. Information We Collect From Publishers',
+        paragraphs: ['When you apply or operate as an approved EPS Sri Lanka Publisher, we collect:'],
+        bulletsAfter: 0,
+        bullets: [
+          'Full legal name, Date of Birth, and National Identity Card (NIC) number (used for verification and initial account authentication).',
+          'WhatsApp number and email address (used as your Publisher Portal login username and official onboarding notices).',
+          'Social media channel URLs and promotional profile notes.',
+          'Sri Lankan Bank Name, Branch, Account Holder Name, and Account Number for commission payouts.',
+          'Live support chat transcripts and attachments shared with EPS Sri Lanka Partner Support.',
+        ],
+      },
+      {
+        id: 'pub-privacy-en-3',
+        heading: '3. How Publisher Information Is Used',
+        orderedItems: [
+          'To review and verify Content Creator partnership applications.',
+          'To provision and authenticate secure 72-hour sessions for the Publisher Dashboard (/publisher).',
+          'To attribute Promo Code discounts and calculate net commissions accurately.',
+          'To verify and execute bank transfers for commission withdrawals and generate official PDF Pay Sheets.',
+          'To communicate via WhatsApp, in-portal notifications, and Partner Live Chat regarding settlements or policy updates.',
+        ],
+      },
+      {
+        id: 'pub-privacy-en-4',
+        heading: '4. Student Data Isolation & Confidentiality',
+        paragraphs: [
+          'To safeguard student privacy, Publisher Sales reports display only the referred student display name, purchased package tier, payment method fee deduction, and commission amount.',
+          'Student NIC numbers, phone numbers, emails, and login credentials are never exposed to Publishers.',
+        ],
+      },
+      {
+        id: 'pub-privacy-en-5',
+        heading: '5. Security, Storage & Retention',
+        paragraphs: [
+          'NIC credentials and session tokens are stored using cryptographic hashing and protected server-side access controls within our secure cloud database infrastructure.',
+          'Banking and payout records are retained as required for financial reconciliation, audit compliance, and Sri Lankan accounting obligations.',
+          'Session tokens persist safely in encrypted browser cookies/session/IndexedDB storage for up to 72 hours for cross-refresh convenience and are immediately cleared upon manual Sign Out.',
+        ],
+      },
+      {
+        id: 'pub-privacy-en-6',
+        heading: '6. Privacy Inquiries & Data Updates',
+        paragraphs: [
+          'To request corrections to your bank account, contact details, or NIC records, message Partner Support via Publisher Live Chat or email us directly:',
+        ],
+        highlights: [
+          { label: 'Organization', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'Address', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
+          { label: 'Website', value: 'https://eps-sri-lanka.pages.dev/' },
+        ],
+      },
+    ],
+  },
 };
 
 const SINHALA_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
@@ -1158,6 +1338,177 @@ const SINHALA_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
       },
     ],
   },
+  publisher_terms: {
+    key: 'publisher_terms',
+    path: '/publisher/terms',
+    navLabel: 'Publisher නියමයන් සහ කොන්දේසි',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — Partner Program',
+    title: 'CONTENT CREATOR & PUBLISHER නියමයන් සහ කොන්දේසි',
+    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 02',
+    sections: [
+      {
+        id: 'pub-terms-si-1',
+        heading: '1. වැඩසටහනේ අරමුණ සහ සුදුසුකම්',
+        paragraphs: [
+          'මෙම Content Creator & Publisher නියමයන් සහ කොන්දේසි EPS Sri Lanka (EPSSL) හවුල්කාර ප්‍රවර්ධන වැඩසටහන සඳහා සහභාගී වන සියලුම Creators සහ Publishers හට අදාළ වේ.',
+          '/publisher/register හරහා අයදුම් කිරීමෙන් හෝ /publisher ඩෑෂ්බෝඩ් එක භාවිත කිරීමෙන් ඔබ මෙම නියමයන්ට එකඟ වේ.',
+        ],
+        bulletsAfter: 1,
+        bullets: [
+          'අයදුම්කරුවන් වයස අවුරුදු 18 හෝ ඊට වැඩි වලංගු ශ්‍රී ලාංකික ජාතික හැඳුනුම්පතක් (NIC) හිමි අය විය යුතුය.',
+          'නිවැරදි නම, ක්‍රියාකාරී WhatsApp අංකය, ඊමේල් ලිපිනය සහ ඔබගේ සමාජ මාධ්‍ය නාලිකා විස්තර ලබාදිය යුතුය.',
+          'අයදුම්පත් අනුමත කිරීම සහ Promo Code ලබාදීම EPS Sri Lanka පරිපාලනයේ අභිමතය පරිදි සිදුවේ.',
+        ],
+      },
+      {
+        id: 'pub-terms-si-2',
+        heading: '2. Promo Code භාවිතය සහ ප්‍රවර්ධන නීති',
+        paragraphs: [
+          'අනුමත Content Creators හට අනන්‍ය (1-to-1) Promo Code එකක් සහ සෘජු Referral Link එකක් (?promo=CODE) හිමිවේ.',
+        ],
+        bulletsAfter: 0,
+        bullets: [
+          'Promo Code වලංගු වන්නේ Admin විසින් සකසා ඇති පැකේජ සහ කාලසීමාවන් සඳහා පමණි.',
+          'EPS-TOPIK විභාග සමත් වීම හෝ කොරියානු වීසා සහතික කිරීම පිළිබඳ ව්‍යාජ පොරොන්දු ලබාදීම තහනම්ය.',
+          'ව්‍යාජ ප්‍රචාර, Spam කිරීම හෝ තමාගේම මිලදී ගැනීම් සඳහා Promo Code අනිසි ලෙස භාවිත කිරීම සපුරා තහනම්ය.',
+        ],
+      },
+      {
+        id: 'pub-terms-si-3',
+        heading: '3. කොමිස් මුදල්, PayHere 4% සහ Service & Transaction ගාස්තු ගණනය කිරීම',
+        paragraphs: [
+          'ඔබගේ Promo Code එක භාවිතයෙන් Admin අනුමත කළ හෝ PayHere හරහා ස්වයංක්‍රීයව සක්‍රිය වූ සැබෑ ගෙවීම් සඳහා පමණක් කොමිස් මුදල් හිමිවේ.',
+        ],
+        subsections: [
+          {
+            title: '3.1 බැංකු තැන්පතු සහ LankaQR ගෙවීම් (0% Gateway ගාස්තුව)',
+            paragraphs: [
+              'Bank Transfer සහ LankaQR ගෙවීම් සඳහා Gateway ගාස්තු (0%) අඩු නොවේ. වට්ටම සහ අදාළ Service & Transaction ගාස්තු අඩු කිරීමෙන් පසු ඉතිරි ශුද්ධ මුදලින් නියමිත කොමිස් ප්‍රතිශතය (සාමාන්‍යයෙන් 10%) ගණනය වේ.',
+            ],
+          },
+          {
+            title: '3.2 PayHere Online ගෙවීම් (4% ගාස්තුව අඩු වේ)',
+            paragraphs: [
+              'PayHere හරහා සිදුකරන කාඩ්පත් ගෙවීම්වලදී ගෙවූ මුදලින් 4% ක PayHere Gateway ගාස්තුව සහ අදාළ Service & Transaction ගාස්තු අඩු කර ඉතිරි ශුද්ධ මුදලින් ඔබගේ කොමිස් මුදල ගණනය කරනු ලැබේ.',
+            ],
+          },
+          {
+            title: '3.3 Service & Transaction Fees (Service: LKR 70.00 · Tx: LKR 35.00)',
+            paragraphs: [
+              'ශුද්ධ කොමිස් මුදල ගණනය කිරීමට පෙර සෑම ගනුදෙනුවක් සඳහාම Service & Transaction Fees ලෙස වර්තමානයේ Service: LKR 70.00 · Tx: LKR 35.00 (හෝ Admin විසින් ඔබගේ ගිණුමට නියම කර ඇති ගාස්තු ක්‍රමය) අදාළ වේ.',
+              'වැදගත් දැනුම්දීම: මෙම Service Fee (සේවා ගාස්තුව) සහ Transaction / Tax Fee (ගනුදෙනු/බදු ගාස්තුව) කාලෙන් කාලෙට වෙනස් විය හැකිය. යාවත්කාලීන වන ගාස්තු ප්‍රමාණයන් ඔබගේ Publisher ඩෑෂ්බෝඩ් එකේ (/publisher) පෙන්වනු ලබන අතර ඉන්පසු සිදුවන ගනුදෙනු සඳහා බලාත්මක වේ.',
+            ],
+            note: 'වර්තමාන සම්මත ගාස්තු: Service: LKR 70.00 · Tx: LKR 35.00 (කාලෙන් කාලෙට වෙනස් විය හැකිය).',
+          },
+          {
+            title: '3.4 ප්‍රතික්ෂේපිත හෝ අවලංගු ගෙවීම්',
+            paragraphs: [
+              'ප්‍රතික්ෂේප කළ, ව්‍යාජ හෝ ආපසු හැරවූ (Chargeback) ගෙවීම් සඳහා කොමිස් හිමි නොවන අතර එවැනි කොමිස් අවලංගු කිරීමට පරිපාලනයට අයිතිය ඇත.',
+            ],
+          },
+        ],
+      },
+      {
+        id: 'pub-terms-si-4',
+        heading: '4. මුදල් ලබාගැනීම (Withdrawals) සහ Pay Sheets',
+        paragraphs: [
+          'Main Balance හි එකතු වන කොමිස් මුදල් /publisher ඩෑෂ්බෝඩ් එක හරහා ඔබගේ ලියාපදිංචි බැංකු ගිණුමට ලබාගැනීමට ඉල්ලීම් කළ හැකිය.',
+        ],
+        bulletsAfter: 0,
+        bullets: [
+          'ඉල්ලීම් Requested -> Accepted -> Checking -> Pending Bank Transfer -> Completed යන අදියර ඔස්සේ සැකසේ.',
+          'නිවැරදි බැංකු විස්තර ලබාදීම ඔබගේ වගකීමක් වන අතර වැරදි ගිණුම් තොරතුරු නිසා සිදුවන ප්‍රමාදයන් සඳහා EPS Sri Lanka වගකියනු නොලැබේ.',
+          'සෑම Withdrawal ගනුදෙනුවක් සඳහාම නිල PDF Pay Sheet එකක් ඩවුන්ලෝඩ් කළ හැකිය.',
+        ],
+      },
+      {
+        id: 'pub-terms-si-5',
+        heading: '5. ගිණුම් අත්හිටුවීම සහ අවසන් කිරීම',
+        paragraphs: [
+          'නියමයන් උල්ලංඝනය කිරීම, වංචනික ක්‍රියා හෝ ශිෂ්‍ය දත්ත අනිසි භාවිතය අනාවරණය වුවහොත් Promo Code සහ Publisher ගිණුම අත්හිටුවීමට අපට අයිතිය ඇත.',
+        ],
+      },
+      {
+        id: 'pub-terms-si-6',
+        heading: '6. සහාය සහ සම්බන්ධ වීම',
+        paragraphs: ['/publisher තුළ ඇති Live Chat මඟින් හෝ පහත නිල මාර්ග හරහා අප හා සම්බන්ධ වන්න.'],
+        highlights: [
+          { label: 'ආයතනය', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'ලිපිනය', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
+          { label: 'Website', value: 'https://eps-sri-lanka.pages.dev/' },
+        ],
+      },
+    ],
+  },
+  publisher_privacy: {
+    key: 'publisher_privacy',
+    path: '/publisher/privacy',
+    navLabel: 'Publisher පෞද්ගලිකත්ව ප්‍රතිපත්තිය',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — Partner Program',
+    title: 'CONTENT CREATOR & PUBLISHER පෞද්ගලිකත්ව ප්‍රතිපත්තිය',
+    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 02',
+    sections: [
+      {
+        id: 'pub-privacy-si-1',
+        heading: '1. හැඳින්වීම සහ කැපවීම',
+        paragraphs: [
+          'මෙම ප්‍රතිපත්තිය Content Creators සහ Publishers විසින් ලබාදෙන පෞද්ගලික, හැඳුනුම්පත් සහ බැංකු තොරතුරු EPS Sri Lanka (EPSSL) විසින් ආරක්ෂා කරන සහ භාවිතා කරන ආකාරය පැහැදිලි කරයි.',
+        ],
+      },
+      {
+        id: 'pub-privacy-si-2',
+        heading: '2. රැස් කරන තොරතුරු',
+        bullets: [
+          'සම්පූර්ණ නම, උපන් දිනය සහ ජාතික හැඳුනුම්පත් අංකය (NIC - අනන්‍යතාව තහවුරු කිරීම සහ පිවිසුම් මුරපදය සඳහා).',
+          'WhatsApp අංකය සහ ඊමේල් ලිපිනය (Login Username සහ නිල දැනුම්දීම් සඳහා).',
+          'සමාජ මාධ්‍ය නාලිකා ලින්ක් සහ ප්‍රවර්ධන සටහන්.',
+          'කොමිස් මුදල් බැර කිරීම සඳහා බැංකුවේ නම, ශාඛාව, ගිණුම් හිමියාගේ නම සහ ගිණුම් අංකය.',
+          'Partner Live Chat හරහා හුවමාරු වන පණිවිඩ සහ ඇමුණුම්.',
+        ],
+      },
+      {
+        id: 'pub-privacy-si-3',
+        heading: '3. තොරතුරු භාවිතා කරන ආකාරය',
+        orderedItems: [
+          'Content Creator අයදුම්පත් පරීක්ෂා කර අනුමත කිරීම සඳහා.',
+          '/publisher ඩෑෂ්බෝඩ් එක සඳහා පැය 72ක ආරක්ෂිත පිවිසුම් සැසි පවත්වාගැනීමට.',
+          'Promo Code වට්ටම් සහ කොමිස් මුදල් නිවැරදිව ගණනය කිරීමට.',
+          'බැංකු මුදල් හුවමාරු සිදුකිරීමට සහ නිල PDF Pay Sheets නිකුත් කිරීමට.',
+          'WhatsApp, Notifications සහ Live Chat හරහා සහාය ලබාදීමට.',
+        ],
+      },
+      {
+        id: 'pub-privacy-si-4',
+        heading: '4. ශිෂ්‍ය දත්ත රහස්‍යතාව',
+        paragraphs: [
+          'සිසුන්ගේ පෞද්ගලිකත්වය සුරැකීම සඳහා Publisher ඩෑෂ්බෝඩ් එකෙහි පෙන්වන්නේ ශිෂ්‍යයාගේ නම, පැකේජය, ගෙවීම් ක්‍රමය සහ කොමිස් මුදල පමණි.',
+          'සිසුන්ගේ NIC, දුරකථන අංක හෝ ඊමේල් ලිපින කිසිවිටෙකත් Publishers හට නිරාවරණය නොකෙරේ.',
+        ],
+      },
+      {
+        id: 'pub-privacy-si-5',
+        heading: '5. දත්ත ආරක්ෂාව සහ සුරැකීම',
+        paragraphs: [
+          'NIC මුරපද සහ සැසි Token ගුප්තකේතන (Encryption / Hashing) ක්‍රම මඟින් අපගේ ආරක්ෂිත වලාකුළු දත්ත ගබඩා පද්ධතිය තුළ ආරක්ෂිතව ගබඩා කෙරේ.',
+          'ඔබගේ පහසුව සඳහා පිවිසුම් සැසිය පැය 72ක් දක්වා ආරක්ෂිතව රඳවා තබා ගන්නා අතර Sign Out වූ විගස සම්පූර්ණයෙන්ම ඉවත් වේ.',
+        ],
+      },
+      {
+        id: 'pub-privacy-si-6',
+        heading: '6. විමසීම් සහ දත්ත යාවත්කාලීන කිරීම',
+        paragraphs: ['ඔබගේ බැංකු හෝ සම්බන්ධතා තොරතුරු සංශෝධනය කිරීමට Live Chat හෝ ඊමේල් මඟින් අප අමතන්න.'],
+        highlights: [
+          { label: 'ආයතනය', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'ලිපිනය', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
+          { label: 'Website', value: 'https://eps-sri-lanka.pages.dev/' },
+        ],
+      },
+    ],
+  },
 };
 
 export type LegalPoliciesMap = Record<
@@ -1168,6 +1519,25 @@ export type LegalPoliciesMap = Record<
     updatedAt?: string;
   }
 >;
+
+export const ALL_LEGAL_POLICY_KEYS: LegalPolicyKey[] = [
+  'terms',
+  'privacy',
+  'refund',
+  'publisher_terms',
+  'publisher_privacy',
+];
+
+export function getLegalPolicyPath(key: LegalPolicyKey): string {
+  switch (key) {
+    case 'publisher_terms':
+      return '/publisher/terms';
+    case 'publisher_privacy':
+      return '/publisher/privacy';
+    default:
+      return `/${key}`;
+  }
+}
 
 export function createDefaultLegalPolicies(): LegalPoliciesMap {
   return {
@@ -1183,6 +1553,68 @@ export function createDefaultLegalPolicies(): LegalPoliciesMap {
       en: JSON.parse(JSON.stringify(ENGLISH_DOCUMENTS.refund)),
       si: JSON.parse(JSON.stringify(SINHALA_DOCUMENTS.refund)),
     },
+    publisher_terms: {
+      en: JSON.parse(JSON.stringify(ENGLISH_DOCUMENTS.publisher_terms)),
+      si: JSON.parse(JSON.stringify(SINHALA_DOCUMENTS.publisher_terms)),
+    },
+    publisher_privacy: {
+      en: JSON.parse(JSON.stringify(ENGLISH_DOCUMENTS.publisher_privacy)),
+      si: JSON.parse(JSON.stringify(SINHALA_DOCUMENTS.publisher_privacy)),
+    },
+  };
+}
+
+export function ensurePublisherTermsFeeNotice(
+  doc: LegalPolicyDocument,
+  lang: LegalLanguage
+): LegalPolicyDocument {
+  const sections = doc.sections || [];
+  const alreadyHasFeeClause = sections.some((sec) => {
+    const textBlob = [
+      sec.heading || '',
+      ...(sec.paragraphs || []),
+      ...(sec.subsections || []).flatMap((sub) => [
+        sub.title || '',
+        ...(sub.paragraphs || []),
+        sub.note || '',
+      ]),
+    ].join(' ');
+    return /Service\s*&\s*Transaction|Service:\s*LKR/i.test(textBlob);
+  });
+
+  if (alreadyHasFeeClause) return doc;
+
+  const defaultDoc = lang === 'si' ? SINHALA_DOCUMENTS.publisher_terms : ENGLISH_DOCUMENTS.publisher_terms;
+  const defaultSec3 = defaultDoc.sections[2];
+  const defaultFeeSub = defaultSec3?.subsections?.[2];
+  if (!defaultFeeSub) return doc;
+
+  const targetSecIdx = sections.findIndex(
+    (s) => s.id === 'pub-terms-en-3' || s.id === 'pub-terms-si-3' || /^3\./.test(s.heading || '')
+  );
+
+  if (targetSecIdx === -1) {
+    return {
+      ...doc,
+      sections: [...sections, defaultSec3],
+    };
+  }
+
+  return {
+    ...doc,
+    sections: sections.map((sec, idx) => {
+      if (idx !== targetSecIdx) return sec;
+      const existingSubs = [...(sec.subsections || [])];
+      const updatedSubs = existingSubs.map((sub) =>
+        sub.title.startsWith('3.3 ') ? { ...sub, title: sub.title.replace(/^3\.3\s+/, '3.4 ') } : sub
+      );
+      const insertAt = Math.min(2, updatedSubs.length);
+      updatedSubs.splice(insertAt, 0, JSON.parse(JSON.stringify(defaultFeeSub)));
+      return {
+        ...sec,
+        subsections: updatedSubs,
+      };
+    }),
   };
 }
 
@@ -1191,14 +1623,20 @@ export function getLegalPolicyDocument(
   lang: LegalLanguage,
   source?: LegalPoliciesMap
 ): LegalPolicyDocument {
-  if (source && source[key] && source[key][lang]) {
-    return source[key][lang];
+  const raw =
+    source && source[key] && source[key][lang]
+      ? source[key][lang]
+      : lang === 'si'
+      ? SINHALA_DOCUMENTS[key]
+      : ENGLISH_DOCUMENTS[key];
+  if (key === 'publisher_terms') {
+    return ensurePublisherTermsFeeNotice(raw, lang);
   }
-  return lang === 'si' ? SINHALA_DOCUMENTS[key] : ENGLISH_DOCUMENTS[key];
+  return raw;
 }
 
 export const LEGAL_POLICY_LINKS: Array<{
-  key: LegalPolicyKey;
+  key: 'terms' | 'privacy' | 'refund';
   path: '/terms' | '/privacy' | '/refund';
   labelEn: string;
   labelSi: string;
@@ -1222,3 +1660,30 @@ export const LEGAL_POLICY_LINKS: Array<{
     labelSi: 'මුදල් ආපසු ලබාදීමේ සහ අවලංගු කිරීමේ ප්‍රතිපත්තිය',
   },
 ];
+
+export const PUBLISHER_LEGAL_POLICY_LINKS: Array<{
+  key: 'publisher_terms' | 'publisher_privacy';
+  path: '/publisher/terms' | '/publisher/privacy';
+  labelEn: string;
+  labelSi: string;
+}> = [
+  {
+    key: 'publisher_terms',
+    path: '/publisher/terms',
+    labelEn: 'Publisher Terms & Conditions',
+    labelSi: 'Publisher නියමයන් සහ කොන්දේසි',
+  },
+  {
+    key: 'publisher_privacy',
+    path: '/publisher/privacy',
+    labelEn: 'Publisher Privacy Policy',
+    labelSi: 'Publisher පෞද්ගලිකත්ව ප්‍රතිපත්තිය',
+  },
+];
+
+export const ALL_LEGAL_POLICY_LINKS: Array<{
+  key: LegalPolicyKey;
+  path: string;
+  labelEn: string;
+  labelSi: string;
+}> = [...LEGAL_POLICY_LINKS, ...PUBLISHER_LEGAL_POLICY_LINKS];

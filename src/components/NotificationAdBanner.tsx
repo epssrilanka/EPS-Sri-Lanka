@@ -69,14 +69,16 @@ export const NotificationAdBanner: React.FC = () => {
     }
   };
 
+  const adIconSrc = currentAd.imageUrl ? formatGoogleDriveUrl(currentAd.imageUrl) : '';
+
   return (
     <div className={`w-full py-2 sm:py-2.5 px-3 sm:px-4 text-xs font-medium border-b shadow-xs relative transition-all ${getThemeClasses()}`}>
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
         
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
-          {currentAd.imageUrl ? (
+          {adIconSrc ? (
             <img
-              src={formatGoogleDriveUrl(currentAd.imageUrl)}
+              src={adIconSrc}
               alt="Icon"
               className="w-5 h-5 rounded object-cover shrink-0"
             />

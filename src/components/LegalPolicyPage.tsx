@@ -4,6 +4,7 @@ import { useApp } from '../context/AppContext';
 import {
   getLegalPolicyDocument,
   LEGAL_POLICY_LINKS,
+  PUBLISHER_LEGAL_POLICY_LINKS,
   type LegalLanguage,
   type LegalPolicyKey,
 } from '../data/legalPoliciesData';
@@ -32,6 +33,8 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
   }, [language]);
 
   const doc = getLegalPolicyDocument(policyKey, language, legalPolicies);
+  const isPublisherPolicy = policyKey === 'publisher_terms' || policyKey === 'publisher_privacy';
+  const navLinks = isPublisherPolicy ? PUBLISHER_LEGAL_POLICY_LINKS : LEGAL_POLICY_LINKS;
 
   useEffect(() => {
     const prevTitle = document.title;
@@ -41,9 +44,17 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
     };
   }, [doc.navLabel]);
 
-  const homePath = currentUser?.role === 'student' ? '/dashboard' : '/';
+  const homePath = isPublisherPolicy
+    ? '/publisher'
+    : currentUser?.role === 'student'
+    ? '/dashboard'
+    : '/';
   const handleBackHome = (e: React.MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
+    if (isPublisherPolicy) {
+      setActiveView('publisher');
+      return;
+    }
     setActiveView(
       currentUser?.role === 'student'
         ? 'dashboard'
@@ -99,7 +110,11 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
             >
               <ArrowLeft className="w-4 h-4 shrink-0" />
               <span>
-                {language === 'si'
+                {isPublisherPolicy
+                  ? language === 'si'
+                    ? 'පබ්ලිෂර් පුවරුවට ආපසු'
+                    : 'Back to Publisher Portal'
+                  : language === 'si'
                   ? currentUser?.role === 'student'
                     ? 'Dashboard වෙත ආපසු'
                     : 'මුල් පිටුවට ආපසු'
@@ -117,7 +132,7 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
               aria-label="Legal Policy Pages"
               className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-medium"
             >
-              {LEGAL_POLICY_LINKS.map((link) => {
+              {navLinks.map((link) => {
                 const isActive = link.key === policyKey;
                 const label = language === 'si' ? link.labelSi : link.labelEn;
                 return (
@@ -362,7 +377,7 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
                 © 2026 EPS Sri Lanka (EPSSL). All Rights Reserved.
               </div>
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-semibold">
-                {LEGAL_POLICY_LINKS.map((link) => (
+                {navLinks.map((link) => (
                   <a
                     key={link.key}
                     href={link.path}

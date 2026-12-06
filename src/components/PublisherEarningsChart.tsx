@@ -91,7 +91,7 @@ export const PublisherEarningsChart: React.FC<PublisherEarningsChartProps> = ({ 
         list.push({
           key,
           label: `${d} ${MONTH_SHORT[m]}`,
-          fullLabel: `සතිය: ${d} ${MONTH_SHORT[m]} ${y}`,
+          fullLabel: `Week of ${d} ${MONTH_SHORT[m]} ${y}`,
           earnings: 0,
           count: 0,
         });
@@ -145,7 +145,7 @@ export const PublisherEarningsChart: React.FC<PublisherEarningsChartProps> = ({ 
       list.push({
         key,
         label: key,
-        fullLabel: `${key} වසර`,
+        fullLabel: `Year ${key}`,
         earnings: 0,
         count: 0,
       });
@@ -210,10 +210,10 @@ export const PublisherEarningsChart: React.FC<PublisherEarningsChartProps> = ({ 
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-[#092B63] font-black text-base">
             <BarChart3 className="w-5 h-5 text-[#092B63]" />
-            <span>ආදායම් වර්ධන ප්‍රස්තාරය (Earnings Growth Chart)</span>
+            <span>Earnings Growth Chart</span>
           </div>
           <p className="text-xs text-slate-600">
-            ඔබගේ Promo Code හරහා ලියාපදිංචි වන සිසුන් අනුව ආදායම ඉහළ යන ආකාරය දින, සති, මාස සහ අවුරුදු වශයෙන් නරඹන්න.
+            Track commission earnings from student enrollments via your Promo Code across Daily, Weekly, Monthly, and Yearly intervals.
           </p>
         </div>
 
@@ -221,10 +221,10 @@ export const PublisherEarningsChart: React.FC<PublisherEarningsChartProps> = ({ 
         <div className="inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200 self-start sm:self-auto">
           {(
             [
-              { id: 'daily', label: 'දින (Daily)' },
-              { id: 'weekly', label: 'සති (Weekly)' },
-              { id: 'monthly', label: 'මාස (Monthly)' },
-              { id: 'yearly', label: 'අවුරුදු (Yearly)' },
+              { id: 'daily', label: 'Daily' },
+              { id: 'weekly', label: 'Weekly' },
+              { id: 'monthly', label: 'Monthly' },
+              { id: 'yearly', label: 'Yearly' },
             ] as const
           ).map((t) => (
             <button
@@ -249,26 +249,26 @@ export const PublisherEarningsChart: React.FC<PublisherEarningsChartProps> = ({ 
       {/* Period Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
         <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3">
-          <div className="text-[11px] font-bold text-slate-500">තෝරාගත් කාලය තුළ මුළු ආදායම</div>
+          <div className="text-[11px] font-bold text-slate-500">Total Earnings in Period</div>
           <div className="text-lg font-black text-[#092B63] tabular-nums mt-0.5">
-            රු. {totalPeriodEarnings.toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            LKR {totalPeriodEarnings.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
         </div>
         <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3">
-          <div className="text-[11px] font-bold text-slate-500">සිසු ලියාපදිංචි ගණන</div>
+          <div className="text-[11px] font-bold text-slate-500">Student Enrollments</div>
           <div className="text-lg font-black text-slate-900 tabular-nums mt-0.5">
-            {totalPeriodCount} දෙනෙක්
+            {totalPeriodCount} {totalPeriodCount === 1 ? 'Student' : 'Students'}
           </div>
         </div>
         <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 px-4 py-3">
           <div className="text-[11px] font-bold text-emerald-800 flex items-center gap-1">
             <TrendingUp className="w-3.5 h-3.5" />
-            <span>ඉහළම ආදායම් කාලය</span>
+            <span>Peak Earning Period</span>
           </div>
           <div className="text-sm font-black text-emerald-900 tabular-nums mt-0.5">
             {peakBucket.earnings > 0
-              ? `${peakBucket.fullLabel} · රු. ${peakBucket.earnings.toLocaleString()}`
-              : 'තවම ආදායම් වාර්තා වී නොමැත'}
+              ? `${peakBucket.fullLabel} · LKR ${peakBucket.earnings.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+              : 'No earnings recorded yet'}
           </div>
         </div>
       </div>
@@ -287,9 +287,9 @@ export const PublisherEarningsChart: React.FC<PublisherEarningsChartProps> = ({ 
             >
               <div className="font-bold text-amber-300">{activePoint.fullLabel}</div>
               <div className="font-black text-sm tabular-nums">
-                රු. {activePoint.earnings.toLocaleString('en-LK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                LKR {activePoint.earnings.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </div>
-              <div className="text-slate-300 tabular-nums">ලියාපදිංචි: {activePoint.count}</div>
+              <div className="text-slate-300 tabular-nums">Enrollments: {activePoint.count}</div>
             </div>
           )}
 
@@ -337,7 +337,7 @@ export const PublisherEarningsChart: React.FC<PublisherEarningsChartProps> = ({ 
 
             {/* Y-axis unit */}
             <text x={padL - 8} y={12} textAnchor="end" fontSize="10" fontWeight="700" fill="#092B63">
-              Rs.
+              LKR
             </text>
 
             {/* Area Fill & Line */}

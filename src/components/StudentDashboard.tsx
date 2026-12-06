@@ -6,6 +6,7 @@ import { DictionarySection } from './DictionarySection';
 import { FreeResourcesSection } from './FreeResourcesSection';
 import { VideoPackageSection } from './VideoPackageSection';
 import { SupportTicketPage } from './SupportTicketPage';
+import { BeginnerKoreanSection } from './BeginnerKoreanSection';
 import {
   ArrowRight,
   BookOpen,
@@ -28,10 +29,11 @@ import {
   TrendingUp,
   Video,
   X,
+  Languages,
 } from 'lucide-react';
 import { PackageTier, VIDEO_COURSE_PRICES } from '../types';
 
-type DashboardCategory = 'overview' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package' | 'support';
+type DashboardCategory = 'overview' | 'beginner' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package' | 'support';
 
 interface CategoryMeta {
   id: DashboardCategory;
@@ -71,7 +73,9 @@ export const StudentDashboard: React.FC = () => {
 
   // Sync external Header navigation (activeView) with Dashboard Category
   useEffect(() => {
-    if (activeView === 'ubt_exam') {
+    if (activeView === 'beginner') {
+      setActiveCategory('beginner');
+    } else if (activeView === 'ubt_exam') {
       setActiveCategory('ubt_exam');
     } else if (activeView === 'questions') {
       setActiveCategory('questions');
@@ -94,6 +98,8 @@ export const StudentDashboard: React.FC = () => {
 
     if (cat === 'overview' || cat === 'package') {
       setActiveView('dashboard');
+    } else if (cat === 'beginner') {
+      setActiveView('beginner');
     } else if (cat === 'ubt_exam') {
       setActiveView('ubt_exam');
     } else if (cat === 'questions') {
@@ -222,6 +228,13 @@ export const StudentDashboard: React.FC = () => {
       group: 'main',
     },
     {
+      id: 'beginner',
+      label: 'මුල සිට ඉගෙනුම',
+      englishLabel: 'Zero-to-EPS Self Study',
+      description: 'අක්ෂර මාලාව, වේලාව, ව්‍යාකරණ 88 සහ සංස්කෘතික පාඩම් 60',
+      group: 'resources',
+    },
+    {
       id: 'ubt_exam',
       label: 'UBT ආදර්ශ විභාග',
       englishLabel: 'UBT Mock Exams',
@@ -279,6 +292,8 @@ export const StudentDashboard: React.FC = () => {
     switch (id) {
       case 'overview':
         return <LayoutDashboard className={cls} />;
+      case 'beginner':
+        return <Languages className={cls} />;
       case 'ubt_exam':
         return <GraduationCap className={cls} />;
       case 'questions':
@@ -298,6 +313,8 @@ export const StudentDashboard: React.FC = () => {
 
   const getCategoryCount = (id: DashboardCategory) => {
     switch (id) {
+      case 'beginner':
+        return 'Free';
       case 'ubt_exam':
         return `${exams.length}`;
       case 'questions':
@@ -745,6 +762,26 @@ export const StudentDashboard: React.FC = () => {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                     <button
+                      onClick={() => handleSelectCategory('beginner')}
+                      className="bg-white border border-slate-200 hover:border-[#C51D3A] rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-rose-50 text-[#C51D3A] flex items-center justify-center">
+                          <Languages className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-emerald-700">100% Free</span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#C51D3A] transition-colors">
+                          මුල සිට ඉගෙනුම
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          අක්ෂර මාලාව, වේලාව, ව්‍යාකරණ 88 සහ සංස්කෘතික පාඩම් 60 පැවරුම් සමඟ.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
                       onClick={() => handleSelectCategory('ubt_exam')}
                       className="bg-white border border-slate-200 hover:border-[#092B63] rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
                     >
@@ -1186,6 +1223,13 @@ export const StudentDashboard: React.FC = () => {
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* ==================== CATEGORY 1B: BEGINNER SELF STUDY ==================== */}
+            {activeCategory === 'beginner' && (
+              <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
+                <BeginnerKoreanSection />
               </div>
             )}
 

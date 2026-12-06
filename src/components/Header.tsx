@@ -13,6 +13,7 @@ import {
   FileQuestion,
   Search,
   LifeBuoy,
+  Languages,
 } from 'lucide-react';
 
 export const Header: React.FC = () => {
@@ -27,7 +28,7 @@ export const Header: React.FC = () => {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const handleNav = (view: 'home' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'support') => {
+  const handleNav = (view: 'home' | 'beginner' | 'ubt_exam' | 'dashboard' | 'questions' | 'dictionary' | 'admin' | 'books' | 'audio' | 'support') => {
     setActiveView(view);
     setMobileMenuOpen(false);
   };
@@ -62,7 +63,7 @@ export const Header: React.FC = () => {
           </button>
 
           {/* Zone 2: Navigation Links (Single-line, clear Sinhala labels) */}
-          <nav className="hidden xl:flex items-center gap-5 2xl:gap-7 text-sm font-semibold text-slate-700">
+          <nav className="hidden xl:flex items-center gap-4 2xl:gap-6 text-sm font-semibold text-slate-700">
             {currentUser?.role === 'student' ? (
               <>
                 <button
@@ -73,6 +74,15 @@ export const Header: React.FC = () => {
                 >
                   <LayoutDashboard className="w-4 h-4 text-[#092B63]" />
                   <span>ප්‍රධාන පුවරුව</span>
+                </button>
+                <button
+                  onClick={() => handleNav('beginner')}
+                  className={`hover:text-[#092B63] transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                    activeView === 'beginner' ? 'text-[#092B63] font-bold border-b-2 border-[#092B63] pb-1' : ''
+                  }`}
+                >
+                  <Languages className="w-4 h-4 text-[#C51D3A]" />
+                  <span>මුල සිට ඉගෙනුම</span>
                 </button>
                 <button
                   onClick={() => handleNav('ubt_exam')}
@@ -129,6 +139,15 @@ export const Header: React.FC = () => {
                   }`}
                 >
                   මුල් පිටුව
+                </button>
+                <button
+                  onClick={() => handleNav('beginner')}
+                  className={`hover:text-[#092B63] transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                    activeView === 'beginner' ? 'text-[#092B63] font-bold border-b-2 border-[#092B63] pb-1' : ''
+                  }`}
+                >
+                  <Languages className="w-4 h-4 text-[#C51D3A]" />
+                  <span>මුල සිට ඉගෙනුම</span>
                 </button>
                 <button
                   onClick={() => handleNav('ubt_exam')}
@@ -302,6 +321,14 @@ export const Header: React.FC = () => {
                 <span>ප්‍රධාන පුවරුව (Dashboard Overview)</span>
               </button>
             )}
+
+            <button
+              onClick={() => handleNav('beginner')}
+              className="w-full text-left px-3 py-2 font-bold text-[#C51D3A] bg-rose-50/70 hover:bg-rose-50 rounded flex items-center gap-2"
+            >
+              <Languages className="w-4 h-4 text-[#C51D3A]" />
+              <span>මුල සිට කොරියානු ඉගෙනුම (Beginners)</span>
+            </button>
 
             <button
               onClick={() => handleNav('ubt_exam')}

@@ -25,7 +25,6 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { supabase } from '../lib/supabase';
 import type {
   SupportChatFeedback,
   SupportChatMessage,
@@ -232,32 +231,6 @@ export function useAdminSupportChat(options: {
     }, 3500);
     return () => clearInterval(poll);
   }, [enabled, isConnected, fetchAdminBootstrap]);
-
-  // Supabase Realtime sync layer so even direct-Supabase fallback messages from phones appear immediately
-  useEffect(() => {
-    if (!enabled) return;
-    const channel = supabase
-      .channel('admin-support-chat-realtime')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'support_chat_sessions' },
-        () => {
-          void fetchAdminBootstrap();
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'support_chat_messages' },
-        () => {
-          void fetchAdminBootstrap();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
-  }, [enabled, fetchAdminBootstrap]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -521,29 +494,8 @@ export function useAdminSupportChat(options: {
 
     connect();
 
-    const handleResumeAdminSync = () => {
-      if (disposed || document.visibilityState === 'hidden') return;
-      void fetchAdminBootstrap();
-      const ws = wsRef.current;
-      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-        if (reconnectTimer) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = null;
-        }
-        retryAttempt = 0;
-        connect();
-      }
-    };
-
-    window.addEventListener('online', handleResumeAdminSync);
-    window.addEventListener('focus', handleResumeAdminSync);
-    document.addEventListener('visibilitychange', handleResumeAdminSync);
-
     return () => {
       disposed = true;
-      window.removeEventListener('online', handleResumeAdminSync);
-      window.removeEventListener('focus', handleResumeAdminSync);
-      document.removeEventListener('visibilitychange', handleResumeAdminSync);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (pingTimer) clearInterval(pingTimer);
       if (wsRef.current) {
@@ -551,7 +503,7 @@ export function useAdminSupportChat(options: {
         wsRef.current = null;
       }
     };
-  }, [enabled, adminId, markSessionRead, setNotification, fetchAdminBootstrap]);
+  }, [enabled, adminId, markSessionRead, setNotification]);
 
   // Automatically select first available session when sessions change
   useEffect(() => {
@@ -590,9 +542,24 @@ export function useAdminSupportChat(options: {
         }
       }
 
-      const clientMsgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'message:send',
+            sessionId,
+            message: clean,
+            senderId: adminId || 'admin',
+            senderName: adminName || 'EPS Sri Lanka Support',
+            attachmentName: uploadedAtt?.attachmentName,
+            attachmentType: uploadedAtt?.attachmentType,
+            attachmentData: uploadedAtt?.attachmentData,
+          })
+        );
+        return;
+      }
 
-      // Authoritative HTTP REST send (persists to DB + pushes instantaneously to student WS)
+      // HTTP REST + Direct Supabase fallback when WS isn't open
       let savedMessage: SupportChatMessage | null = null;
       try {
         const res = await fetch('/api/chat/message/send', {
@@ -602,7 +569,6 @@ export function useAdminSupportChat(options: {
             'x-admin-id': adminId || 'admin_master',
           },
           body: JSON.stringify({
-            id: clientMsgId,
             senderRole: 'admin',
             sessionId,
             senderId: adminId || 'admin_master',
@@ -623,7 +589,6 @@ export function useAdminSupportChat(options: {
 
       if (!savedMessage) {
         savedMessage = await sendChatMessageDirect({
-          id: clientMsgId,
           sessionId,
           senderRole: 'admin',
           senderId: adminId || 'admin_master',
@@ -1390,7 +1355,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                 {pendingAttachment && (
                   <div className="px-3.5 py-2 bg-blue-50 border-t border-blue-200 flex items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
-                      {pendingAttachment.attachmentType.startsWith('image/') ? (
+                      {pendingAttachment.attachmentType.startsWith('image/') && pendingAttachment.attachmentData ? (
                         <img
                           src={pendingAttachment.attachmentData}
                           alt="Preview"
@@ -1643,11 +1608,13 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
               </div>
             </div>
             <div className="p-3 bg-slate-900 flex items-center justify-center max-h-[78dvh] overflow-auto">
-              <img
-                src={previewImage.src}
-                alt={previewImage.name}
-                className="max-h-[72dvh] w-auto object-contain rounded-lg"
-              />
+              {previewImage.src && (
+                <img
+                  src={previewImage.src}
+                  alt={previewImage.name}
+                  className="max-h-[72dvh] w-auto object-contain rounded-lg"
+                />
+              )}
             </div>
           </div>
         </div>

@@ -10,6 +10,7 @@ import { VisionSection } from './components/VisionSection';
 import { DictionarySection } from './components/DictionarySection';
 import { QuestionsPractice } from './components/QuestionsPractice';
 import { UBTExamSimulator } from './components/UBTExamSimulator';
+import { BeginnerKoreanSection } from './components/BeginnerKoreanSection';
 import { StudentDashboard } from './components/StudentDashboard';
 import { AuthModal } from './components/AuthModal';
 import { PackagePurchaseModal } from './components/PackagePurchaseModal';
@@ -23,6 +24,7 @@ import { LegalPolicyPage } from './components/LegalPolicyPage';
 import { SupportTicketPage } from './components/SupportTicketPage';
 import { PayHereReturnPage } from './components/PayHereReturnPage';
 import { StudentSupportChatWidget } from './components/StudentSupportChatWidget';
+import { PublisherSupportChatWidget } from './components/PublisherSupportChatWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { Loader2, Lock, LogIn } from 'lucide-react';
@@ -53,9 +55,17 @@ const MainContent: React.FC = () => {
   const { activeView, currentUser } = useApp();
   const isStudent = currentUser?.role === 'student';
   const isLegalView =
-    activeView === 'terms' || activeView === 'privacy' || activeView === 'refund';
+    activeView === 'terms' ||
+    activeView === 'privacy' ||
+    activeView === 'refund' ||
+    activeView === 'publisher_terms' ||
+    activeView === 'publisher_privacy';
   const isThankYouView = activeView === 'thankyou';
-  const isPublisherView = activeView === 'publisher' || activeView === 'publisher_register';
+  const isPublisherView =
+    activeView === 'publisher' ||
+    activeView === 'publisher_register' ||
+    activeView === 'publisher_terms' ||
+    activeView === 'publisher_privacy';
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
@@ -93,6 +103,8 @@ const MainContent: React.FC = () => {
                 </>
               )}
 
+              {activeView === 'beginner' && <BeginnerKoreanSection />}
+
               {activeView === 'ubt_exam' && <UBTExamSimulator />}
 
               {activeView === 'questions' && <QuestionsPractice />}
@@ -129,7 +141,7 @@ const MainContent: React.FC = () => {
       <AuthModal />
       <PackagePurchaseModal />
       <NotificationToast />
-      {!isPublisherView && <StudentSupportChatWidget />}
+      {isPublisherView ? <PublisherSupportChatWidget /> : <StudentSupportChatWidget />}
       {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && activeView !== 'support' && <PopupAdModal />}
     </div>
   );

@@ -561,7 +561,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                     controlsList={!canDownloadPaidContent ? 'nodownload' : undefined}
                     onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
                     preload={hasPlaybackIntent || autoPlayNext ? 'auto' : 'metadata'}
-                    src={activeStreamSrc}
+                    src={activeStreamSrc || undefined}
                     onLoadStart={() => {
                       if (hasPlaybackIntent || autoPlayPendingRef.current) {
                         setIsTrackBuffering(true);
@@ -773,7 +773,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
               preload="metadata"
               src={
                 mode === 'native_audio'
-                  ? src
+                  ? src || undefined
                   : `/api/audio-proxy?url=${encodeURIComponent(cleanUrl || src)}`
               }
               onError={() => {
@@ -783,7 +783,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
               }}
               className="w-full h-10 rounded-lg"
             />
-          ) : (
+          ) : src ? (
             <div
               className={`w-full overflow-hidden rounded-lg border border-indigo-200 bg-white ${
                 isYouTube ? 'h-48' : 'h-[84px]'
@@ -798,7 +798,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                 referrerPolicy="no-referrer"
               />
             </div>
-          )}
+          ) : null}
 
           {mode === 'iframe_embed' && shouldProbe && cleanUrl && (
             <div className="flex justify-end">

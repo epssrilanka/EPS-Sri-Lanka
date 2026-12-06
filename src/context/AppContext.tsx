@@ -35,20 +35,24 @@ import {
   sanitizePayHereUrl,
 } from '../utils/payhereUtils';
 import {
-  buildIdentifierCandidates,
-  buildPasswordCandidates,
-  cleanAuthText,
-  normalizeSriLankanPhone,
-} from '../utils/authInput';
-import {
   INITIAL_BANK_SETTINGS,
   INITIAL_QUESTIONS,
   INITIAL_USERS,
   INITIAL_PACKAGES,
   PDF_CURRICULUM_QUESTIONS,
 } from '../data/mockData';
+import {
+  PDF_DICTIONARY_CATEGORIES,
+  PDF_DICTIONARY_WORDS,
+} from '../data/pdfDictionaryWords';
 import { supabase } from '../lib/supabase';
 import { getColomboDateKey, getOrCreateDeviceId } from '../utils/deviceId';
+import {
+  classifyDictionaryCategory,
+  isCompleteWordEntry,
+  sanitizeOptionalEnglish,
+} from '../utils/dictionaryAutoSave';
+import { getKoreanPronunciation } from '../utils/koreanPronunciation';
 import {
   buildQuestionContentFingerprint,
   mergeCurriculumQuestionsIntoBank,
@@ -59,11 +63,25 @@ import {
   uploadSupportAttachmentToStorage,
 } from '../utils/chatAttachments';
 import {
+  ALL_LEGAL_POLICY_KEYS,
   createDefaultLegalPolicies,
+  ensurePublisherTermsFeeNotice,
+  getLegalPolicyPath,
   type LegalPoliciesMap,
   type LegalPolicyDocument,
   type LegalPolicyKey,
 } from '../data/legalPoliciesData';
+import {
+  clearPersistedPublisher,
+  clearPersistedUser,
+  readPersistedPublisherAsync,
+  readPersistedPublisherSync,
+  readPersistedUserAsync,
+  readPersistedUserSync,
+  sanitizeMobileAuthInput,
+  savePersistedPublisher,
+  savePersistedUser,
+} from '../utils/persistentSession';
 
 interface LoginResult {
   success: boolean;
@@ -178,6 +196,7 @@ interface AppContextType {
     basePrice?: number
   ) => Promise<PromoCodeValidation>;
   isPublisherLoggedIn: boolean;
+  getPublisherAuthToken: () => string | null;
   loginPublisher: (email: string, nic: string) => Promise<{ success: boolean; error?: string }>;
   logoutPublisher: () => void;
   fetchPublisherDashboard: () => Promise<PublisherDashboardPayload | null>;
@@ -207,6 +226,10 @@ interface AppContextType {
     commissionValue: number;
     commissionBase: PublisherCommissionBase;
     payhereFeePercent: number;
+    serviceFeeType?: PublisherValueType;
+    serviceFeeValue?: number;
+    transactionFeeType?: PublisherValueType;
+    transactionFeeValue?: number;
     isLifetime: boolean;
     validUntil?: string | null;
     allowedPackages: string[];
@@ -238,6 +261,10 @@ interface AppContextType {
     commissionValue: number;
     payhereFeePercent: number;
     commissionBase: PublisherCommissionBase;
+    serviceFeeType?: PublisherValueType;
+    serviceFeeValue?: number;
+    transactionFeeType?: PublisherValueType;
+    transactionFeeValue?: number;
     isLifetime: boolean;
     validUntil?: string | null;
     allowedPackages: string[];
@@ -303,6 +330,7 @@ interface AppContextType {
   // Navigation & Modals
   activeView:
     | 'home'
+    | 'beginner'
     | 'ubt_exam'
     | 'dashboard'
     | 'questions'
@@ -315,12 +343,15 @@ interface AppContextType {
     | 'thankyou'
     | 'publisher'
     | 'publisher_register'
+    | 'publisher_terms'
+    | 'publisher_privacy'
     | 'terms'
     | 'privacy'
     | 'refund';
   setActiveView: (
     view:
       | 'home'
+      | 'beginner'
       | 'ubt_exam'
       | 'dashboard'
       | 'questions'
@@ -333,6 +364,8 @@ interface AppContextType {
       | 'thankyou'
       | 'publisher'
       | 'publisher_register'
+      | 'publisher_terms'
+      | 'publisher_privacy'
       | 'terms'
       | 'privacy'
       | 'refund'
@@ -381,6 +414,14 @@ interface AppContextType {
 
   addDictionaryWord: (word: Omit<DictionaryWord, 'id' | 'dateAdded'>) => void;
   mergeAutoSavedDictionaryWord: (word: DictionaryWord) => void;
+  persistSearchedDictionaryWord: (input: {
+    korean: string;
+    sinhala: string;
+    pronunciation?: string;
+    english?: string;
+    category?: string;
+    query?: string;
+  }) => Promise<DictionaryWord | null>;
   updateDictionaryWord: (id: string, updates: Partial<DictionaryWord>) => void;
   deleteDictionaryWord: (id: string) => void;
 
@@ -428,44 +469,25 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 const AUTH_SESSION_KEY = 'eps_auth_session';
-const memorySessionFallback = new Map<string, string>();
 
 const setSessionItem = (key: string, value: string) => {
-  memorySessionFallback.set(key, value);
   try {
     window.sessionStorage.setItem(key, value);
   } catch {}
-  if (key === AUTH_SESSION_KEY) {
-    try {
-      window.localStorage.setItem(key, value);
-    } catch {}
-  }
 };
 
 const getSessionItem = (key: string): string | null => {
   try {
-    const val = window.sessionStorage.getItem(key);
-    if (val !== null) return val;
-  } catch {}
-  if (key === AUTH_SESSION_KEY) {
-    try {
-      const lsVal = window.localStorage.getItem(key);
-      if (lsVal !== null) return lsVal;
-    } catch {}
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
   }
-  return memorySessionFallback.get(key) ?? null;
 };
 
 const removeSessionItem = (key: string) => {
-  memorySessionFallback.delete(key);
   try {
     window.sessionStorage.removeItem(key);
   } catch {}
-  if (key === AUTH_SESSION_KEY) {
-    try {
-      window.localStorage.removeItem(key);
-    } catch {}
-  }
 };
 
 // Enforce package validity date -> downgrade expired paid packages to 'free'
@@ -1213,21 +1235,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const hasResourceCategoryColumnRef = useRef(false);
   const hasStudentsVideoColumnRef = useRef(false);
 
-  const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    const saved = getSessionItem(AUTH_SESSION_KEY);
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  });
+  const [currentUser, setCurrentUser] = useState<User | null>(() => readPersistedUserSync<User>());
 
   const [users, setUsers] = useState<User[]>([]);
   const [orders, setOrders] = useState<PaymentOrder[]>([]);
-  const [dictionaryWords, setDictionaryWords] = useState<DictionaryWord[]>([]);
+  const [dictionaryWords, setDictionaryWords] = useState<DictionaryWord[]>(PDF_DICTIONARY_WORDS);
+  const dictionaryWordsRef = useRef<DictionaryWord[]>(dictionaryWords);
+  dictionaryWordsRef.current = dictionaryWords;
 
   const dismissedUbtKeysRef = useRef<Set<string>>(new Set());
   const getDismissedUbtKeys = (): Set<string> => dismissedUbtKeysRef.current;
@@ -1240,6 +1254,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const questionsRef = useRef<Question[]>(questions);
   questionsRef.current = questions;
   const questionDbSyncInFlightRef = useRef(false);
+  const hasHydratedQuestionsFromDbRef = useRef(false);
 
   const areQuestionRecordsEqual = (a: Question, b: Question): boolean => {
     if (
@@ -1290,21 +1305,80 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { data: allRows, error: null };
   };
 
+  const fetchAllDictionaryWordsFromDb = async (): Promise<{ data: any[] | null; error: any }> => {
+    const PAGE_SIZE = 1000;
+    const allRows: any[] = [];
+    let from = 0;
+    while (true) {
+      const { data, error } = await supabase
+        .from('dictionary_words')
+        .select('*')
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
+      if (error) return { data: null, error };
+      if (Array.isArray(data) && data.length > 0) {
+        allRows.push(...data);
+      }
+      if (!data || data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+    return { data: allRows, error: null };
+  };
+
   const upsertQuestionsInBatches = async (list: Question[]) => {
     if (!Array.isArray(list) || list.length === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (questionDbSyncInFlightRef.current) return;
     questionDbSyncInFlightRef.current = true;
     try {
-      const BATCH_SIZE = 80;
-      for (let i = 0; i < list.length; i += BATCH_SIZE) {
-        const chunk = list.slice(i, i + BATCH_SIZE).map(mapQuestionToDb);
-        const { error } = await supabase.from('questions').upsert(chunk);
-        if (error) {
-          console.error('[Supabase] questions batch upsert error:', error);
+      const dedupedMap = new Map<string, Question>();
+      for (const item of list) {
+        if (item?.id) dedupedMap.set(item.id, item);
+      }
+      const dedupedList = Array.from(dedupedMap.values());
+      const BATCH_SIZE = 30;
+      const isTransientFetchError = (errObj: any): boolean => {
+        const msg = String(errObj?.message || errObj?.details || errObj || '').toLowerCase();
+        return (
+          msg.includes('failed to fetch') ||
+          msg.includes('networkerror') ||
+          msg.includes('load failed') ||
+          msg.includes('network request failed') ||
+          msg.includes('fetch')
+        );
+      };
+      for (let i = 0; i < dedupedList.length; i += BATCH_SIZE) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
+        const chunk = dedupedList.slice(i, i + BATCH_SIZE).map(mapQuestionToDb);
+        let lastError: any = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const { error } = await supabase
+            .from('questions')
+            .upsert(chunk, { onConflict: 'id' });
+          if (!error) {
+            lastError = null;
+            break;
+          }
+          lastError = error;
+          if (!isTransientFetchError(error) || attempt === 2) break;
+          await new Promise((res) => setTimeout(res, 600 * (attempt + 1)));
+        }
+        if (lastError) {
+          const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+          if (!isHidden) {
+            console.warn('[Supabase] questions batch upsert warning:', lastError);
+          }
+          if (isTransientFetchError(lastError)) break;
+        }
+        if (i + BATCH_SIZE < dedupedList.length) {
+          await new Promise((res) => setTimeout(res, 60));
         }
       }
     } catch (err) {
-      console.error('[Supabase] upsertQuestionsInBatches exception:', err);
+      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (!isHidden) {
+        console.warn('[Supabase] upsertQuestionsInBatches exception:', err);
+      }
     } finally {
       questionDbSyncInFlightRef.current = false;
     }
@@ -1345,10 +1419,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [needsAdminPaymentUnlock, setNeedsAdminPaymentUnlock] = useState(false);
   const hasDedicatedPayHereTableRef = useRef(false);
   const adminPaymentTokenRef = useRef<string | null>(null);
-  const publisherTokenRef = useRef<string | null>(null);
-  const [isPublisherLoggedIn, setIsPublisherLoggedIn] = useState(false);
+  const initialPubSession = readPersistedPublisherSync();
+  const publisherTokenRef = useRef<string | null>(initialPubSession?.token || null);
+  const [isPublisherLoggedIn, setIsPublisherLoggedIn] = useState<boolean>(() => Boolean(initialPubSession?.token));
+  const getPublisherAuthToken = useCallback(() => publisherTokenRef.current, []);
 
   const DEFAULT_CATEGORIES = [
+    'ක්‍රියා පද (Verbs)',
+    'ප්‍රස්තාර වචන (Chart & Graph Terms)',
+    'නාම පද (Nouns)',
+    'සමාන පද (Synonyms)',
+    'සංඛ්‍යා',
     'සුබ පැතුම් (Greetings)',
     'ආරක්ෂිත උපකරණ (Safety Gear)',
     'වැඩබිම් මෙවලම් (Tools)',
@@ -1364,6 +1445,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ];
 
   const [dictionaryCategories, setDictionaryCategories] = useState<string[]>(DEFAULT_CATEGORIES);
+  const dictionaryCategoriesRef = useRef<string[]>(dictionaryCategories);
+  dictionaryCategoriesRef.current = dictionaryCategories;
   const [liveMembersCount, setLiveMembersCount] = useState<number>(438);
   const [reviews, setReviews] = useState<StudentReview[]>([]);
   const [bannerAds, setBannerAds] = useState<BannerAd[]>([]);
@@ -1393,6 +1476,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   type AppViewType =
     | 'home'
+    | 'beginner'
     | 'ubt_exam'
     | 'dashboard'
     | 'questions'
@@ -1405,11 +1489,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'thankyou'
     | 'publisher'
     | 'publisher_register'
+    | 'publisher_terms'
+    | 'publisher_privacy'
     | 'terms'
     | 'privacy'
     | 'refund';
 
-  const getSpecialRouteFromPathname = (): 'terms' | 'privacy' | 'refund' | 'support' | 'thankyou' | 'publisher' | 'publisher_register' | null => {
+  const getSpecialRouteFromPathname = ():
+    | 'terms'
+    | 'privacy'
+    | 'refund'
+    | 'support'
+    | 'thankyou'
+    | 'publisher'
+    | 'publisher_register'
+    | 'publisher_terms'
+    | 'publisher_privacy'
+    | null => {
     try {
       const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       if (normalized === '/terms') return 'terms';
@@ -1418,6 +1514,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (normalized === '/support') return 'support';
       if (normalized === '/thankyou' || normalized === '/payhere-return') return 'thankyou';
       if (normalized === '/publisher/register') return 'publisher_register';
+      if (normalized === '/publisher/terms') return 'publisher_terms';
+      if (normalized === '/publisher/privacy') return 'publisher_privacy';
       if (normalized === '/publisher' || normalized.startsWith('/publisher/')) return 'publisher';
     } catch {}
     return null;
@@ -1426,14 +1524,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeView, setActiveViewState] = useState<AppViewType>(() => {
     const routeView = getSpecialRouteFromPathname();
     if (routeView) return routeView;
-    const saved = getSessionItem(AUTH_SESSION_KEY);
-    if (saved) {
-      try {
-        const u = JSON.parse(saved);
-        if (u?.role === 'admin') return 'admin';
-        if (u?.role === 'student') return 'dashboard';
-      } catch {}
-    }
+    const saved = readPersistedUserSync<User>();
+    if (saved?.role === 'admin') return 'admin';
+    if (saved?.role === 'student') return 'dashboard';
     return 'home';
   });
 
@@ -1448,9 +1541,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nextView === 'support' ||
         nextView === 'thankyou' ||
         nextView === 'publisher' ||
-        nextView === 'publisher_register'
+        nextView === 'publisher_register' ||
+        nextView === 'publisher_terms' ||
+        nextView === 'publisher_privacy'
       ) {
-        const targetPath = nextView === 'publisher_register' ? '/publisher/register' : `/${nextView}`;
+        const targetPath =
+          nextView === 'publisher_register'
+            ? '/publisher/register'
+            : nextView === 'publisher_terms'
+            ? '/publisher/terms'
+            : nextView === 'publisher_privacy'
+            ? '/publisher/privacy'
+            : `/${nextView}`;
         if (window.location.pathname !== targetPath) {
           window.history.pushState({}, '', targetPath);
         }
@@ -1476,7 +1578,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             prev === 'support' ||
             prev === 'thankyou' ||
             prev === 'publisher' ||
-            prev === 'publisher_register'
+            prev === 'publisher_register' ||
+            prev === 'publisher_terms' ||
+            prev === 'publisher_privacy'
           ) {
             if (currentUser?.role === 'admin') return 'admin';
             if (currentUser?.role === 'student') return 'dashboard';
@@ -1931,7 +2035,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bgQrMethodsRes,
       ] = await Promise.all([
         fetchAllQuestionsFromDb(),
-        supabase.from('dictionary_words').select('*').order('date_added', { ascending: false }),
+        fetchAllDictionaryWordsFromDb(),
         supabase.from('dictionary_categories').select('*'),
         supabase
           .from('notification_ads')
@@ -2048,6 +2152,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           resolvedExamsForMerge,
           dismissed
         );
+        hasHydratedQuestionsFromDbRef.current = true;
         setQuestions(mergedResult.merged);
 
         const dbById = new Map(dbQuestions.map((q) => [q.id, q]));
@@ -2068,13 +2173,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setExamAttempts(bgAttemptsRes.data.map(mapAttemptFromDb));
       }
 
-      if (!dictRes.error && dictRes.data && dictRes.data.length > 0) {
-        setDictionaryWords(dictRes.data.map(mapDictFromDb));
-      }
+      const mergedDictByKorean = new Map<string, DictionaryWord>();
+      const dbDictList =
+        !dictRes.error && Array.isArray(dictRes.data)
+          ? dictRes.data.map(mapDictFromDb).filter((w) => w.korean.trim() && w.sinhala.trim())
+          : [];
 
-      if (!catsRes.error && catsRes.data && catsRes.data.length > 0) {
-        setDictionaryCategories(catsRes.data.map((c: any) => c.name));
+      for (const w of dbDictList) {
+        const kKey = w.korean.trim().toLowerCase();
+        if (!mergedDictByKorean.has(kKey)) {
+          mergedDictByKorean.set(kKey, w);
+        }
       }
+      for (const pdfW of PDF_DICTIONARY_WORDS) {
+        const kKey = pdfW.korean.trim().toLowerCase();
+        if (!mergedDictByKorean.has(kKey)) {
+          mergedDictByKorean.set(kKey, pdfW);
+        }
+      }
+      const finalDictWords = Array.from(mergedDictByKorean.values());
+      setDictionaryWords(finalDictWords);
+
+      const dbCatNames =
+        !catsRes.error && Array.isArray(catsRes.data)
+          ? catsRes.data.map((c: any) => String(c.name || '').trim()).filter(Boolean)
+          : [];
+      const mergedCategories = Array.from(
+        new Set([
+          ...DEFAULT_CATEGORIES,
+          ...PDF_DICTIONARY_CATEGORIES,
+          ...dbCatNames,
+          ...finalDictWords.map((w) => w.category).filter(Boolean),
+        ])
+      );
+      setDictionaryCategories(mergedCategories);
 
       if (!reviewsRes && !bgReviewsRes.error && bgReviewsRes.data && bgReviewsRes.data.length > 0) {
         setReviews(bgReviewsRes.data.map(mapReviewFromDb));
@@ -2233,7 +2365,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (legalStoreRow && typeof legalStoreRow.message === 'string') {
             try {
               const parsed = JSON.parse(legalStoreRow.message) as Partial<LegalPoliciesMap>;
-              (['terms', 'privacy', 'refund'] as LegalPolicyKey[]).forEach((k) => {
+              ALL_LEGAL_POLICY_KEYS.forEach((k) => {
                 if (parsed[k]?.en?.sections && parsed[k]?.si?.sections) {
                   nextLegal[k] = {
                     en: parsed[k]!.en,
@@ -2252,7 +2384,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!legalTableRes.error && Array.isArray(legalTableRes.data) && legalTableRes.data.length > 0) {
           for (const row of legalTableRes.data) {
             const k = row?.id as LegalPolicyKey;
-            if ((k === 'terms' || k === 'privacy' || k === 'refund') && row.en_doc && row.si_doc) {
+            if (ALL_LEGAL_POLICY_KEYS.includes(k) && row.en_doc && row.si_doc) {
               presentLegalIds.add(k);
               nextLegal[k] = {
                 en: row.en_doc as LegalPolicyDocument,
@@ -2265,12 +2397,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         // Auto-seed any missing legal policy documents into legal_policies table
-        if (hasDedicatedLegalTableRef.current && presentLegalIds.size < 3) {
-          const missingRows = (['terms', 'privacy', 'refund'] as LegalPolicyKey[])
+        if (hasDedicatedLegalTableRef.current && presentLegalIds.size < ALL_LEGAL_POLICY_KEYS.length) {
+          const missingRows = ALL_LEGAL_POLICY_KEYS
             .filter((k) => !presentLegalIds.has(k))
             .map((k) => ({
               id: k,
-              path: `/${k}`,
+              path: getLegalPolicyPath(k),
               en_doc: nextLegal[k].en,
               si_doc: nextLegal[k].si,
               updated_at: nextLegal[k].updatedAt || new Date().toISOString(),
@@ -2279,6 +2411,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             supabase.from('legal_policies').upsert(missingRows).then(() => {});
           }
         }
+
+        // Clean any legacy database vendor phrasing from Publisher Privacy Policy documents
+        const sanitizePublisherPrivacyDoc = (doc: LegalPolicyDocument): LegalPolicyDocument => ({
+          ...doc,
+          sections: (doc.sections || []).map((sec) => ({
+            ...sec,
+            paragraphs: sec.paragraphs?.map((p) =>
+              p
+                .replace(/\s*and protected server-side RPC access controls inside Supabase\.?/gi, ' and protected server-side access controls within our secure cloud database infrastructure.')
+                .replace(/Supabase\s*හි/gi, 'අපගේ ආරක්ෂිත වලාකුළු දත්ත ගබඩා පද්ධතිය තුළ')
+                .replace(/Supabase/gi, 'our secure cloud database')
+            ),
+          })),
+        });
+        nextLegal.publisher_privacy = {
+          ...nextLegal.publisher_privacy,
+          en: sanitizePublisherPrivacyDoc(nextLegal.publisher_privacy.en),
+          si: sanitizePublisherPrivacyDoc(nextLegal.publisher_privacy.si),
+        };
+        nextLegal.publisher_terms = {
+          ...nextLegal.publisher_terms,
+          en: ensurePublisherTermsFeeNotice(nextLegal.publisher_terms.en, 'en'),
+          si: ensurePublisherTermsFeeNotice(nextLegal.publisher_terms.si, 'si'),
+        };
 
         if (hasRemoteLegal) {
           setLegalPolicies(nextLegal);
@@ -2360,12 +2516,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .on('postgres_changes', { event: '*', schema: 'public', table: 'legal_policies' }, (payload: any) => {
         const row = payload?.new;
         const k = row?.id as LegalPolicyKey;
-        if ((k === 'terms' || k === 'privacy' || k === 'refund') && row?.en_doc && row?.si_doc) {
+        if (ALL_LEGAL_POLICY_KEYS.includes(k) && row?.en_doc && row?.si_doc) {
+          const nextEn =
+            k === 'publisher_terms'
+              ? ensurePublisherTermsFeeNotice(row.en_doc as LegalPolicyDocument, 'en')
+              : (row.en_doc as LegalPolicyDocument);
+          const nextSi =
+            k === 'publisher_terms'
+              ? ensurePublisherTermsFeeNotice(row.si_doc as LegalPolicyDocument, 'si')
+              : (row.si_doc as LegalPolicyDocument);
           setLegalPolicies((prev) => ({
             ...prev,
             [k]: {
-              en: row.en_doc as LegalPolicyDocument,
-              si: row.si_doc as LegalPolicyDocument,
+              en: nextEn,
+              si: nextSi,
               updatedAt: row.updated_at || new Date().toISOString(),
             },
           }));
@@ -2403,12 +2567,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeView === 'terms' ||
       activeView === 'privacy' ||
       activeView === 'refund' ||
+      activeView === 'publisher_terms' ||
+      activeView === 'publisher_privacy' ||
       activeView === 'support' ||
       activeModal === 'checkout'
     ) {
       refreshData();
     }
   }, [activeView, activeModal, refreshData]);
+
+  // Restore 72-hour persistent sessions asynchronously from IndexedDB (survives iOS/Android app switches & browser restarts)
+  useEffect(() => {
+    let active = true;
+    if (!currentUserRef.current) {
+      void readPersistedUserAsync<User>().then((restored) => {
+        if (!active || !restored || currentUserRef.current) return;
+        setCurrentUser(restored);
+        if (activeViewRef.current === 'home') {
+          setActiveView(restored.role === 'admin' ? 'admin' : 'dashboard');
+        }
+        if (restored.role === 'admin') {
+          void refreshData();
+        }
+      });
+    }
+    if (!publisherTokenRef.current) {
+      void readPersistedPublisherAsync().then((pubSession) => {
+        if (!active || !pubSession?.token || publisherTokenRef.current) return;
+        publisherTokenRef.current = pubSession.token;
+        setIsPublisherLoggedIn(true);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [refreshData, setActiveView]);
 
   // Prevent logged-in students or admins from landing on the public homepage
   useEffect(() => {
@@ -2419,12 +2612,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser, activeView]);
 
-  // Session persistence only for active signed-in user tab state (re-verified live from Supabase)
+  // 72-Hour multi-layer session persistence (Cookie + SessionStorage + IndexedDB, zero localStorage)
   useEffect(() => {
     if (currentUser) {
-      setSessionItem(AUTH_SESSION_KEY, JSON.stringify(currentUser));
+      savePersistedUser(currentUser);
     } else {
-      removeSessionItem(AUTH_SESSION_KEY);
+      clearPersistedUser();
     }
   }, [currentUser]);
 
@@ -2434,7 +2627,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const legacyKeys: string[] = [];
       for (let i = 0; i < window.localStorage.length; i++) {
         const k = window.localStorage.key(i);
-        if (k && k.startsWith('eps_') && k !== 'eps_device_id' && k !== 'eps_legal_lang' && k !== 'eps_player_volume' && k !== AUTH_SESSION_KEY && !k.startsWith('eps_watched_')) {
+        if (k && k.startsWith('eps_') && k !== 'eps_device_id' && k !== 'eps_legal_lang' && k !== 'eps_player_volume' && !k.startsWith('eps_watched_')) {
           legacyKeys.push(k);
         }
       }
@@ -2442,8 +2635,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   }, []);
 
-  // Sync UBT exam edits into Question Bank in memory without localStorage caching
+  // Sync UBT exam edits into Question Bank in memory without premature DB writes before DB hydration
   useEffect(() => {
+    if (!hasHydratedQuestionsFromDbRef.current) return;
     const syncRes = mergeUbtQuestionsIntoBank(questionsRef.current, exams, getDismissedUbtKeys());
     if (syncRes.changed) {
       setQuestions(syncRes.merged);
@@ -2638,161 +2832,149 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // ==================== SECURE AUTHENTICATION VIA SERVER API + SUPABASE RPC ====================
-  const applyAdminLoginSuccess = (adminRaw: any, paymentToken?: string | null): LoginResult => {
-    const adminUser: User = {
-      id: adminRaw.id,
-      name: adminRaw.name || 'Administrator',
-      email: '',
-      whatsapp: '',
-      role: 'admin',
-      packageTier: 'premium',
-      packageValidUntil: 'unlimited',
-      username: adminRaw.username,
-      dailyQuestionsSolvedToday: 0,
-      totalQuestionsSolved: 0,
-      lastActiveDate: new Date().toISOString().split('T')[0],
-    };
-    if (paymentToken) {
-      adminPaymentTokenRef.current = paymentToken;
-      setNeedsAdminPaymentUnlock(false);
-    }
-    setCurrentUser(adminUser);
-    setActiveView('admin');
-    setNotification(`සාදරයෙන් පිළිගනිමු, ${adminUser.name}! Admin Panel විවෘත කරන ලදී.`);
-    refreshData();
-    return { success: true };
-  };
-
-  const applyStudentLoginSuccess = async (studentRaw: any): Promise<LoginResult> => {
-    const mapped = mapStudentFromDb(studentRaw);
-    const { user: validStudent, expired } = checkPackageExpired(mapped);
-    if (expired) {
-      try {
-        await supabase
-          .from('students')
-          .update({ package_tier: 'free', package_valid_until: 'expired' })
-          .eq('id', validStudent.id);
-      } catch {
-        // Non-blocking expiry sync
-      }
-    }
-
-    setCurrentUser(validStudent);
-    setUsers((prev) => {
-      const exists = prev.some((u) => u.id === validStudent.id);
-      return exists ? prev.map((u) => (u.id === validStudent.id ? validStudent : u)) : [validStudent, ...prev];
-    });
-    setActiveView('dashboard');
-    setNotification(
-      expired
-        ? `සාදරයෙන් පිළිගනිමු ${validStudent.name}! ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇති බැවින් Free Plan වෙත මාරු වී ඇත.`
-        : `සාදරයෙන් පිළිගනිමු, ${validStudent.name}!`
-    );
-    return { success: true };
-  };
-
+  // ==================== SECURE AUTHENTICATION VIA SUPABASE RPC ====================
   const login = async (identifier: string, password: string): Promise<LoginResult> => {
-    const idCandidates = buildIdentifierCandidates(identifier);
-    const pwCandidates = buildPasswordCandidates(password);
-    const cleanIdentifier = idCandidates[0] || cleanAuthText(identifier);
-    const cleanPassword = pwCandidates[0] || password;
+    const cleanIdentifier = sanitizeMobileAuthInput(identifier).replace(/\s+/g, ' ').trim();
+    const cleanPassword = sanitizeMobileAuthInput(password);
 
     if (!cleanIdentifier || !cleanPassword) {
       return { success: false, error: 'කරුණාකර Username (හෝ NIC/Email) සහ Password ඇතුළත් කරන්න.' };
     }
 
-    // 1. Primary path: Same-origin server auth endpoint (avoids Android/iOS CORS & WebView quirks and executes candidate matching in 1 round-trip)
     try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, password }),
-        ...(controller ? { signal: controller.signal } : {}),
+      // 1. Verify against hidden admin_secrets table via RPC
+      const { data: adminRes, error: adminErr } = await supabase.rpc('verify_admin_login', {
+        p_username: cleanIdentifier,
+        p_password: cleanPassword,
       });
-      if (timer) clearTimeout(timer);
 
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('application/json')) {
-        const apiData = await res.json().catch(() => null);
-        if (apiData?.ok && apiData.role === 'admin' && apiData.user) {
-          return applyAdminLoginSuccess(apiData.user, apiData.adminPaymentToken || null);
+      if (!adminErr && adminRes?.success && adminRes?.user) {
+        const adminUser: User = {
+          id: adminRes.user.id,
+          name: adminRes.user.name || 'Administrator',
+          email: '',
+          whatsapp: '',
+          role: 'admin',
+          packageTier: 'premium',
+          packageValidUntil: 'unlimited',
+          username: adminRes.user.username,
+          dailyQuestionsSolvedToday: 0,
+          totalQuestionsSolved: 0,
+          lastActiveDate: new Date().toISOString().split('T')[0],
+        };
+        try {
+          const { data: sessionRes } = await supabase.rpc('admin_create_payment_session', {
+            p_username: adminUser.username || cleanIdentifier,
+            p_password: cleanPassword,
+          });
+          if (sessionRes?.success && typeof sessionRes.token === 'string') {
+            adminPaymentTokenRef.current = sessionRes.token;
+            setNeedsAdminPaymentUnlock(false);
+          }
+        } catch {
+          // Safe fallback before security SQL is executed
         }
-        if (apiData?.ok && apiData.role === 'student' && apiData.student) {
-          return await applyStudentLoginSuccess(apiData.student);
+        setCurrentUser(adminUser);
+        setActiveView('admin');
+        setNotification(`සාදරයෙන් පිළිගනිමු, ${adminUser.name}! Admin Panel විවෘත කරන ලදී.`);
+        refreshData();
+        return { success: true };
+      }
+
+      // 2. Build clean iOS/Android autofill & keyboard-case resilient variants for Student Login
+      const buildIdVariants = (raw: string): string[] => {
+        const noSpace = raw.replace(/\s+/g, '');
+        const list = [raw, noSpace, noSpace.toUpperCase(), noSpace.toLowerCase()];
+        const digits = raw.replace(/\D/g, '');
+        if (digits.length === 11 && digits.startsWith('94')) {
+          list.push(`0${digits.slice(2)}`, `+${digits}`);
+        } else if (digits.length === 10 && digits.startsWith('0')) {
+          list.push(digits, `+94${digits.slice(1)}`);
+        } else if (digits.length === 9 && digits.startsWith('7')) {
+          list.push(`0${digits}`);
         }
-        if (apiData && apiData.ok === false && apiData.verified === true) {
-          return {
-            success: false,
-            error:
-              apiData.error ||
-              'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
-          };
+        return Array.from(new Set(list.filter(Boolean))).slice(0, 5);
+      };
+
+      const buildPassVariants = (raw: string): string[] => {
+        const noSpace = raw.replace(/\s+/g, '');
+        const list = [raw, noSpace];
+        if (/[vx]$/i.test(noSpace)) {
+          list.push(noSpace.toUpperCase(), noSpace.toLowerCase());
+        }
+        const digits = raw.replace(/\D/g, '');
+        if (digits.length === 11 && digits.startsWith('94')) {
+          list.push(`0${digits.slice(2)}`, `+${digits}`);
+        } else if (digits.length === 10 && digits.startsWith('0')) {
+          list.push(digits, `+94${digits.slice(1)}`);
+        } else if (digits.length === 9 && digits.startsWith('7')) {
+          list.push(`0${digits}`);
+        }
+        return Array.from(new Set(list.filter(Boolean))).slice(0, 4);
+      };
+
+      const idVariants = buildIdVariants(cleanIdentifier);
+      const passVariants = buildPassVariants(cleanPassword);
+
+      let matchedStudentData: any = null;
+      let lastStudentErr: any = null;
+
+      // Primary check first
+      const primaryAttempt = await supabase.rpc('verify_student_login', {
+        p_identifier: idVariants[0],
+        p_password: passVariants[0],
+      });
+      lastStudentErr = primaryAttempt.error;
+      if (!primaryAttempt.error && primaryAttempt.data?.success && primaryAttempt.data?.student) {
+        matchedStudentData = primaryAttempt.data.student;
+      } else if (!primaryAttempt.error) {
+        // Fallback retries for mobile keyboard auto-lowercase/phone formatting
+        for (const idVar of idVariants) {
+          for (const pwVar of passVariants) {
+            if (idVar === idVariants[0] && pwVar === passVariants[0]) continue;
+            const retryRes = await supabase.rpc('verify_student_login', {
+              p_identifier: idVar,
+              p_password: pwVar,
+            });
+            lastStudentErr = retryRes.error;
+            if (!retryRes.error && retryRes.data?.success && retryRes.data?.student) {
+              matchedStudentData = retryRes.data.student;
+              break;
+            }
+          }
+          if (matchedStudentData) break;
         }
       }
-    } catch {
-      // Fallback directly to Supabase RPC when server proxy is unavailable
-    }
 
-    try {
-      // 2. Fallback path: Direct Supabase RPC with smart mobile candidate normalization
-      let sawNetworkError = false;
-      for (const pwTry of pwCandidates.slice(0, 2)) {
-        const { data: adminRes, error: adminErr } = await supabase.rpc('verify_admin_login', {
-          p_username: cleanIdentifier,
-          p_password: pwTry,
-        });
-        if (adminErr) sawNetworkError = true;
-        if (!adminErr && adminRes?.success && adminRes?.user) {
-          let token: string | null = null;
+      if (matchedStudentData) {
+        const mapped = mapStudentFromDb(matchedStudentData);
+        const { user: validStudent, expired } = checkPackageExpired(mapped);
+        if (expired) {
           try {
-            const { data: sessionRes } = await supabase.rpc('admin_create_payment_session', {
-              p_username: adminRes.user.username || cleanIdentifier,
-              p_password: pwTry,
-            });
-            if (sessionRes?.success && typeof sessionRes.token === 'string') {
-              token = sessionRes.token;
-            }
+            await supabase
+              .from('students')
+              .update({ package_tier: 'free', package_valid_until: 'expired' })
+              .eq('id', validStudent.id);
           } catch {
-            // Safe fallback before security SQL is executed
+            // Do not block student login if expiration sync encounters a mobile network hiccup
           }
-          return applyAdminLoginSuccess(adminRes.user, token);
         }
-      }
 
-      for (const idTry of idCandidates) {
-        const { data: firstRes, error: firstErr } = await supabase.rpc('verify_student_login', {
-          p_identifier: idTry,
-          p_password: pwCandidates[0],
+        setCurrentUser(validStudent);
+        setUsers((prev) => {
+          const exists = prev.some((u) => u.id === validStudent.id);
+          return exists ? prev.map((u) => (u.id === validStudent.id ? validStudent : u)) : [validStudent, ...prev];
         });
-        if (firstErr) {
-          sawNetworkError = true;
-          continue;
-        }
-        if (firstRes?.success && firstRes?.student) {
-          return await applyStudentLoginSuccess(firstRes.student);
-        }
-        // If this identifier exists in DB (error is 'Invalid password'), check remaining mobile password variants only on this identifier
-        if (firstRes?.error === 'Invalid password') {
-          for (let i = 1; i < pwCandidates.length; i++) {
-            const { data: retryRes, error: retryErr } = await supabase.rpc('verify_student_login', {
-              p_identifier: idTry,
-              p_password: pwCandidates[i],
-            });
-            if (!retryErr && retryRes?.success && retryRes?.student) {
-              return await applyStudentLoginSuccess(retryRes.student);
-            }
-          }
-          return {
-            success: false,
-            error: 'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
-          };
-        }
+        setActiveView('dashboard');
+        setNotification(
+          expired
+            ? `සාදරයෙන් පිළිගනිමු ${validStudent.name}! ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇති බැවින් Free Plan වෙත මාරු වී ඇත.`
+            : `සාදරයෙන් පිළිගනිමු, ${validStudent.name}!`
+        );
+        return { success: true };
       }
 
-      if (!sawNetworkError) {
+      if (!adminErr && !lastStudentErr) {
         return {
           success: false,
           error: 'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
@@ -2813,74 +2995,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const registerStudent = async (payload: RegisterPayload): Promise<LoginResult> => {
-    const cleanName = cleanAuthText(payload.name);
-    const cleanNic = cleanAuthText(payload.nic).replace(/\s+/g, '');
-    const normalizedNic = /^[0-9]{9}[vx]$/i.test(cleanNic) ? cleanNic.toUpperCase() : cleanNic;
-    const cleanWhatsapp = normalizeSriLankanPhone(payload.whatsapp);
-    const cleanEmailRaw = payload.email ? cleanAuthText(payload.email) : '';
-    const cleanEmail = cleanEmailRaw || `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
-    const cleanPassword = payload.password
-      ? normalizeSriLankanPhone(payload.password) || cleanAuthText(payload.password)
-      : cleanWhatsapp;
+    const cleanName = sanitizeMobileAuthInput(payload.name);
+    const cleanNic = sanitizeMobileAuthInput(payload.nic).replace(/\s+/g, '').toUpperCase();
+    const rawWa = sanitizeMobileAuthInput(payload.whatsapp).replace(/[\s-]/g, '');
+    const waDigits = rawWa.replace(/\D/g, '');
+    const cleanWhatsapp =
+      waDigits.length === 11 && waDigits.startsWith('94')
+        ? `0${waDigits.slice(2)}`
+        : waDigits.length === 9 && waDigits.startsWith('7')
+        ? `0${waDigits}`
+        : rawWa;
+    const cleanEmail =
+      sanitizeMobileAuthInput(payload.email || '').toLowerCase() ||
+      `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
+    const cleanPassword = sanitizeMobileAuthInput(payload.password || '') || cleanWhatsapp;
     const studentId = `user_${Date.now()}`;
 
-    if (!cleanName || !normalizedNic || !cleanWhatsapp) {
+    if (!cleanName || !cleanNic || !cleanWhatsapp) {
       return { success: false, error: 'කරුණාකර නම, NIC අංකය සහ WhatsApp අංකය ඇතුළත් කරන්න.' };
-    }
-
-    const completeRegistration = (studentRow: any): LoginResult => {
-      const newStudent = mapStudentFromDb(studentRow);
-      setUsers((prev) => [newStudent, ...prev]);
-      setCurrentUser(newStudent);
-      setActiveView('dashboard');
-      setNotification(`සාදරයෙන් පිළිගනිමු, ${newStudent.name}! ඔබගේ ගිණුම Supabase ඩේටාබේස් එකේ සුරකින ලදී.`);
-      return { success: true };
-    };
-
-    try {
-      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 9000) : null;
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: studentId,
-          name: cleanName,
-          nic: normalizedNic,
-          whatsapp: cleanWhatsapp,
-          email: cleanEmail,
-          password: cleanPassword,
-        }),
-        ...(controller ? { signal: controller.signal } : {}),
-      });
-      if (timer) clearTimeout(timer);
-
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
-      if (ct.includes('application/json')) {
-        const apiData = await res.json().catch(() => null);
-        if (apiData?.ok && apiData.student) {
-          return completeRegistration(apiData.student);
-        }
-        if (apiData && apiData.ok === false && apiData.verified === true && apiData.error) {
-          return { success: false, error: apiData.error };
-        }
-      }
-    } catch {
-      // Fallback directly to Supabase RPC
     }
 
     try {
       const { data, error } = await supabase.rpc('register_student_account', {
         p_id: studentId,
         p_name: cleanName,
-        p_nic: normalizedNic,
+        p_nic: cleanNic,
         p_whatsapp: cleanWhatsapp,
         p_email: cleanEmail,
         p_password: cleanPassword,
       });
 
       if (!error && data?.success && data?.student) {
-        return completeRegistration(data.student);
+        const newStudent = mapStudentFromDb(data.student);
+        setUsers((prev) => [newStudent, ...prev]);
+        setCurrentUser(newStudent);
+        setActiveView('dashboard');
+        setNotification(`සාදරයෙන් පිළිගනිමු, ${newStudent.name}! ඔබගේ ගිණුම Supabase ඩේටාබේස් එකේ සුරකින ලදී.`);
+        return { success: true };
       }
 
       if (!error && data?.error) {
@@ -2901,6 +3052,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     adminPaymentTokenRef.current = null;
     setNeedsAdminPaymentUnlock(false);
     setPayhereNotifications([]);
+    clearPersistedUser();
     setCurrentUser(null);
     setActiveView('home');
     setNotification('ගිණුමෙන් ඉවත් විය.');
@@ -3328,6 +3480,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCurrentUser(syncedStudent);
     }
 
+    if (order.publisherId) {
+      broadcastPublisherLiveEvent(order.publisherId, 'order_approved');
+    }
+
     if (isVideoCourseOrder) {
       setNotification(
         `ගෙවීම අනුමත විය! පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Lifetime Access) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
@@ -3395,6 +3551,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : o
       )
     );
+    if (existingOrder?.publisherId) {
+      broadcastPublisherLiveEvent(existingOrder.publisherId, 'order_rejected');
+    }
     setNotification(
       'ඇණවුම ප්‍රතික්ෂේප විය. ස්ලිප් පත දින 3කින්ද, මෙම Rejected වාර්තාව දින 7කින්ද ඩේටාබේස් එකෙන් ස්වයංක්‍රීයව මැකේ.'
     );
@@ -3507,6 +3666,98 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prev.includes(word.category) ? prev : [...prev, word.category]
       );
     }
+  };
+
+  const pendingClientWordSavesRef = useRef<Map<string, Promise<DictionaryWord | null>>>(new Map());
+
+  const persistSearchedDictionaryWord = async (input: {
+    korean: string;
+    sinhala: string;
+    pronunciation?: string;
+    english?: string;
+    category?: string;
+    query?: string;
+  }): Promise<DictionaryWord | null> => {
+    const cleanKorean = input.korean.trim();
+    const cleanSinhala = input.sinhala.trim();
+    const cleanEnglish = sanitizeOptionalEnglish(input.english);
+    if (!isCompleteWordEntry(cleanKorean, cleanSinhala, cleanEnglish, input.query)) {
+      return null;
+    }
+
+    const normKorean = cleanKorean.toLowerCase();
+    const existingLocal = dictionaryWordsRef.current.find(
+      (w) => w.korean.trim().toLowerCase() === normKorean
+    );
+    if (existingLocal) {
+      return existingLocal;
+    }
+
+    const inFlight = pendingClientWordSavesRef.current.get(normKorean);
+    if (inFlight) return inFlight;
+
+    const savePromise = (async (): Promise<DictionaryWord | null> => {
+      try {
+        const { data: existingRows } = await supabase
+          .from('dictionary_words')
+          .select('*')
+          .eq('korean', cleanKorean)
+          .limit(1);
+
+        if (Array.isArray(existingRows) && existingRows.length > 0) {
+          const mapped = mapDictFromDb(existingRows[0]);
+          mergeAutoSavedDictionaryWord(mapped);
+          return mapped;
+        }
+
+        const resolvedCategory =
+          (input.category && input.category.trim()) ||
+          classifyDictionaryCategory(cleanKorean, cleanSinhala, cleanEnglish);
+
+        if (!dictionaryCategoriesRef.current.includes(resolvedCategory)) {
+          const { error: catErr } = await supabase
+            .from('dictionary_categories')
+            .upsert({ name: resolvedCategory }, { onConflict: 'name', ignoreDuplicates: true });
+          if (catErr) {
+            console.error('[Supabase] persistSearchedDictionaryWord category error:', catErr);
+          }
+        }
+
+        const pron = getKoreanPronunciation(cleanKorean);
+        const newWord: DictionaryWord = {
+          id: `dict_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          korean: cleanKorean,
+          pronunciation: (input.pronunciation && input.pronunciation.trim()) || pron.romanized,
+          sinhala: cleanSinhala,
+          english: cleanEnglish,
+          category: resolvedCategory,
+          dateAdded: new Date().toISOString().split('T')[0],
+        };
+
+        const { data: insertedRow, error: insertErr } = await supabase
+          .from('dictionary_words')
+          .upsert(mapDictToDb(newWord), { onConflict: 'id' })
+          .select()
+          .maybeSingle();
+
+        if (insertErr) {
+          console.error('[Supabase] persistSearchedDictionaryWord error:', insertErr);
+          return null;
+        }
+
+        const saved = insertedRow ? mapDictFromDb(insertedRow) : newWord;
+        mergeAutoSavedDictionaryWord(saved);
+        return saved;
+      } catch (err) {
+        console.error('[Supabase] persistSearchedDictionaryWord unexpected error:', err);
+        return null;
+      } finally {
+        pendingClientWordSavesRef.current.delete(normKorean);
+      }
+    })();
+
+    pendingClientWordSavesRef.current.set(normKorean, savePromise);
+    return savePromise;
   };
 
   const updateDictionaryWord = (id: string, updates: Partial<DictionaryWord>) => {
@@ -4329,25 +4580,78 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
+  const broadcastPublisherLiveEvent = useCallback((publisherId?: string | null, eventType = 'admin_update') => {
+    if (!publisherId) return;
+    try {
+      const ch = supabase.channel(`eps-publisher-live-${publisherId}`);
+      ch.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          void ch
+            .send({
+              type: 'broadcast',
+              event: 'publisher_refresh',
+              payload: { publisherId, eventType, ts: Date.now() },
+            })
+            .finally(() => {
+              setTimeout(() => {
+                void supabase.removeChannel(ch);
+              }, 300);
+            });
+        }
+      });
+    } catch {}
+  }, []);
+
   const loginPublisher = useCallback(
     async (email: string, nic: string): Promise<{ success: boolean; error?: string }> => {
+      const cleanEmail = sanitizeMobileAuthInput(email).replace(/\s+/g, '').toLowerCase();
+      const rawPass = sanitizeMobileAuthInput(nic);
+      const noSpacePass = rawPass.replace(/\s+/g, '');
+      const passCandidates = Array.from(
+        new Set([rawPass, noSpacePass, noSpacePass.toUpperCase(), noSpacePass.toLowerCase()].filter(Boolean))
+      );
+
+      if (!cleanEmail || passCandidates.length === 0) {
+        return {
+          success: false,
+          error: 'Please enter both your Email address and NIC password.',
+        };
+      }
+
       try {
-        const { data, error } = await supabase.rpc('verify_publisher_login', {
-          p_email: email.trim(),
-          p_password: nic.trim(),
-        });
-        if (error || !data?.success || !data?.token) {
+        let matchedData: any = null;
+        let lastErrMsg = '';
+
+        for (const candidatePass of passCandidates) {
+          const { data, error } = await supabase.rpc('verify_publisher_login', {
+            p_email: cleanEmail,
+            p_password: candidatePass,
+          });
+          if (!error && data?.success && data?.token) {
+            matchedData = data;
+            break;
+          }
+          lastErrMsg = data?.error || error?.message || lastErrMsg;
+        }
+
+        if (!matchedData) {
           return {
             success: false,
-            error: data?.error || error?.message || 'Email හෝ NIC මුරපදය වැරදියි.',
+            error:
+              lastErrMsg && !lastErrMsg.includes('හෝ')
+                ? lastErrMsg
+                : 'Invalid Email or NIC password. Please check your credentials and try again.',
           };
         }
-        publisherTokenRef.current = String(data.token);
+
+        const token = String(matchedData.token);
+        publisherTokenRef.current = token;
+        savePersistedPublisher({ token, email: cleanEmail });
         setIsPublisherLoggedIn(true);
-        setNotification('Content Creator / Publisher ගිණුමට සාර්ථකව පිවිසුණා!');
+        setNotification('Signed in to the Publisher Portal successfully!');
         return { success: true };
       } catch (err: any) {
-        return { success: false, error: err?.message || 'Publisher පිවිසීම අසාර්ථකයි.' };
+        return { success: false, error: err?.message || 'Publisher sign-in failed. Please try again.' };
       }
     },
     []
@@ -4355,8 +4659,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logoutPublisher = useCallback(() => {
     publisherTokenRef.current = null;
+    clearPersistedPublisher();
     setIsPublisherLoggedIn(false);
-    setNotification('Publisher ගිණුමෙන් ඉවත් විය.');
+    setNotification('Signed out from Publisher Portal.');
   }, []);
 
   const fetchPublisherDashboard = useCallback(async (): Promise<PublisherDashboardPayload | null> => {
@@ -4367,8 +4672,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         p_token: token,
       });
       if (error || !data?.success) {
-        if (String(error?.message || data?.error || '').includes('SESSION')) {
+        const errCode = String(data?.error || error?.message || '');
+        if (errCode.includes('SESSION_INVALID') || errCode.includes('SESSION_EXPIRED')) {
           publisherTokenRef.current = null;
+          clearPersistedPublisher();
           setIsPublisherLoggedIn(false);
         }
         return null;
@@ -4387,17 +4694,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           bankAccountHolder: p.bankAccountHolder || '',
           bankAccountNumber: p.bankAccountNumber || '',
           promoCode: p.promoCode || '',
+          requestedPromoCode: p.requestedPromoCode || '',
+          approvalStatus:
+            p.approvalStatus === 'pending' || p.approvalStatus === 'rejected'
+              ? p.approvalStatus
+              : 'approved',
           discountType: p.discountType === 'fixed' ? 'fixed' : 'percentage',
           discountValue: Number(p.discountValue ?? 0),
           commissionType: p.commissionType === 'fixed' ? 'fixed' : 'percentage',
           commissionValue: Number(p.commissionValue ?? 0),
           payhereFeePercent: Number(p.payhereFeePercent ?? 4),
           commissionBase: p.commissionBase === 'paid_amount' ? 'paid_amount' : 'net_after_gateway',
+          serviceFeeType: p.serviceFeeType === 'percentage' ? 'percentage' : 'fixed',
+          serviceFeeValue: Number(p.serviceFeeValue ?? 0),
+          transactionFeeType: p.transactionFeeType === 'percentage' ? 'percentage' : 'fixed',
+          transactionFeeValue: Number(p.transactionFeeValue ?? 0),
           validFrom: p.validFrom || undefined,
           validUntil: p.validUntil || null,
           isLifetime: Boolean(p.isLifetime),
           allowedPackages: Array.isArray(p.allowedPackages) ? p.allowedPackages : [],
           channelUrl: p.channelUrl || '',
+          notes: p.notes || '',
           isActive: Boolean(p.isActive),
           createdAt: p.createdAt || undefined,
         },
@@ -4419,6 +4736,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               paidAmount: Number(s.paidAmount ?? 0),
               payhereFeePercent: Number(s.payhereFeePercent ?? 0),
               payhereFeeAmount: Number(s.payhereFeeAmount ?? 0),
+              serviceFeeType: s.serviceFeeType === 'percentage' ? 'percentage' : 'fixed',
+              serviceFeeValue: Number(s.serviceFeeValue ?? 0),
+              serviceFeeAmount: Number(s.serviceFeeAmount ?? 0),
+              transactionFeeType: s.transactionFeeType === 'percentage' ? 'percentage' : 'fixed',
+              transactionFeeValue: Number(s.transactionFeeValue ?? 0),
+              transactionFeeAmount: Number(s.transactionFeeAmount ?? 0),
               netAmount: Number(s.netAmount ?? 0),
               commissionType: s.commissionType || 'percentage',
               commissionValue: Number(s.commissionValue ?? 0),
@@ -4431,6 +4754,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? data.withdrawals.map((w: any) => ({
               id: w.id,
               publisherId: w.publisherId || p.id || '',
+              publisherName: p.fullName || '',
+              publisherEmail: p.email || '',
+              publisherWhatsapp: p.whatsapp || '',
+              promoCode: p.promoCode || '',
               amount: Number(w.amount ?? 0),
               commissionsCount: Number(w.commissionsCount ?? 0),
               status: w.status,
@@ -4445,6 +4772,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               checkingAt: w.checkingAt || null,
               pendingBankAt: w.pendingBankAt || null,
               completedAt: w.completedAt || null,
+              commissions: Array.isArray(w.commissions)
+                ? w.commissions.map((item: any) => ({
+                    id: item.id,
+                    orderId: item.orderId || undefined,
+                    studentName: item.studentName || 'Student',
+                    packageTier: item.packageTier,
+                    paymentMethod: item.paymentMethod,
+                    originalAmount: Number(item.originalAmount ?? 0),
+                    discountAmount: Number(item.discountAmount ?? 0),
+                    paidAmount: Number(item.paidAmount ?? 0),
+                    payhereFeePercent: Number(item.payhereFeePercent ?? 0),
+                    payhereFeeAmount: Number(item.payhereFeeAmount ?? 0),
+                    serviceFeeType: item.serviceFeeType === 'percentage' ? 'percentage' : 'fixed',
+                    serviceFeeValue: Number(item.serviceFeeValue ?? 0),
+                    serviceFeeAmount: Number(item.serviceFeeAmount ?? 0),
+                    transactionFeeType: item.transactionFeeType === 'percentage' ? 'percentage' : 'fixed',
+                    transactionFeeValue: Number(item.transactionFeeValue ?? 0),
+                    transactionFeeAmount: Number(item.transactionFeeAmount ?? 0),
+                    netAmount: Number(item.netAmount ?? 0),
+                    commissionType: item.commissionType || 'percentage',
+                    commissionValue: Number(item.commissionValue ?? 0),
+                    commissionAmount: Number(item.commissionAmount ?? 0),
+                    earnedAt: item.earnedAt,
+                  }))
+                : [],
             }))
           : [],
         notifications: Array.isArray(data.notifications)
@@ -4467,7 +4819,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const requestPublisherWithdrawal = useCallback(async () => {
     const token = publisherTokenRef.current;
     if (!token) {
-      return { success: false, error: 'කරුණාකර නැවත Publisher ගිණුමට පිවිසෙන්න.' };
+      return { success: false, error: 'Please sign in again to your Publisher account.' };
     }
     try {
       const { data, error } = await supabase.rpc('request_publisher_withdrawal', {
@@ -4476,17 +4828,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (error || !data?.success) {
         return {
           success: false,
-          error: data?.error || error?.message || 'Withdrawal ඉල්ලීම යොමු කිරීම අසාර්ථකයි.',
+          error: data?.error || error?.message || 'Failed to submit withdrawal request.',
         };
       }
-      setNotification('Withdrawal ඉල්ලීම සාර්ථකව යොමු කළා! Main Balance Pending වෙත මාරු විය.');
+      setNotification('Withdrawal request submitted! Your Main Balance has moved to Pending Payout.');
       return {
         success: true,
         withdrawalId: data.withdrawal_id,
         amount: Number(data.amount ?? 0),
       };
     } catch (err: any) {
-      return { success: false, error: err?.message || 'Withdrawal ඉල්ලීම අසාර්ථකයි.' };
+      return { success: false, error: err?.message || 'Failed to submit withdrawal request.' };
     }
   }, []);
 
@@ -4534,6 +4886,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             commissionValue: Number(p.commissionValue ?? 0),
             payhereFeePercent: Number(p.payhereFeePercent ?? 4),
             commissionBase: p.commissionBase === 'paid_amount' ? 'paid_amount' : 'net_after_gateway',
+            serviceFeeType: p.serviceFeeType === 'percentage' ? 'percentage' : 'fixed',
+            serviceFeeValue: Number(p.serviceFeeValue ?? 0),
+            transactionFeeType: p.transactionFeeType === 'percentage' ? 'percentage' : 'fixed',
+            transactionFeeValue: Number(p.transactionFeeValue ?? 0),
             validFrom: p.validFrom || undefined,
             validUntil: p.validUntil || null,
             isLifetime: Boolean(p.isLifetime),
@@ -4585,6 +4941,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   paidAmount: Number(item.paidAmount ?? 0),
                   payhereFeePercent: Number(item.payhereFeePercent ?? 0),
                   payhereFeeAmount: Number(item.payhereFeeAmount ?? 0),
+                  serviceFeeType: item.serviceFeeType === 'percentage' ? 'percentage' : 'fixed',
+                  serviceFeeValue: Number(item.serviceFeeValue ?? 0),
+                  serviceFeeAmount: Number(item.serviceFeeAmount ?? 0),
+                  transactionFeeType: item.transactionFeeType === 'percentage' ? 'percentage' : 'fixed',
+                  transactionFeeValue: Number(item.transactionFeeValue ?? 0),
+                  transactionFeeAmount: Number(item.transactionFeeAmount ?? 0),
                   netAmount: Number(item.netAmount ?? 0),
                   commissionType: item.commissionType || 'percentage',
                   commissionValue: Number(item.commissionValue ?? 0),
@@ -4623,6 +4985,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         p_commission_value: payload.commissionValue,
         p_payhere_fee_percent: payload.payhereFeePercent,
         p_commission_base: payload.commissionBase,
+        p_service_fee_type: payload.serviceFeeType || 'fixed',
+        p_service_fee_value: Number(payload.serviceFeeValue ?? 0),
+        p_transaction_fee_type: payload.transactionFeeType || 'fixed',
+        p_transaction_fee_value: Number(payload.transactionFeeValue ?? 0),
         p_is_lifetime: payload.isLifetime,
         p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
         p_allowed_packages: payload.allowedPackages,
@@ -4634,6 +5000,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (error || !data?.success) {
         return { ok: false, error: data?.error || error?.message || 'Publisher save failed' };
       }
+      broadcastPublisherLiveEvent(data.id, 'profile_saved');
       setNotification('Content Creator / Publisher සහ Promo Code ඩේටාබේස් එකේ සුරකින ලදී!');
       return {
         ok: true,
@@ -4643,7 +5010,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Save failed' };
     }
-  }, []);
+  }, [broadcastPublisherLiveEvent]);
 
   const registerPendingPublisher = useCallback(
     async (payload: {
@@ -4661,12 +5028,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notes?: string;
     }): Promise<{ success: boolean; error?: string; id?: string; requestedPromoCode?: string }> => {
       try {
+        const cleanEmail = sanitizeMobileAuthInput(payload.email).replace(/\s+/g, '').toLowerCase();
+        const cleanNic = sanitizeMobileAuthInput(payload.nicNumber).replace(/\s+/g, '').toUpperCase();
+        const cleanWa = sanitizeMobileAuthInput(payload.whatsapp);
         const { data, error } = await supabase.rpc('register_pending_publisher', {
-          p_full_name: payload.fullName.trim(),
+          p_full_name: sanitizeMobileAuthInput(payload.fullName),
           p_date_of_birth: payload.dateOfBirth?.trim() || '',
-          p_nic_number: payload.nicNumber.trim(),
-          p_whatsapp: payload.whatsapp.trim(),
-          p_email: payload.email.trim().toLowerCase(),
+          p_nic_number: cleanNic,
+          p_whatsapp: cleanWa,
+          p_email: cleanEmail,
           p_bank_name: payload.bankName?.trim() || '',
           p_bank_branch: payload.bankBranch?.trim() || '',
           p_bank_account_holder: payload.bankAccountHolder?.trim() || '',
@@ -4706,6 +5076,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       commissionValue: number;
       payhereFeePercent: number;
       commissionBase: PublisherCommissionBase;
+      serviceFeeType?: PublisherValueType;
+      serviceFeeValue?: number;
+      transactionFeeType?: PublisherValueType;
+      transactionFeeValue?: number;
       isLifetime: boolean;
       validUntil?: string | null;
       allowedPackages: string[];
@@ -4722,6 +5096,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           p_commission_value: payload.commissionValue,
           p_payhere_fee_percent: payload.payhereFeePercent,
           p_commission_base: payload.commissionBase,
+          p_service_fee_type: payload.serviceFeeType || 'fixed',
+          p_service_fee_value: Number(payload.serviceFeeValue ?? 0),
+          p_transaction_fee_type: payload.transactionFeeType || 'fixed',
+          p_transaction_fee_value: Number(payload.transactionFeeValue ?? 0),
           p_is_lifetime: payload.isLifetime,
           p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
           p_allowed_packages: payload.allowedPackages,
@@ -4734,13 +5112,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             error: data?.error || error?.message || 'Creator අනුමත කිරීම අසාර්ථකයි.',
           };
         }
+        broadcastPublisherLiveEvent(payload.publisherId, 'publisher_approved');
         setNotification(`Content Creator අනුමත කර Promo Code (${data.promo_code}) සක්‍රිය කරන ලදී!`);
         return { ok: true, promoCode: data.promo_code };
       } catch (err: any) {
         return { ok: false, error: err?.message || 'Creator අනුමත කිරීම අසාර්ථකයි.' };
       }
     },
-    []
+    [broadcastPublisherLiveEvent]
   );
 
   const rejectPendingPublisher = useCallback(
@@ -4755,10 +5134,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNotification(data?.error || error?.message || 'Creator ඉල්ලීම ප්‍රතික්ෂේප කිරීම අසාර්ථකයි.');
         return false;
       }
+      broadcastPublisherLiveEvent(publisherId, 'publisher_rejected');
       setNotification('Pending Creator ඉල්ලීම ප්‍රතික්ෂේප කරන ලදී.');
       return true;
     },
-    []
+    [broadcastPublisherLiveEvent]
   );
 
   const deleteAdminPublisher = useCallback(async (id: string): Promise<boolean> => {
@@ -4771,9 +5151,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setNotification(data?.error || error?.message || 'Publisher ඉවත් කිරීම අසාර්ථකයි.');
       return false;
     }
+    broadcastPublisherLiveEvent(id, 'publisher_deleted');
     setNotification('Content Creator / Publisher ඉවත් කරන ලදී.');
     return true;
-  }, []);
+  }, [broadcastPublisherLiveEvent]);
 
   const updateAdminWithdrawalStatus = useCallback(
     async (
@@ -4793,10 +5174,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (error || !data?.success) {
         return { ok: false, error: data?.error || error?.message || 'Status update failed' };
       }
+      if (data?.publisher_id) {
+        broadcastPublisherLiveEvent(String(data.publisher_id), `withdrawal_${status}`);
+      }
       setNotification('Withdrawal තත්ත්වය යාවත්කාලීන කර Publisher වෙත Notification යවන ලදී.');
       return { ok: true };
     },
-    []
+    [broadcastPublisherLiveEvent]
   );
 
   const invokeAdminPayHereApi = useCallback(
@@ -5615,9 +5999,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): Promise<boolean> => {
     let ok = false;
 
+    const resolvedPath = getLegalPolicyPath(key);
     const { error: tableErr } = await supabase.from('legal_policies').upsert({
       id: key,
-      path: `/${key}`,
+      path: resolvedPath,
       en_doc: nextEntry.en,
       si_doc: nextEntry.si,
       updated_at: nextEntry.updatedAt,
@@ -5633,7 +6018,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       message: JSON.stringify(nextMap),
       image_url: null,
       action_text: 'Legal Policies',
-      action_url: `/${key}`,
+      action_url: resolvedPath,
       target_placement: 'all',
       type: 'info',
       is_active: false,
@@ -5721,6 +6106,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         invokeAdminPayHereApi,
         validatePromoCode,
         isPublisherLoggedIn,
+        getPublisherAuthToken,
         loginPublisher,
         logoutPublisher,
         fetchPublisherDashboard,
@@ -5799,6 +6185,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         refreshData,
         addDictionaryWord,
         mergeAutoSavedDictionaryWord,
+        persistSearchedDictionaryWord,
         updateDictionaryWord,
         deleteDictionaryWord,
         addQuestion,

@@ -100,6 +100,8 @@ export const PopupAdModal: React.FC = () => {
 
   if (!visiblePopup) return null;
 
+  const popupImgSrc = visiblePopup.imageUrl ? formatGoogleDriveUrl(visiblePopup.imageUrl) : '';
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 animate-in fade-in duration-200">
       <div className="bg-white rounded-3xl max-w-md w-full overflow-hidden shadow-2xl border border-slate-200 relative animate-in zoom-in-95 duration-200 max-h-[92dvh] overflow-y-auto">
@@ -115,10 +117,10 @@ export const PopupAdModal: React.FC = () => {
         </button>
 
         {/* Ad Image with Google Drive support */}
-        {visiblePopup.imageUrl && (
+        {popupImgSrc && (
           <div className="relative w-full max-h-[38vh] bg-slate-950 flex items-center justify-center overflow-hidden">
             <img
-              src={formatGoogleDriveUrl(visiblePopup.imageUrl)}
+              src={popupImgSrc}
               alt={visiblePopup.title}
               className="w-full h-auto max-h-[38vh] object-contain"
             />

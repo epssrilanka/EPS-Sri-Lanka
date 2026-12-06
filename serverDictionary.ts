@@ -1,6 +1,14 @@
 import type express from 'express';
 import { detectQueryLanguage, getKoreanPronunciation } from './src/utils/koreanPronunciation';
+import {
+  classifyDictionaryCategory,
+  isCompleteWordEntry,
+  sanitizeOptionalEnglish,
+} from './src/utils/dictionaryAutoSave';
+import { PDF_DICTIONARY_WORDS } from './src/data/pdfDictionaryWords';
 import type { DictionaryWord } from './src/types';
+
+export { classifyDictionaryCategory };
 
 export interface DictionaryLookupPayload {
   query: string;
@@ -51,101 +59,6 @@ function sbHeaders(extra?: Record<string, string>): Record<string, string> {
     'Content-Type': 'application/json',
     ...extra,
   };
-}
-
-export function classifyDictionaryCategory(
-  korean: string,
-  sinhala: string,
-  english?: string
-): string {
-  const haystack = `${korean} ${sinhala} ${english || ''}`.toLowerCase();
-
-  if (
-    /(helmet|mask|glove|boot|vest|goggle|safety|protect|harness|earplug|ආරක්ෂිත|හිස්වැසු|අත්වැසු|මුඛ|සපත්තු|안전|마스크|장갑|보안|보호)/.test(
-      haystack
-    )
-  ) {
-    return 'ආරක්ෂිත උපකරණ (Safety Gear)';
-  }
-  if (
-    /(hammer|wrench|drill|saw|pliers|screwdriver|ladder|knife|tool|tape|bolt|screw|මිටිය|යතුර|කියත|මෙවලම|පිහිය|망치|드릴|공구|톱|펜치|드라이버|나사)/.test(
-      haystack
-    )
-  ) {
-    return 'වැඩබිම් මෙවලම් (Tools)';
-  }
-  if (
-    /(machine|crane|forklift|press|motor|weld|switch|generator|conveyor|engine|යන්ත්‍ර|වෙල්ඩින්|දොඹකර|මෝටර|기계|용접|지게차|프레스|스위치|크레인)/.test(
-      haystack
-    )
-  ) {
-    return 'යන්ත්‍රෝපකරණ (Machinery)';
-  }
-  if (
-    /(hospital|clinic|doctor|nurse|medicine|pharmacy|sick|pain|fever|hurt|ambulance|emergency|blood|health|රෝහල|වෛද්‍ය|බෙහෙත්|උණ|වේදනා|අසනීප|ලේ|병원|의사|약국|아프|감기|치료|응급)/.test(
-      haystack
-    )
-  ) {
-    return 'සෞඛ්‍ය හා වෛද්‍ය (Health & Medical)';
-  }
-  if (
-    /(salary|wage|pay|money|bank|bonus|overtime|tax|insurance|contract|passport|visa|account|වැටුප|පඩි|සල්ලි|මුදල්|බැංකු|වීසා|කොන්ත්‍රාත්|රක්ෂණ|월급|돈|급여|은행|계약|보험|여권|비자|계좌)/.test(
-      haystack
-    )
-  ) {
-    return 'වැටුප් හා කොන්ත්‍රාත් (Salary & Contract)';
-  }
-  if (
-    /(shift|break|rest|leave|holiday|vacation|overtime|night shift|schedule|hour|minute|නිවාඩු|විවේක|වැඩ මුර|රාත්‍රී|වේලාව|교대|휴게|휴가|야간|근무|시간|휴일)/.test(
-      haystack
-    )
-  ) {
-    return 'වැඩ මුරය (Work Shift)';
-  }
-  if (
-    /(factory|workshop|warehouse|office|boss|manager|coworker|colleague|workplace|danger|warning|work|job|company|කර්මාන්තශාලා|වැඩපොළ|කාර්යාල|අනතුරු|වැඩ|සේවා|ආයතන|공장|회사|작업|일하다|사무실|위험|창고|직장)/.test(
-      haystack
-    )
-  ) {
-    return 'වැඩබිම (Workplace)';
-  }
-  if (
-    /(hello|goodbye|thank|sorry|welcome|excuse|morning|night|please|greeting|ආයුබෝවන්|ස්තූති|ස්තුති|සමාවෙන්න|සුභ|안녕|감사|미안|죄송|반갑|고맙|인사)/.test(
-      haystack
-    )
-  ) {
-    return 'සුබ පැතුම් (Greetings)';
-  }
-  if (
-    /(farm|greenhouse|crop|vegetable|seed|soil|tractor|pig|cow|harvest|cowherd|agriculture|කෘෂි|ගොවි|එළවළු|වගා|පැළ|농장|비닐하우스|채소|수확|농업|밭|과수원)/.test(
-      haystack
-    )
-  ) {
-    return 'කෘෂිකර්මාන්තය (Agriculture)';
-  }
-  if (
-    /(steel|metal|plastic|pack|packaging|wood|paint|glass|assemble|produce|manufactur|iron|නිෂ්පාදන|ඇසුරුම්|යකඩ|ලී|ප්ලාස්ටික්|포장|조립|철|플라스틱|제조|생산)/.test(
-      haystack
-    )
-  ) {
-    return 'කර්මාන්ත (Manufacturing)';
-  }
-  if (
-    /(house|home|room|dorm|dormitory|bed|kitchen|bathroom|toilet|rent|aircon|heater|apartment|clean|ගෙදර|නිවස|කාමර|නේවාසිකාගාර|කුස්සි|වැසිකිළි|ඇඳ|집|방|기숙사|화장실|부엌|청소|숙소)/.test(
-      haystack
-    )
-  ) {
-    return 'නවාතැන් (Living)';
-  }
-  if (
-    /^(zero|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand|일|이|삼|사|오|육|칠|팔|구|십|백|천|만|하나|둘|셋|넷|다섯|එක|දෙක|තුන|හතර|පහ|දහය)$/.test(
-      haystack.trim()
-    )
-  ) {
-    return 'සංඛ්‍යා';
-  }
-
-  return 'දෛනික ජීවිතය (Daily Life)';
 }
 
 export function attachDictionaryServer(app: express.Application) {
@@ -202,21 +115,43 @@ export function attachDictionaryServer(app: express.Application) {
     map.set(key, { value, expiresAt: Date.now() + ttl });
   }
 
-  function indexWord(w: DictionaryWord) {
+  function indexWord(w: DictionaryWord, overwrite = false) {
     dbWordsById.set(w.id, w);
     const kKey = w.korean.trim().toLowerCase();
     const sKey = w.sinhala.trim().toLowerCase();
-    if (kKey && !dbWordsByKorean.has(kKey)) dbWordsByKorean.set(kKey, w);
-    if (sKey && !dbWordsBySinhala.has(sKey)) dbWordsBySinhala.set(sKey, w);
+    if (kKey && (overwrite || !dbWordsByKorean.has(kKey))) dbWordsByKorean.set(kKey, w);
+    if (sKey && (overwrite || !dbWordsBySinhala.has(sKey))) dbWordsBySinhala.set(sKey, w);
     if (w.category) knownCategories.add(w.category);
+  }
+
+  // Immediately index curated PDF words so instant lookups work even before DB hydrate finishes
+  for (const pdfW of PDF_DICTIONARY_WORDS) {
+    indexWord(pdfW, false);
+  }
+
+  async function fetchAllSupabaseDictionaryWords(): Promise<Array<Record<string, unknown>>> {
+    const PAGE_SIZE = 1000;
+    const allRows: Array<Record<string, unknown>> = [];
+    let offset = 0;
+    while (true) {
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/dictionary_words?select=*&order=id.asc&limit=${PAGE_SIZE}&offset=${offset}`,
+        { headers: sbHeaders() }
+      );
+      if (!res.ok) break;
+      const rows = (await res.json()) as Array<Record<string, unknown>>;
+      if (!Array.isArray(rows) || rows.length === 0) break;
+      allRows.push(...rows);
+      if (rows.length < PAGE_SIZE) break;
+      offset += PAGE_SIZE;
+    }
+    return allRows;
   }
 
   async function hydrateDictionaryFromSupabase() {
     try {
-      const [wordsRes, catsRes, trendRes, quotaRes] = await Promise.all([
-        fetch(`${SUPABASE_URL}/rest/v1/dictionary_words?select=*&order=date_added.desc&limit=1000`, {
-          headers: sbHeaders(),
-        }),
+      const [dbRows, catsRes, trendRes, quotaRes] = await Promise.all([
+        fetchAllSupabaseDictionaryWords(),
         fetch(`${SUPABASE_URL}/rest/v1/dictionary_categories?select=name`, {
           headers: sbHeaders(),
         }),
@@ -235,27 +170,24 @@ export function attachDictionaryServer(app: express.Application) {
         }
       }
 
-      if (wordsRes.ok) {
-        const rows = (await wordsRes.json()) as Array<Record<string, unknown>>;
-        for (const r of rows) {
-          const mapped: DictionaryWord = {
-            id: String(r.id),
-            korean: String(r.korean || '').trim(),
-            pronunciation: String(r.pronunciation || ''),
-            sinhala: String(r.sinhala || '').trim(),
-            english: r.english ? String(r.english) : undefined,
-            category: String(r.category || 'දෛනික ජීවිතය (Daily Life)'),
-            exampleSentenceKorean: r.example_sentence_korean
-              ? String(r.example_sentence_korean)
-              : undefined,
-            exampleSentenceSinhala: r.example_sentence_sinhala
-              ? String(r.example_sentence_sinhala)
-              : undefined,
-            dateAdded: String(r.date_added || new Date().toISOString().split('T')[0]),
-          };
-          if (mapped.korean && mapped.sinhala) {
-            indexWord(mapped);
-          }
+      for (const r of dbRows) {
+        const mapped: DictionaryWord = {
+          id: String(r.id),
+          korean: String(r.korean || '').trim(),
+          pronunciation: String(r.pronunciation || ''),
+          sinhala: String(r.sinhala || '').trim(),
+          english: r.english ? String(r.english) : undefined,
+          category: String(r.category || 'දෛනික ජීවිතය (Daily Life)'),
+          exampleSentenceKorean: r.example_sentence_korean
+            ? String(r.example_sentence_korean)
+            : undefined,
+          exampleSentenceSinhala: r.example_sentence_sinhala
+            ? String(r.example_sentence_sinhala)
+            : undefined,
+          dateAdded: String(r.date_added || new Date().toISOString().split('T')[0]),
+        };
+        if (mapped.korean && mapped.sinhala) {
+          indexWord(mapped, true);
         }
       }
 
@@ -307,53 +239,7 @@ export function attachDictionaryServer(app: express.Application) {
     }
   }
 
-  void hydrateDictionaryFromSupabase();
-
-  function countSinhalaBaseLetters(text: string): number {
-    return (text.match(/[\u0D85-\u0DC6]/g) || []).length;
-  }
-
-  function isCompleteWordEntry(
-    korean: string,
-    sinhala: string,
-    english?: string,
-    rawQuery?: string
-  ): boolean {
-    const k = korean.trim();
-    const s = sinhala.trim();
-    if (!k || !s) return false;
-    if (k.length > 28 || s.length > 48) return false;
-    if (/^\d+\s*[-.]/.test(k) || /^\d+\s*[-.]/.test(s)) return false;
-
-    // Reject standalone Hangul Jamo (incomplete Korean characters) or missing Hangul syllables
-    if (/[\u1100-\u11FF\u3130-\u318F]/.test(k)) return false;
-    if (!/[\uAC00-\uD7A3]/.test(k)) return false;
-
-    // Reject Sinhala ending with halant/virama or ZWJ (mid-typing fragment like වෛද්, ලැප්ට්)
-    if (/[\u0DCA\u200D]$/.test(s)) return false;
-
-    // Reject single-letter / single-base-character Sinhala fragments (e.g. ව, ම්, බ, පි, ලැ)
-    const sinhalaBaseCount = countSinhalaBaseLetters(s);
-    if (sinhalaBaseCount < 2 && !(s === 'ලේ' && k === '피')) return false;
-
-    // Reject obvious 1-2 char English single-letter translations (e.g. "W", "b", "m", "S", "Q", "p", "La")
-    if (english && english.trim().length > 0 && english.trim().length <= 2) return false;
-
-    // Validate rawQuery if provided so partial input never gets persisted
-    if (rawQuery) {
-      const q = rawQuery.trim();
-      const qLang = detectQueryLanguage(q);
-      if (/[\u1100-\u11FF\u3130-\u318F]/.test(q)) return false;
-      if (qLang === 'si') {
-        if (/[\u0DCA\u200D]$/.test(q)) return false;
-        if (countSinhalaBaseLetters(q) < 2 && q !== 'ලේ') return false;
-      } else if (qLang === 'en') {
-        if (q.replace(/[^a-zA-Z]/g, '').length < 2) return false;
-      }
-    }
-
-    return true;
-  }
+  const hydratePromise = hydrateDictionaryFromSupabase();
 
   function isCleanPopularCandidate(korean: string, sinhala: string, english?: string): boolean {
     return isCompleteWordEntry(korean, sinhala, english);
@@ -523,61 +409,131 @@ export function attachDictionaryServer(app: express.Application) {
     return nextCount;
   }
 
-  function ensureWordSavedInBackground(entry: {
+  const pendingDbSaves = new Map<string, Promise<DictionaryWord | null>>();
+
+  async function ensureWordSavedInDatabase(entry: {
     korean: string;
     sinhala: string;
     pronunciation: string;
     english?: string;
     category: string;
-  }): DictionaryWord | null {
-    if (!isCompleteWordEntry(entry.korean, entry.sinhala, entry.english)) {
+  }): Promise<DictionaryWord | null> {
+    const cleanEnglish = sanitizeOptionalEnglish(entry.english);
+    if (!isCompleteWordEntry(entry.korean, entry.sinhala, cleanEnglish)) {
       return null;
     }
-    const kKey = entry.korean.trim().toLowerCase();
+
+    // Wait briefly for initial DB index hydration so we don't duplicate existing rows
+    await Promise.race([
+      hydratePromise,
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+
+    const cleanKorean = entry.korean.trim();
+    const cleanSinhala = entry.sinhala.trim();
+    const kKey = cleanKorean.toLowerCase();
     const existing = dbWordsByKorean.get(kKey);
     if (existing) return existing;
 
-    const newWord: DictionaryWord = {
-      id: `dict_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      korean: entry.korean.trim(),
-      pronunciation: entry.pronunciation,
-      sinhala: entry.sinhala.trim(),
-      english: entry.english,
-      category: entry.category,
-      dateAdded: new Date().toISOString().split('T')[0],
-    };
+    const inFlight = pendingDbSaves.get(kKey);
+    if (inFlight) return inFlight;
 
-    indexWord(newWord);
+    const savePromise = (async (): Promise<DictionaryWord | null> => {
+      try {
+        // Double-check Supabase in case the word was inserted recently before/after startup
+        try {
+          const checkRes = await fetch(
+            `${SUPABASE_URL}/rest/v1/dictionary_words?select=*&korean=eq.${encodeURIComponent(cleanKorean)}&limit=1`,
+            { headers: sbHeaders(), signal: AbortSignal.timeout(3000) }
+          );
+          if (checkRes.ok) {
+            const foundRows = (await checkRes.json()) as Array<Record<string, unknown>>;
+            if (Array.isArray(foundRows) && foundRows.length > 0) {
+              const r = foundRows[0];
+              const mapped: DictionaryWord = {
+                id: String(r.id),
+                korean: String(r.korean || cleanKorean).trim(),
+                pronunciation: String(r.pronunciation || entry.pronunciation || ''),
+                sinhala: String(r.sinhala || cleanSinhala).trim(),
+                english: r.english ? String(r.english) : undefined,
+                category: String(r.category || entry.category || 'දෛනික ජීවිතය (Daily Life)'),
+                exampleSentenceKorean: r.example_sentence_korean
+                  ? String(r.example_sentence_korean)
+                  : undefined,
+                exampleSentenceSinhala: r.example_sentence_sinhala
+                  ? String(r.example_sentence_sinhala)
+                  : undefined,
+                dateAdded: String(r.date_added || new Date().toISOString().split('T')[0]),
+              };
+              indexWord(mapped, true);
+              return mapped;
+            }
+          }
+        } catch {
+          // Proceed to insert
+        }
 
-    // Persist asynchronously (0 ms added latency to lookup response)
-    void (async () => {
-      if (!knownCategories.has(newWord.category)) {
-        knownCategories.add(newWord.category);
-        await fetch(`${SUPABASE_URL}/rest/v1/dictionary_categories`, {
+        const resolvedCategory = entry.category || classifyDictionaryCategory(cleanKorean, cleanSinhala, cleanEnglish);
+        if (!knownCategories.has(resolvedCategory)) {
+          const catRes = await fetch(`${SUPABASE_URL}/rest/v1/dictionary_categories`, {
+            method: 'POST',
+            headers: { ...sbHeaders(), Prefer: 'resolution=ignore-duplicates,return=minimal' },
+            body: JSON.stringify({ name: resolvedCategory }),
+            signal: AbortSignal.timeout(4000),
+          });
+          if (catRes.ok) {
+            knownCategories.add(resolvedCategory);
+          } else {
+            const errTxt = await catRes.text().catch(() => '');
+            console.error('[Dictionary AutoSave] Category insert error:', catRes.status, errTxt);
+          }
+        }
+
+        const newWord: DictionaryWord = {
+          id: `dict_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          korean: cleanKorean,
+          pronunciation: entry.pronunciation,
+          sinhala: cleanSinhala,
+          english: cleanEnglish,
+          category: resolvedCategory,
+          dateAdded: new Date().toISOString().split('T')[0],
+        };
+
+        const insertRes = await fetch(`${SUPABASE_URL}/rest/v1/dictionary_words`, {
           method: 'POST',
-          headers: { ...sbHeaders(), Prefer: 'resolution=ignore-duplicates,return=minimal' },
-          body: JSON.stringify({ name: newWord.category }),
-        }).catch(() => {});
-      }
+          headers: { ...sbHeaders(), Prefer: 'resolution=merge-duplicates,return=representation' },
+          body: JSON.stringify({
+            id: newWord.id,
+            korean: newWord.korean,
+            pronunciation: newWord.pronunciation,
+            sinhala: newWord.sinhala,
+            english: newWord.english || null,
+            category: newWord.category,
+            example_sentence_korean: null,
+            example_sentence_sinhala: null,
+            date_added: newWord.dateAdded,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
 
-      await fetch(`${SUPABASE_URL}/rest/v1/dictionary_words`, {
-        method: 'POST',
-        headers: { ...sbHeaders(), Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify({
-          id: newWord.id,
-          korean: newWord.korean,
-          pronunciation: newWord.pronunciation,
-          sinhala: newWord.sinhala,
-          english: newWord.english || null,
-          category: newWord.category,
-          example_sentence_korean: null,
-          example_sentence_sinhala: null,
-          date_added: newWord.dateAdded,
-        }),
-      }).catch(() => {});
+        if (!insertRes.ok) {
+          const errTxt = await insertRes.text().catch(() => '');
+          console.error('[Dictionary AutoSave] Word insert error:', insertRes.status, errTxt);
+          return null;
+        }
+
+        indexWord(newWord, true);
+        return newWord;
+      } catch (err) {
+        console.error('[Dictionary AutoSave] Unexpected persistence error:', err);
+        return null;
+      } finally {
+        pendingDbSaves.delete(kKey);
+      }
     })();
 
-    return newWord;
+    pendingDbSaves.set(kKey, savePromise);
+    return savePromise;
   }
 
   async function warmTtsCache(koreanText: string) {
@@ -753,6 +709,16 @@ export function attachDictionaryServer(app: express.Application) {
     const cached = getCached(lookupCache, cacheKey);
     if (cached) {
       const canSave = !isPreview && isCompleteWordEntry(cached.korean, cached.sinhala, cached.english, rawQuery);
+      const savedWord = canSave
+        ? dbWordsByKorean.get(cached.korean.trim().toLowerCase()) ||
+          (await ensureWordSavedInDatabase({
+            korean: cached.korean,
+            sinhala: cached.sinhala,
+            pronunciation: cached.pronunciation,
+            english: cached.english,
+            category: cached.category,
+          }))
+        : null;
       const nextCount = canSave ? recordSearchPopularity(cached) : cached.searchCount;
       const updated = { ...cached, searchCount: nextCount };
       setCached(lookupCache, cacheKey, updated, MAX_LOOKUP_CACHE, LOOKUP_CACHE_TTL_MS);
@@ -760,7 +726,7 @@ export function attachDictionaryServer(app: express.Application) {
       res.json({
         ok: true,
         entry: updated,
-        savedWord: canSave ? dbWordsByKorean.get(updated.korean.toLowerCase()) || null : null,
+        savedWord,
         popularWords: getPopularWordsList(10),
       });
       return;
@@ -820,9 +786,9 @@ export function attachDictionaryServer(app: express.Application) {
       const siPromise = translatePairFast(rawQuery, 'ko', 'si');
       const enPromise = translatePairFast(rawQuery, 'ko', 'en');
       const siRes = await siPromise;
-      const enRes = await waitBounded(enPromise, 120);
+      const enRes = await waitBounded(enPromise, 160);
       sinhala = siRes.primary;
-      english = enRes.primary;
+      english = sanitizeOptionalEnglish(enRes.primary) || '';
       const seen = new Set<string>([sinhala.toLowerCase(), rawQuery.toLowerCase()]);
       alternateMeanings = cleanAlternates(siRes.alternates, seen);
     } else if (sourceLang === 'si') {
@@ -830,9 +796,9 @@ export function attachDictionaryServer(app: express.Application) {
       const koPromise = translatePairFast(rawQuery, 'si', 'ko');
       const enPromise = translatePairFast(rawQuery, 'si', 'en');
       const koRes = await koPromise;
-      const enRes = await waitBounded(enPromise, 120);
+      const enRes = await waitBounded(enPromise, 160);
       korean = koRes.primary;
-      english = enRes.primary && !enRes.primary.includes('*') ? enRes.primary : '';
+      english = sanitizeOptionalEnglish(enRes.primary) || '';
       const seen = new Set<string>([sinhala.toLowerCase(), korean.toLowerCase()]);
       alternateMeanings = cleanAlternates(koRes.alternates, seen);
     } else {
@@ -854,17 +820,18 @@ export function attachDictionaryServer(app: express.Application) {
 
     const finalKorean = korean || rawQuery;
     const finalSinhala = sinhala || rawQuery;
+    const cleanEnglish = sanitizeOptionalEnglish(english);
     const pron = getKoreanPronunciation(finalKorean);
-    const category = classifyDictionaryCategory(finalKorean, finalSinhala, english);
+    const category = classifyDictionaryCategory(finalKorean, finalSinhala, cleanEnglish);
 
     // Only auto-save & track popularity for settled complete words (never single letters / mid-typing previews)
-    const canSave = !isPreview && isCompleteWordEntry(finalKorean, finalSinhala, english, rawQuery);
+    const canSave = !isPreview && isCompleteWordEntry(finalKorean, finalSinhala, cleanEnglish, rawQuery);
     const savedWord = canSave
-      ? ensureWordSavedInBackground({
+      ? await ensureWordSavedInDatabase({
           korean: finalKorean,
           sinhala: finalSinhala,
           pronunciation: pron.romanized,
-          english: english || undefined,
+          english: cleanEnglish,
           category,
         })
       : null;
@@ -875,7 +842,7 @@ export function attachDictionaryServer(app: express.Application) {
           sinhala: finalSinhala,
           pronunciation: pron.romanized,
           sinhalaPronunciation: pron.sinhala,
-          english: english || undefined,
+          english: cleanEnglish,
           category,
         })
       : 0;
@@ -885,7 +852,7 @@ export function attachDictionaryServer(app: express.Application) {
       sourceLang,
       korean: finalKorean,
       sinhala: finalSinhala,
-      english: english || undefined,
+      english: cleanEnglish,
       pronunciation: pron.romanized,
       sinhalaPronunciation: pron.sinhala,
       category,
@@ -960,52 +927,54 @@ export function attachDictionaryServer(app: express.Application) {
       if (raw.length < 16384) raw += c;
     });
     req.on('end', () => {
-      try {
-        const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-        const korean = String(body.korean || '').trim().slice(0, 120);
-        const sinhala = String(body.sinhala || '').trim().slice(0, 120);
-        const query = body.query ? String(body.query).trim() : undefined;
-        const english = body.english ? String(body.english).trim() : undefined;
-        if (!korean || !sinhala) {
-          res.status(400).json({ ok: false });
-          return;
-        }
-        if (!isCompleteWordEntry(korean, sinhala, english, query)) {
+      void (async () => {
+        try {
+          const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+          const korean = String(body.korean || '').trim().slice(0, 120);
+          const sinhala = String(body.sinhala || '').trim().slice(0, 160);
+          const query = body.query ? String(body.query).trim() : undefined;
+          const english = sanitizeOptionalEnglish(body.english ? String(body.english) : undefined);
+          if (!korean || !sinhala) {
+            res.status(400).json({ ok: false });
+            return;
+          }
+          if (!isCompleteWordEntry(korean, sinhala, english, query)) {
+            res.json({
+              ok: true,
+              savedWord: null,
+              popularWords: getPopularWordsList(10),
+            });
+            return;
+          }
+          const pron = getKoreanPronunciation(korean);
+          const pronunciation = String(body.pronunciation || pron.romanized);
+          const category = String(
+            body.category || classifyDictionaryCategory(korean, sinhala, english)
+          );
+          const savedWord = await ensureWordSavedInDatabase({
+            korean,
+            sinhala,
+            pronunciation,
+            english,
+            category,
+          });
+          recordSearchPopularity({
+            korean,
+            sinhala,
+            pronunciation,
+            sinhalaPronunciation: pron.sinhala,
+            english,
+            category,
+          });
           res.json({
             ok: true,
-            savedWord: null,
+            savedWord,
             popularWords: getPopularWordsList(10),
           });
-          return;
+        } catch {
+          res.status(400).json({ ok: false });
         }
-        const pron = getKoreanPronunciation(korean);
-        const pronunciation = String(body.pronunciation || pron.romanized);
-        const category = String(
-          body.category || classifyDictionaryCategory(korean, sinhala, english)
-        );
-        const savedWord = ensureWordSavedInBackground({
-          korean,
-          sinhala,
-          pronunciation,
-          english,
-          category,
-        });
-        recordSearchPopularity({
-          korean,
-          sinhala,
-          pronunciation,
-          sinhalaPronunciation: pron.sinhala,
-          english,
-          category,
-        });
-        res.json({
-          ok: true,
-          savedWord,
-          popularWords: getPopularWordsList(10),
-        });
-      } catch {
-        res.status(400).json({ ok: false });
-      }
+      })();
     });
   });
 

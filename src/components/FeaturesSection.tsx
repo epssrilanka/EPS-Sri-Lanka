@@ -8,12 +8,26 @@ import {
   Laptop,
   LineChart,
   ArrowRight,
+  Languages,
 } from 'lucide-react';
 
 export const FeaturesSection: React.FC = () => {
   const { setActiveView, setSelectedCheckoutPackage, setActiveModal } = useApp();
 
   const features = [
+    {
+      id: 'beginner',
+      icon: Languages,
+      iconColor: 'text-[#C51D3A]',
+      bgColor: 'bg-rose-50',
+      badge: 'මුල සිට ස්වයං ඉගෙනුම · 100% Free',
+      badgeColor: 'text-[#C51D3A] bg-rose-50 border-rose-200',
+      title: 'කිසිදු දැනුමක් නැති අයට — මුල සිට කොරියානු',
+      description:
+        'අක්ෂර නිර්මාණය, ස්වර, ව්‍යංජන, වේලාව ගණනය, අත්‍යවශ්‍ය ව්‍යාකරණ 88 සහ සංස්කෘතික පාඩම් 60 හඬ උච්චාරණය හා පැවරුම් සමඟ තනිවම පාඩම් කරන්න.',
+      actionLabel: 'මුල සිට පාඩම් අරඹන්න',
+      action: () => setActiveView('beginner'),
+    },
     {
       id: 'books',
       icon: BookOpen,

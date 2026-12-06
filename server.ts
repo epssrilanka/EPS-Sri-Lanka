@@ -1,48 +1,287 @@
-import 'dotenv/config';
+process.env.DISABLE_HMR = 'true';
+process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING = 'true';
+
 import express from 'express';
-import crypto from 'crypto';
-import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import { fileURLToPath } from 'url';
+import { spawn } from 'child_process';
+import zlib from 'zlib';
 import JSZip from 'jszip';
-import { createClient } from '@supabase/supabase-js';
-import { GoogleGenAI, Type } from '@google/genai';
-import { WebSocketServer, WebSocket } from 'ws';
+import { attachSupportChatServer } from './serverChat';
+import { attachDictionaryServer } from './serverDictionary';
+import {
+  createPayHereCheckoutSession,
+  handleAdminPayHereMerchantApi,
+  processPayHereNotification,
+  verifyPayHerePaymentAndActivate,
+} from './functions/_shared/payhere';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const AUDIO_EXT_REGEX = /\.(mp3|wav|ogg|m4a|aac|flac|webm|opus)$/i;
+const VIDEO_EXT_REGEX = /\.(mp4|webm|mov|m4v|mkv|avi|3gp|flv)$/i;
+const NON_VIDEO_EXT_REGEX = /\.(pdf|zip|rar|7z|doc|docx|txt|xls|xlsx|ppt|pptx|jpg|jpeg|png|gif|mp3|wav|ogg|m4a|aac|flac)$/i;
+const MAX_FALLBACK_ZIP_BYTES = 80 * 1024 * 1024;
+const MAX_CACHED_ZIPS = 14;
+const MAX_CACHED_TRACK_BUFFERS = 40;
+const CACHE_TTL_MS = 45 * 60 * 1000;
 
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL || 'https://nouuxmyguxacbovetdwf.supabase.co';
-const SUPABASE_KEY =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+interface ZipTrackMeta {
+  index: number;
+  name: string;
+  folder: string;
+  path: string;
+  ext: string;
+  size: number;
+  streamUrl: string;
+}
 
-const geminiKey = process.env.GEMINI_API_KEY;
-const ai =
-  geminiKey && geminiKey !== 'MY_GEMINI_API_KEY'
-    ? new GoogleGenAI({ apiKey: geminiKey })
-    : null;
+interface VideoPackItem {
+  index: number;
+  name: string;
+  folder: string;
+  ext: string;
+  size: number;
+  streamUrl: string;
+  previewUrl?: string;
+  downloadUrl?: string;
+  thumbnailUrl?: string;
+}
 
-function getColomboDateKey(): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Colombo',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
+interface RangeZipEntryMeta {
+  path: string;
+  method: number;
+  compressedSize: number;
+  uncompressedSize: number;
+  localHeaderOffset: number;
+  localDataOffset?: number;
+}
+
+interface CachedZipEntry {
+  cacheKey: string;
+  rawUrl: string;
+  directUrl: string;
+  cookieJar: string;
+  totalSize: number;
+  archiveName: string;
+  isZip: boolean;
+  errorCode?: string;
+  message?: string;
+  zip?: JSZip;
+  rangeEntries?: Map<string, RangeZipEntryMeta>;
+  tracks: ZipTrackMeta[];
+  entryBuffers: Map<string, Buffer>;
+  createdAt: number;
+}
+
+interface ResolvedRemoteMeta {
+  cacheKey: string;
+  rawUrl: string;
+  directUrl: string;
+  cookieJar: string;
+  totalSize: number;
+  contentType: string;
+  filename: string;
+  acceptRanges: boolean;
+  headBytes: Buffer;
+  statusCode: number;
+  createdAt: number;
+}
+
+interface CachedVideoPack {
+  cacheKey: string;
+  sourceType: 'drive_folder' | 'zip' | 'single_video' | 'youtube';
+  archiveName?: string;
+  totalVideos: number;
+  videos: VideoPackItem[];
+  errorCode?: string;
+  message?: string;
+  createdAt: number;
+}
+
+interface SanitizedMoovEntry {
+  moovStart: number;
+  moovEnd: number;
+  headPrefix: Buffer;
+  moovBuf: Buffer | null;
+  postMoovEnd: number;
+  postMoovBuf: Buffer | null;
+  fixedCount: number;
+  createdAt: number;
+}
+
+const zipCache = new Map<string, CachedZipEntry>();
+const remoteMetaCache = new Map<string, ResolvedRemoteMeta>();
+const remoteMetaInflight = new Map<string, Promise<ResolvedRemoteMeta>>();
+const archiveInflight = new Map<string, Promise<CachedZipEntry>>();
+const trackInflight = new Map<string, Promise<Buffer | null>>();
+const videoPackCache = new Map<string, CachedVideoPack>();
+const sanitizedMoovCache = new Map<string, SanitizedMoovEntry>();
+const sanitizedMoovInflight = new Map<string, Promise<SanitizedMoovEntry | null>>();
+
+const MAX_FULL_PDF_CACHE_BYTES = 24 * 1024 * 1024;
+const MAX_FULL_PDF_CACHE_ENTRIES = 24;
+const PDF_BLOCK_SIZE = 2 * 1024 * 1024;
+const MAX_PDF_BLOCK_CACHE_ENTRIES = 80;
+const PDF_CACHE_TTL_MS = 4 * 60 * 60 * 1000;
+const pdfFullCache = new Map<string, { buf: Buffer; createdAt: number }>();
+const pdfFullInflight = new Map<string, Promise<Buffer | null>>();
+const pdfBlockCache = new Map<string, { buf: Buffer; createdAt: number }>();
+const pdfBlockInflight = new Map<string, Promise<Buffer>>();
+const pdfWarmInflight = new Map<string, Promise<void>>();
+
+const naturalCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base',
+});
+
+let cachedGbkReverseMap: Map<string, [number, number]> | null = null;
+const cachedEuckrFatalDecoder = new TextDecoder('euc-kr', { fatal: true });
+
+function repairMojibakeTrackLabel(input: string): string {
+  if (!input || !/[^\x00-\x7f]/.test(input)) return input;
+  if (/[\uAC00-\uD7A3]/.test(input)) return input;
+
+  try {
+    if (!cachedGbkReverseMap) {
+      const map = new Map<string, [number, number]>();
+      const gbkDec = new TextDecoder('gb18030');
+      for (let b1 = 0x81; b1 <= 0xfe; b1++) {
+        for (let b2 = 0x40; b2 <= 0xfe; b2++) {
+          if (b2 === 0x7f) continue;
+          const ch = gbkDec.decode(Buffer.from([b1, b2]));
+          if (ch && ch.length === 1 && ch !== '\ufffd' && !map.has(ch)) {
+            map.set(ch, [b1, b2]);
+          }
+        }
+      }
+      cachedGbkReverseMap = map;
+    }
+
+    const bytes: number[] = [];
+    for (const ch of input) {
+      const code = ch.charCodeAt(0);
+      if (code < 0x80) {
+        bytes.push(code);
+      } else {
+        const pair = cachedGbkReverseMap.get(ch);
+        if (!pair) return input;
+        bytes.push(pair[0], pair[1]);
+      }
+    }
+
+    const decoded = cachedEuckrFatalDecoder.decode(Buffer.from(bytes));
+    if (/[\uAC00-\uD7A3]/.test(decoded)) {
+      return decoded;
+    }
+  } catch {
+    // Keep original if not GBK->EUC-KR mojibake
+  }
+  return input;
+}
+
+function getMediaMimeType(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'wav':
+      return 'audio/wav';
+    case 'ogg':
+      return 'audio/ogg';
+    case 'm4a':
+      return 'audio/mp4';
+    case 'aac':
+      return 'audio/aac';
+    case 'flac':
+      return 'audio/flac';
+    case 'opus':
+      return 'audio/opus';
+    case 'mp4':
+    case 'm4v':
+      return 'video/mp4';
+    case 'webm':
+      return 'video/webm';
+    case 'mov':
+      return 'video/quicktime';
+    case 'mkv':
+      return 'video/x-matroska';
+    case 'avi':
+      return 'video/x-msvideo';
+    case '3gp':
+      return 'video/3gpp';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function sniffMediaMimeFromHead(
+  headBytes: Buffer,
+  contentType: string,
+  filename: string,
+  kind: 'audio' | 'video'
+): string {
+  const ext = (path.posix.extname(filename || '').replace('.', '') || '').toLowerCase();
+  if (ext) {
+    const byExt = getMediaMimeType(ext);
+    if (byExt !== 'application/octet-stream') return byExt;
+  }
+
+  const ct = (contentType || '').split(';')[0].trim().toLowerCase();
+  if (ct.startsWith('audio/') || ct.startsWith('video/')) {
+    return ct;
+  }
+
+  if (headBytes && headBytes.length >= 12) {
+    if (
+      (headBytes[0] === 0x49 && headBytes[1] === 0x44 && headBytes[2] === 0x33) ||
+      (headBytes[0] === 0xff && (headBytes[1] & 0xe0) === 0xe0)
+    ) {
+      return 'audio/mpeg';
+    }
+    if (headBytes.toString('ascii', 0, 4) === 'OggS') {
+      return 'audio/ogg';
+    }
+    if (
+      headBytes.toString('ascii', 0, 4) === 'RIFF' &&
+      headBytes.toString('ascii', 8, 12) === 'WAVE'
+    ) {
+      return 'audio/wav';
+    }
+    if (headBytes.toString('ascii', 0, 4) === 'fLaC') {
+      return 'audio/flac';
+    }
+    if (headBytes.toString('ascii', 4, 8) === 'ftyp') {
+      const brand = headBytes.toString('ascii', 8, 12).toLowerCase();
+      if (kind === 'audio' || brand.startsWith('m4a')) return 'audio/mp4';
+      return 'video/mp4';
+    }
+    if (
+      headBytes[0] === 0x1a &&
+      headBytes[1] === 0x45 &&
+      headBytes[2] === 0xdf &&
+      headBytes[3] === 0xa3
+    ) {
+      return 'video/webm';
+    }
+  }
+
+  return kind === 'audio' ? 'audio/mpeg' : 'video/mp4';
 }
 
 function isSafeExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
     const host = parsed.hostname.toLowerCase();
     if (
       host === 'localhost' ||
@@ -52,7 +291,7 @@ function isSafeExternalUrl(rawUrl: string): boolean {
       host.startsWith('10.') ||
       host.startsWith('192.168.') ||
       host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host)
     ) {
       return false;
     }
@@ -62,1897 +301,3012 @@ function isSafeExternalUrl(rawUrl: string): boolean {
   }
 }
 
-interface PopularWordStat {
-  query: string;
-  korean: string;
-  sinhala: string;
-  english?: string;
-  pronunciation?: string;
-  sinhalaPronunciation?: string;
-  category?: string;
-  hits: number;
-  lastSearchedAt: string;
-}
-
-const popularWordsMap = new Map<string, PopularWordStat>();
-const dailyDeviceQuotaMap = new Map<string, { date: string; words: string[] }>();
-
-function getTopPopularWords(): PopularWordStat[] {
-  return Array.from(popularWordsMap.values())
-    .sort((a, b) => b.hits - a.hits)
-    .slice(0, 12);
-}
-
-function recordPopularHit(entry: Partial<PopularWordStat>): void {
-  const key = (entry.korean || entry.query || '').trim().toLowerCase();
-  if (!key) return;
-  const existing = popularWordsMap.get(key);
-  if (existing) {
-    existing.hits += 1;
-    existing.lastSearchedAt = new Date().toISOString();
-  } else {
-    popularWordsMap.set(key, {
-      query: entry.query || entry.korean || key,
-      korean: entry.korean || entry.query || key,
-      sinhala: entry.sinhala || '',
-      english: entry.english,
-      pronunciation: entry.pronunciation,
-      sinhalaPronunciation: entry.sinhalaPronunciation,
-      category: entry.category || 'general',
-      hits: 1,
-      lastSearchedAt: new Date().toISOString(),
-    });
+function extractDriveFolderId(rawUrl: string): string | null {
+  if (!rawUrl.includes('drive.google.com') && !rawUrl.includes('docs.google.com')) {
+    return null;
   }
-}
+  const folderMatch = rawUrl.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+  if (folderMatch && folderMatch[1]) return folderMatch[1];
 
-function getDeviceQuota(deviceId: string): { date: string; words: string[] } {
-  const today = getColomboDateKey();
-  const existing = dailyDeviceQuotaMap.get(deviceId);
-  if (!existing || existing.date !== today) {
-    const fresh = { date: today, words: [] };
-    dailyDeviceQuotaMap.set(deviceId, fresh);
-    return fresh;
+  if (/folderview/i.test(rawUrl)) {
+    const idMatch = rawUrl.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+    if (idMatch && idMatch[1]) return idMatch[1];
   }
-  return existing;
-}
-
-async function getPayHereAccessToken(): Promise<{
-  token: string;
-  baseUrl: string;
-}> {
-  const appId = (process.env.PAYHERE_APP_ID || '').trim();
-  const appSecret = (process.env.PAYHERE_APP_SECRET || '').trim();
-  const isSandbox = (process.env.PAYHERE_ENV || 'live').toLowerCase() === 'sandbox';
-  const baseUrl = isSandbox
-    ? 'https://sandbox.payhere.lk/merchant/v1'
-    : 'https://www.payhere.lk/merchant/v1';
-
-  if (!appId || !appSecret) {
-    throw new Error('PAYHERE_APP_ID and PAYHERE_APP_SECRET are not configured on the server.');
-  }
-
-  const credentials = Buffer.from(`${appId}:${appSecret}`).toString('base64');
-  const res = await fetch(`${baseUrl}/oauth/token`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Basic ${credentials}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    },
-    body: 'grant_type=client_credentials',
-  });
-  const data = (await res.json().catch(() => ({}))) as {
-    access_token?: string;
-    error_description?: string;
-    msg?: string;
-  };
-  if (!res.ok || !data.access_token) {
-    throw new Error(data.error_description || data.msg || 'Failed to obtain PayHere OAuth token');
-  }
-  return { token: data.access_token, baseUrl };
-}
-
-function cleanAuthTextServer(raw: string): string {
-  if (!raw) return '';
-  return raw
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2060\uFEFF\u00AD]/g, '')
-    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
-    .replace(/[\u2010-\u2015\u2212]/g, '-')
-    .replace(/[\uFF10-\uFF19]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .replace(/[\uFF21-\uFF3A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .replace(/[\uFF41-\uFF5A]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
-    .trim();
-}
-
-function extractSriLankanLocal9Server(raw: string): string | null {
-  const cleaned = cleanAuthTextServer(raw);
-  if (!cleaned || !/^[+\d\s().-]+$/.test(cleaned)) return null;
-  const digits = cleaned.replace(/\D/g, '');
-  if (digits.length === 10 && digits.startsWith('0')) return digits.slice(1);
-  if (digits.length === 11 && digits.startsWith('94')) return digits.slice(2);
-  if (digits.length === 12 && digits.startsWith('094')) return digits.slice(3);
-  if (digits.length === 9 && /^[1-9]/.test(digits)) return digits;
   return null;
 }
 
-function normalizeSriLankanPhoneServer(raw: string): string {
-  const cleaned = cleanAuthTextServer(raw);
-  const local9 = extractSriLankanLocal9Server(cleaned);
-  if (local9 && (local9.startsWith('7') || cleaned.replace(/\D/g, '').startsWith('94'))) {
-    return `0${local9}`;
+function extractDriveFileId(rawUrl: string): string | null {
+  if (extractDriveFolderId(rawUrl)) return null;
+  if (
+    !rawUrl.includes('drive.google.com') &&
+    !rawUrl.includes('docs.google.com') &&
+    !rawUrl.includes('drive.usercontent.google.com')
+  ) {
+    return null;
   }
-  return cleaned;
+  const fileMatch = rawUrl.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+  if (fileMatch && fileMatch[1]) return fileMatch[1];
+
+  const idMatch = rawUrl.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  if (idMatch && idMatch[1]) return idMatch[1];
+
+  return null;
 }
 
-function buildIdentifierCandidatesServer(raw: string): string[] {
-  const cleaned = cleanAuthTextServer(raw);
-  if (!cleaned) return [];
-  const candidates: string[] = [];
-  const push = (val: string) => {
-    const v = val.trim();
-    if (v && !candidates.includes(v)) candidates.push(v);
-  };
-  push(cleaned);
-  const compact = cleaned.replace(/\s+/g, '');
-  push(compact);
-  if (/^[0-9]{9}[vx]$/i.test(compact) || /^[0-9]{12}$/.test(compact)) {
-    push(compact.toUpperCase());
-    push(compact.toLowerCase());
-  }
-  const local9 = extractSriLankanLocal9Server(cleaned);
-  if (local9) {
-    push(`0${local9}`);
-    push(`94${local9}`);
-    push(`+94${local9}`);
-    push(local9);
-  }
-  return candidates.slice(0, 6);
+function getCanonicalCacheKey(rawUrl: string, kind: 'audio' | 'video' = 'audio'): string {
+  const driveId = extractDriveFileId(rawUrl);
+  const folderId = extractDriveFolderId(rawUrl);
+  if (folderId) return `folder:${kind}:${folderId}`;
+  if (driveId) return `drive:${kind}:${driveId}`;
+  return `url:${kind}:${rawUrl}`;
 }
 
-function buildPasswordCandidatesServer(raw: string): string[] {
-  if (!raw) return [];
-  const candidates: string[] = [];
-  const push = (val: string) => {
-    if (val && !candidates.includes(val)) candidates.push(val);
-  };
-  const cleaned = cleanAuthTextServer(raw);
-  if (cleaned) push(cleaned);
-  push(raw);
-  const local9 = extractSriLankanLocal9Server(cleaned);
-  if (local9) {
-    push(`0${local9}`);
-    push(`94${local9}`);
-    push(`+94${local9}`);
-    push(local9);
-  }
-  return candidates.slice(0, 5);
+function hasZipSignature(buf: Buffer): boolean {
+  if (buf.length < 4) return false;
+  return (
+    buf[0] === 0x50 &&
+    buf[1] === 0x4b &&
+    ((buf[2] === 0x03 && buf[3] === 0x04) ||
+      (buf[2] === 0x05 && buf[3] === 0x06) ||
+      (buf[2] === 0x07 && buf[3] === 0x08))
+  );
 }
 
-async function startServer() {
-  const app = express();
-  app.use(express.json({ limit: '15mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)));
+}
 
-  // --------------------------------------------------------------------------
-  // Mobile-Resilient Auth Endpoints (Android & iOS Safari/Chrome/WebViews)
-  // --------------------------------------------------------------------------
-  app.post('/api/auth/login', async (req, res) => {
-    const body = (req.body || {}) as { identifier?: string; password?: string };
-    const rawIdentifier = String(body.identifier || '');
-    const rawPassword = String(body.password || '');
-
-    const idCandidates = buildIdentifierCandidatesServer(rawIdentifier);
-    const pwCandidates = buildPasswordCandidatesServer(rawPassword);
-    const cleanId = idCandidates[0] || cleanAuthTextServer(rawIdentifier);
-
-    if (!cleanId || pwCandidates.length === 0) {
-      res.json({
-        ok: false,
-        verified: true,
-        error: 'කරුණාකර Username (හෝ NIC/Email) සහ Password ඇතුළත් කරන්න.',
-      });
-      return;
-    }
-
+function parseDriveConfirmUrl(html: string, baseUrl: string): string | null {
+  const formMatch = html.match(/<form[^>]+action=["']([^"']+)["'][^>]*>([\s\S]*?)<\/form>/i);
+  if (formMatch) {
+    const actionRaw = decodeHtmlEntities(formMatch[1]);
+    const formBody = formMatch[2];
     try {
-      let sawRpcError = false;
-
-      // 1. Admin verification
-      for (const pwTry of pwCandidates.slice(0, 2)) {
-        const { data: adminRes, error: adminErr } = await supabase.rpc('verify_admin_login', {
-          p_username: cleanId,
-          p_password: pwTry,
-        });
-        if (adminErr) sawRpcError = true;
-        if (!adminErr && adminRes?.success && adminRes?.user) {
-          let adminPaymentToken: string | null = null;
-          try {
-            const { data: sessRes } = await supabase.rpc('admin_create_payment_session', {
-              p_username: adminRes.user.username || cleanId,
-              p_password: pwTry,
-            });
-            if (sessRes?.success && typeof sessRes.token === 'string') {
-              adminPaymentToken = sessRes.token;
-            }
-          } catch {
-            // Safe fallback
-          }
-          res.json({ ok: true, role: 'admin', user: adminRes.user, adminPaymentToken });
-          return;
+      const actionUrl = new URL(actionRaw, baseUrl);
+      const inputRegex = /<input[^>]+>/gi;
+      let match: RegExpExecArray | null;
+      while ((match = inputRegex.exec(formBody)) !== null) {
+        const tag = match[0];
+        const nameMatch = tag.match(/name=["']([^"']+)["']/i);
+        const valueMatch = tag.match(/value=["']([^"']*)["']/i);
+        if (nameMatch && nameMatch[1]) {
+          actionUrl.searchParams.set(
+            nameMatch[1],
+            decodeHtmlEntities(valueMatch ? valueMatch[1] : '')
+          );
         }
       }
-
-      // 2. Student verification with normalized phone / NIC / whitespace candidates
-      for (const idTry of idCandidates) {
-        const { data: firstRes, error: firstErr } = await supabase.rpc('verify_student_login', {
-          p_identifier: idTry,
-          p_password: pwCandidates[0],
-        });
-        if (firstErr) {
-          sawRpcError = true;
-          continue;
-        }
-        if (firstRes?.success && firstRes?.student) {
-          res.json({ ok: true, role: 'student', student: firstRes.student });
-          return;
-        }
-        if (firstRes?.error === 'Invalid password') {
-          for (let i = 1; i < pwCandidates.length; i++) {
-            const { data: retryRes, error: retryErr } = await supabase.rpc('verify_student_login', {
-              p_identifier: idTry,
-              p_password: pwCandidates[i],
-            });
-            if (!retryErr && retryRes?.success && retryRes?.student) {
-              res.json({ ok: true, role: 'student', student: retryRes.student });
-              return;
-            }
-          }
-          res.json({
-            ok: false,
-            verified: true,
-            error:
-              'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
-          });
-          return;
-        }
-      }
-
-      if (!sawRpcError) {
-        res.json({
-          ok: false,
-          verified: true,
-          error:
-            'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
-        });
-        return;
-      }
-
-      res.json({ ok: false, verified: false, error: 'Database RPC unavailable' });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        verified: false,
-        error: err instanceof Error ? err.message : 'Auth proxy error',
-      });
-    }
-  });
-
-  app.post('/api/auth/register', async (req, res) => {
-    const body = (req.body || {}) as {
-      id?: string;
-      name?: string;
-      nic?: string;
-      whatsapp?: string;
-      email?: string;
-      password?: string;
-    };
-
-    const cleanName = cleanAuthTextServer(String(body.name || ''));
-    const cleanNicRaw = cleanAuthTextServer(String(body.nic || '')).replace(/\s+/g, '');
-    const cleanNic = /^[0-9]{9}[vx]$/i.test(cleanNicRaw) ? cleanNicRaw.toUpperCase() : cleanNicRaw;
-    const cleanWhatsapp = normalizeSriLankanPhoneServer(String(body.whatsapp || ''));
-    const cleanEmailRaw = body.email ? cleanAuthTextServer(String(body.email)) : '';
-    const cleanEmail = cleanEmailRaw || `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
-    const cleanPassword = body.password
-      ? normalizeSriLankanPhoneServer(String(body.password)) || cleanAuthTextServer(String(body.password))
-      : cleanWhatsapp;
-    const studentId = cleanAuthTextServer(String(body.id || '')) || `user_${Date.now()}`;
-
-    if (!cleanName || !cleanNic || !cleanWhatsapp) {
-      res.json({
-        ok: false,
-        verified: true,
-        error: 'කරුණාකර නම, NIC අංකය සහ WhatsApp අංකය ඇතුළත් කරන්න.',
-      });
-      return;
-    }
-
-    try {
-      const { data, error } = await supabase.rpc('register_student_account', {
-        p_id: studentId,
-        p_name: cleanName,
-        p_nic: cleanNic,
-        p_whatsapp: cleanWhatsapp,
-        p_email: cleanEmail,
-        p_password: cleanPassword,
-      });
-
-      if (!error && data?.success && data?.student) {
-        res.json({ ok: true, student: data.student });
-        return;
-      }
-      if (!error && data?.error) {
-        res.json({ ok: false, verified: true, error: data.error });
-        return;
-      }
-      res.json({ ok: false, verified: false, error: error?.message || 'Registration failed' });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        verified: false,
-        error: err instanceof Error ? err.message : 'Register proxy error',
-      });
-    }
-  });
-
-  // --------------------------------------------------------------------------
-  // Dictionary Endpoints
-  // --------------------------------------------------------------------------
-  app.get('/api/dictionary/popular', (_req, res) => {
-    res.json({ ok: true, popularWords: getTopPopularWords() });
-  });
-
-  app.post('/api/dictionary/hit', (req, res) => {
-    const body = req.body as Partial<PopularWordStat>;
-    if (body && (body.korean || body.query)) {
-      recordPopularHit(body);
-    }
-    res.json({ ok: true, popularWords: getTopPopularWords() });
-  });
-
-  app.get('/api/dictionary/quota', (req, res) => {
-    const deviceId = String(req.query.deviceId || '').trim();
-    if (!deviceId) {
-      res.json({ ok: false, words: [] });
-      return;
-    }
-    const q = getDeviceQuota(deviceId);
-    res.json({ ok: true, date: q.date, words: q.words });
-  });
-
-  app.post('/api/dictionary/quota/increment', (req, res) => {
-    const { deviceId, word, limit } = (req.body || {}) as {
-      deviceId?: string;
-      word?: string;
-      limit?: number;
-    };
-    const cleanDev = (deviceId || '').trim();
-    const cleanWord = (word || '').trim().toLowerCase();
-    if (!cleanDev) {
-      res.json({ ok: false });
-      return;
-    }
-    const q = getDeviceQuota(cleanDev);
-    if (cleanWord && !q.words.includes(cleanWord)) {
-      if (typeof limit === 'number' && limit > 0 && q.words.length >= limit) {
-        res.status(429).json({ ok: false, error: 'DAILY_LIMIT_REACHED' });
-        return;
-      }
-      q.words.push(cleanWord);
-    }
-    res.json({ ok: true, date: q.date, words: q.words });
-  });
-
-  app.get('/api/dictionary/lookup', async (req, res) => {
-    const query = String(req.query.q || '').trim();
-    const preview = String(req.query.preview || '') === '1';
-    const deviceId = String(req.query.deviceId || '').trim();
-    const limit = Number(req.query.limit || 0);
-
-    if (!query) {
-      res.status(400).json({ ok: false, error: 'Missing query' });
-      return;
-    }
-
-    if (!preview && deviceId && limit > 0) {
-      const q = getDeviceQuota(deviceId);
-      const norm = query.toLowerCase();
-      if (!q.words.includes(norm) && q.words.length >= limit) {
-        res.status(429).json({ ok: false, error: 'DAILY_LIMIT_REACHED' });
-        return;
-      }
-    }
-
-    if (!ai) {
-      res.json({ ok: false, fallbackRequired: true });
-      return;
-    }
-
-    try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents: `Translate and explain this EPS-TOPIK vocabulary word/phrase for a Sri Lankan student: "${query}". Provide accurate Korean (Hangul), natural Sinhala meaning, concise English meaning, romanized pronunciation, Sinhala phonetic pronunciation, and an EPS-TOPIK category.`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              korean: { type: Type.STRING },
-              sinhala: { type: Type.STRING },
-              english: { type: Type.STRING },
-              pronunciation: { type: Type.STRING },
-              sinhalaPronunciation: { type: Type.STRING },
-              category: { type: Type.STRING },
-            },
-            required: ['korean', 'sinhala', 'english', 'pronunciation', 'sinhalaPronunciation', 'category'],
-          },
-        },
-      });
-      const parsed = JSON.parse(response.text || '{}') as Partial<PopularWordStat>;
-      if (!parsed.korean || !parsed.sinhala) {
-        res.json({ ok: false });
-        return;
-      }
-      const entry = {
-        query,
-        sourceLang: /[\uAC00-\uD7A3]/.test(query)
-          ? 'ko'
-          : /[\u0D80-\u0DFF]/.test(query)
-          ? 'si'
-          : 'en',
-        korean: parsed.korean,
-        sinhala: parsed.sinhala,
-        english: parsed.english || '',
-        pronunciation: parsed.pronunciation || '',
-        sinhalaPronunciation: parsed.sinhalaPronunciation || '',
-        category: parsed.category || 'general',
-      };
-      if (!preview) {
-        recordPopularHit(entry);
-      }
-      res.json({ ok: true, entry, popularWords: getTopPopularWords() });
+      return actionUrl.toString();
     } catch {
-      res.json({ ok: false });
+      // fall through
     }
-  });
+  }
 
-  app.get('/api/dictionary/tts', async (req, res) => {
-    const text = String(req.query.text || '').trim().slice(0, 200);
-    if (!text) {
-      res.status(400).end();
-      return;
-    }
+  const hrefMatch = html.match(/href=["']([^"']*confirm=[^"']+)["']/i);
+  if (hrefMatch && hrefMatch[1]) {
     try {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
-        text
-      )}&tl=ko&client=tw-ob`;
-      const upstream = await fetch(ttsUrl, {
+      return new URL(decodeHtmlEntities(hrefMatch[1]), baseUrl).toString();
+    } catch {
+      // ignore
+    }
+  }
+
+  return null;
+}
+
+function parseFilenameFromHeaders(headers: Headers): string {
+  const disp = headers.get('content-disposition') || '';
+  const utfMatch = disp.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utfMatch && utfMatch[1]) {
+    try {
+      return decodeURIComponent(utfMatch[1].replace(/["']/g, '').trim());
+    } catch {
+      // fall back
+    }
+  }
+  const plainMatch = disp.match(/filename="?([^";]+)"?/i);
+  if (plainMatch && plainMatch[1]) {
+    const raw = plainMatch[1].trim();
+    try {
+      const decoded = Buffer.from(raw, 'latin1').toString('utf8');
+      if (!decoded.includes('\ufffd')) return decoded;
+    } catch {}
+    return raw;
+  }
+  return '';
+}
+
+function mergeCookies(existing: string, setCookieHeader: string | null): string {
+  if (!setCookieHeader) return existing;
+  const pairs = setCookieHeader
+    .split(/,(?=[^ ;]+=)/)
+    .map((c) => c.split(';')[0].trim())
+    .filter(Boolean);
+  if (pairs.length === 0) return existing;
+  return existing ? `${existing}; ${pairs.join('; ')}` : pairs.join('; ');
+}
+
+async function resolveRemoteMeta(rawUrl: string, forceRefresh = false): Promise<ResolvedRemoteMeta> {
+  const cacheKey = getCanonicalCacheKey(rawUrl, 'audio');
+  if (forceRefresh) {
+    remoteMetaCache.delete(cacheKey);
+  } else {
+    const existing = remoteMetaCache.get(cacheKey);
+    if (existing && Date.now() - existing.createdAt < CACHE_TTL_MS) {
+      return existing;
+    }
+  }
+
+  const inflightKey = forceRefresh ? `${cacheKey}:refresh` : cacheKey;
+  const inflight = remoteMetaInflight.get(inflightKey);
+  if (inflight) {
+    return inflight;
+  }
+
+  const job = resolveRemoteMetaUncached(rawUrl, cacheKey);
+  remoteMetaInflight.set(inflightKey, job);
+  try {
+    return await job;
+  } finally {
+    remoteMetaInflight.delete(inflightKey);
+  }
+}
+
+async function resolveRemoteMetaUncached(
+  rawUrl: string,
+  cacheKey: string
+): Promise<ResolvedRemoteMeta> {
+
+  const driveId = extractDriveFileId(rawUrl);
+  let currentUrl = driveId
+    ? `https://drive.usercontent.google.com/download?id=${driveId}&export=download&confirm=t`
+    : rawUrl;
+  let cookieJar = '';
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    let res: Response;
+    try {
+      res = await fetch(currentUrl, {
+        redirect: 'follow',
+        signal: controller.signal,
         headers: {
-          'User-Agent': 'Mozilla/5.0',
-          Referer: 'https://translate.google.com/',
+          'User-Agent': BROWSER_UA,
+          Range: 'bytes=0-63',
+          ...(cookieJar ? { Cookie: cookieJar } : {}),
         },
       });
-      if (!upstream.ok) {
-        res.status(502).end();
-        return;
-      }
-      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.send(buf);
-    } catch {
-      res.status(502).end();
+    } finally {
+      clearTimeout(timeout);
     }
-  });
 
-  // --------------------------------------------------------------------------
-  // PDF Info / Proxy / Warm Endpoints
-  // --------------------------------------------------------------------------
-  app.get('/api/pdf-info', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
-    if (!isSafeExternalUrl(rawUrl)) {
-      res.status(400).json({ ok: false, length: 0, acceptRanges: false, message: 'Invalid URL' });
-      return;
-    }
-    try {
-      const headRes = await fetch(rawUrl, { method: 'HEAD', redirect: 'follow' });
-      const length = Number(headRes.headers.get('content-length') || 0);
-      const acceptRanges = (headRes.headers.get('accept-ranges') || '').toLowerCase() === 'bytes';
-      res.json({
-        ok: headRes.ok,
-        length: Number.isFinite(length) ? length : 0,
-        acceptRanges,
-      });
-    } catch {
-      res.json({ ok: false, length: 0, acceptRanges: false });
-    }
-  });
+    cookieJar = mergeCookies(cookieJar, res.headers.get('set-cookie'));
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const filename = parseFilenameFromHeaders(res.headers);
+    const contentRange = res.headers.get('content-range') || '';
+    const contentLength = Number(res.headers.get('content-length') || '0');
+    const acceptRangesHeader = (res.headers.get('accept-ranges') || '').toLowerCase();
 
-  app.get('/api/pdf-proxy', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
-    if (!isSafeExternalUrl(rawUrl)) {
-      res.status(400).json({ error: 'Invalid URL' });
-      return;
+    let totalSize = 0;
+    const rangeMatch = contentRange.match(/bytes\s+\d+-\d+\/(\d+)/i);
+    if (rangeMatch && rangeMatch[1]) {
+      totalSize = Number(rangeMatch[1]);
+    } else if (contentLength > 0) {
+      totalSize = contentLength;
     }
-    try {
-      const headers: Record<string, string> = {};
-      if (req.headers.range) {
-        headers.Range = String(req.headers.range);
-      }
-      const upstream = await fetch(rawUrl, { headers, redirect: 'follow' });
-      res.status(upstream.status);
-      const passHeaders = ['content-type', 'content-length', 'content-range', 'accept-ranges'];
-      for (const h of passHeaders) {
-        const val = upstream.headers.get(h);
-        if (val) res.setHeader(h, val);
-      }
-      if (!upstream.headers.get('content-type')) {
-        res.setHeader('Content-Type', 'application/pdf');
-      }
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.send(buf);
-    } catch {
-      res.status(502).json({ error: 'Failed to proxy PDF' });
-    }
-  });
 
-  app.post('/api/pdf-warm', (_req, res) => {
-    res.json({ ok: true });
-  });
-
-  // --------------------------------------------------------------------------
-  // Audio / ZIP Tracks Endpoints
-  // --------------------------------------------------------------------------
-  app.get('/api/zip-tracks', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
-    if (!isSafeExternalUrl(rawUrl)) {
-      res.json({ isZip: false, tracks: [], errorCode: 'INVALID_URL' });
-      return;
-    }
-    try {
-      const upstream = await fetch(rawUrl, { redirect: 'follow' });
-      if (!upstream.ok) {
-        res.json({ isZip: false, tracks: [], errorCode: 'FETCH_FAILED' });
-        return;
+    if (
+      contentType.includes('text/html') &&
+      (currentUrl.includes('drive.google.com') ||
+        currentUrl.includes('drive.usercontent.google.com') ||
+        currentUrl.includes('docs.google.com'))
+    ) {
+      const htmlBuf = Buffer.from(await res.arrayBuffer());
+      const htmlText = htmlBuf.toString('utf8', 0, Math.min(htmlBuf.length, 64 * 1024));
+      const confirmUrl = parseDriveConfirmUrl(htmlText, res.url || currentUrl);
+      if (confirmUrl && confirmUrl !== currentUrl) {
+        currentUrl = confirmUrl;
+        continue;
       }
-      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
-      const lowerUrl = rawUrl.toLowerCase();
-      const looksZip =
-        ct.includes('zip') ||
-        ct.includes('octet-stream') ||
-        lowerUrl.includes('.zip');
-
-      if (!looksZip && ct.startsWith('audio/')) {
-        res.json({
-          isZip: false,
-          tracks: [{ name: path.basename(new URL(rawUrl).pathname) || 'Audio', url: rawUrl }],
-        });
-        return;
+      if (attempt === 0 && driveId && currentUrl.includes('drive.usercontent.google.com')) {
+        currentUrl = `https://drive.google.com/uc?export=download&confirm=t&id=${driveId}`;
+        continue;
+      }
+      if (attempt === 1 && driveId && currentUrl.includes('confirm=t')) {
+        currentUrl = `https://drive.google.com/uc?export=download&id=${driveId}`;
+        continue;
       }
 
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      const zip = await JSZip.loadAsync(buf);
-      const audioExts = /\.(mp3|wav|m4a|ogg|aac|flac|webm)$/i;
-      const tracks = Object.keys(zip.files)
-        .filter((name) => !zip.files[name].dir && audioExts.test(name))
-        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-        .map((entryName) => ({
-          name: path.basename(entryName),
-          entryPath: entryName,
-          url: `/api/audio-proxy?url=${encodeURIComponent(rawUrl)}&entry=${encodeURIComponent(entryName)}`,
-        }));
-
-      res.json({ isZip: true, tracks });
-    } catch {
-      res.json({ isZip: false, tracks: [], errorCode: 'FETCH_FAILED' });
+      return {
+        cacheKey,
+        rawUrl,
+        directUrl: res.url || currentUrl,
+        cookieJar,
+        totalSize: htmlBuf.length,
+        contentType,
+        filename,
+        acceptRanges: false,
+        headBytes: htmlBuf,
+        statusCode: res.status,
+        createdAt: Date.now(),
+      };
     }
-  });
 
-  app.get('/api/audio-proxy', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
-    const entry = String(req.query.entry || '').trim();
-    if (!isSafeExternalUrl(rawUrl)) {
-      res.status(400).end();
-      return;
-    }
-    try {
-      const upstream = await fetch(rawUrl, { redirect: 'follow' });
-      if (!upstream.ok) {
-        res.status(upstream.status).end();
-        return;
-      }
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (entry) {
-        const zip = await JSZip.loadAsync(buf);
-        const file = zip.file(entry);
-        if (!file) {
-          res.status(404).end();
-          return;
+    let headBytes: Buffer;
+    if (res.status === 206 || (contentLength > 0 && contentLength <= 65536)) {
+      headBytes = Buffer.from(await res.arrayBuffer());
+    } else {
+      const reader = res.body?.getReader();
+      if (reader) {
+        const chunks: Buffer[] = [];
+        let collected = 0;
+        while (collected < 64) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          chunks.push(Buffer.from(value));
+          collected += value.length;
         }
-        const entryBuf = await file.async('nodebuffer');
-        res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Content-Length', String(entryBuf.length));
-        res.send(entryBuf);
-        return;
+        await reader.cancel().catch(() => {});
+        headBytes = chunks.length > 0 ? Buffer.concat(chunks).subarray(0, 64) : Buffer.alloc(0);
+      } else {
+        headBytes = Buffer.alloc(0);
       }
-      res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
-      res.send(buf);
-    } catch {
-      res.status(502).end();
     }
+
+    const meta: ResolvedRemoteMeta = {
+      cacheKey,
+      rawUrl,
+      directUrl: res.url || currentUrl,
+      cookieJar,
+      totalSize,
+      contentType,
+      filename,
+      acceptRanges: res.status === 206 || acceptRangesHeader === 'bytes',
+      headBytes,
+      statusCode: res.status,
+      createdAt: Date.now(),
+    };
+    if (res.ok && (headBytes.length >= 4 || totalSize > 0)) {
+      remoteMetaCache.set(cacheKey, meta);
+    }
+    return meta;
+  }
+
+  throw new Error('RESOLVE_FAILED');
+}
+
+async function fetchByteRange(
+  directUrl: string,
+  cookieJar: string,
+  start: number,
+  end: number
+): Promise<Buffer> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch(directUrl, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Range: `bytes=${start}-${end}`,
+        ...(cookieJar ? { Cookie: cookieJar } : {}),
+      },
+    });
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('text/html')) {
+      throw new Error('DRIVE_HTML_EXPIRED');
+    }
+    if (!res.ok && res.status !== 206) {
+      throw new Error(`HTTP_${res.status}`);
+    }
+    return Buffer.from(await res.arrayBuffer());
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function readUInt64AsNumber(buf: Buffer, offset: number): number {
+  const low = buf.readUInt32LE(offset);
+  const high = buf.readUInt32LE(offset + 4);
+  return high * 4294967296 + low;
+}
+
+function parseCentralDirectoryEntries(
+  cdBuf: Buffer,
+  rawUrl: string,
+  extRegex: RegExp,
+  streamEndpoint: '/api/zip-track' | '/api/zip-video'
+): { tracks: ZipTrackMeta[]; rangeEntries: Map<string, RangeZipEntryMeta> } {
+  const rangeEntries = new Map<string, RangeZipEntryMeta>();
+  const rawList: {
+    path: string;
+    name: string;
+    folder: string;
+    ext: string;
+    size: number;
+    method: number;
+    compressedSize: number;
+    uncompressedSize: number;
+    localHeaderOffset: number;
+  }[] = [];
+
+  let pos = 0;
+  while (pos + 46 <= cdBuf.length) {
+    const sig = cdBuf.readUInt32LE(pos);
+    if (sig !== 0x02014b50) break;
+
+    const flags = cdBuf.readUInt16LE(pos + 8);
+    const method = cdBuf.readUInt16LE(pos + 10);
+    let compressedSize = cdBuf.readUInt32LE(pos + 20);
+    let uncompressedSize = cdBuf.readUInt32LE(pos + 24);
+    const nameLen = cdBuf.readUInt16LE(pos + 28);
+    const extraLen = cdBuf.readUInt16LE(pos + 30);
+    const commentLen = cdBuf.readUInt16LE(pos + 32);
+    let localHeaderOffset = cdBuf.readUInt32LE(pos + 42);
+
+    const nextPos = pos + 46 + nameLen + extraLen + commentLen;
+    if (nextPos > cdBuf.length) break;
+
+    const nameBytes = cdBuf.subarray(pos + 46, pos + 46 + nameLen);
+    const isUtf8 = (flags & 0x0800) !== 0;
+    const relativePath = nameBytes.toString(isUtf8 ? 'utf8' : 'latin1');
+
+    if (
+      uncompressedSize === 0xffffffff ||
+      compressedSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff
+    ) {
+      let exPos = pos + 46 + nameLen;
+      const exEnd = exPos + extraLen;
+      while (exPos + 4 <= exEnd) {
+        const headerId = cdBuf.readUInt16LE(exPos);
+        const dataSize = cdBuf.readUInt16LE(exPos + 2);
+        if (headerId === 0x0001) {
+          let cursor = exPos + 4;
+          if (uncompressedSize === 0xffffffff && cursor + 8 <= exPos + 4 + dataSize) {
+            uncompressedSize = readUInt64AsNumber(cdBuf, cursor);
+            cursor += 8;
+          }
+          if (compressedSize === 0xffffffff && cursor + 8 <= exPos + 4 + dataSize) {
+            compressedSize = readUInt64AsNumber(cdBuf, cursor);
+            cursor += 8;
+          }
+          if (localHeaderOffset === 0xffffffff && cursor + 8 <= exPos + 4 + dataSize) {
+            localHeaderOffset = readUInt64AsNumber(cdBuf, cursor);
+            cursor += 8;
+          }
+          break;
+        }
+        exPos += 4 + dataSize;
+      }
+    }
+
+    pos = nextPos;
+
+    if (relativePath.endsWith('/')) continue;
+    if (relativePath.startsWith('__MACOSX/') || relativePath.includes('/__MACOSX/')) continue;
+
+    const baseName = path.posix.basename(relativePath);
+    if (!baseName || baseName.startsWith('._')) continue;
+
+    const extMatch = baseName.match(extRegex);
+    if (!extMatch) continue;
+
+    const dirName = path.posix.dirname(relativePath);
+    rawList.push({
+      path: relativePath,
+      name: baseName,
+      folder: dirName === '.' ? '' : dirName,
+      ext: extMatch[1].toLowerCase(),
+      size: uncompressedSize,
+      method,
+      compressedSize,
+      uncompressedSize,
+      localHeaderOffset,
+    });
+  }
+
+  rawList.sort((a, b) => naturalCollator.compare(a.path, b.path));
+
+  const tracks: ZipTrackMeta[] = rawList.map((item, idx) => {
+    rangeEntries.set(item.path, {
+      path: item.path,
+      method: item.method,
+      compressedSize: item.compressedSize,
+      uncompressedSize: item.uncompressedSize,
+      localHeaderOffset: item.localHeaderOffset,
+    });
+    return {
+      index: idx + 1,
+      name: repairMojibakeTrackLabel(item.name),
+      folder: repairMojibakeTrackLabel(item.folder),
+      path: item.path,
+      ext: item.ext,
+      size: item.uncompressedSize,
+      streamUrl: `${streamEndpoint}?url=${encodeURIComponent(rawUrl)}&idx=${idx + 1}&entry=${encodeURIComponent(item.path)}`,
+    };
   });
 
-  // --------------------------------------------------------------------------
-  // Video Pack / Proxy Endpoints
-  // --------------------------------------------------------------------------
-  app.get('/api/video-pack', (_req, res) => {
-    res.json({
+  return { tracks, rangeEntries };
+}
+
+async function inspectZipViaHttpRange(
+  meta: ResolvedRemoteMeta,
+  kind: 'audio' | 'video'
+): Promise<CachedZipEntry | null> {
+  if (!meta.acceptRanges || meta.totalSize < 22) return null;
+
+  const tailSize = Math.min(meta.totalSize, 65558);
+  const tailStart = meta.totalSize - tailSize;
+  const tailBuf = await fetchByteRange(
+    meta.directUrl,
+    meta.cookieJar,
+    tailStart,
+    meta.totalSize - 1
+  );
+
+  let eocdOffset = -1;
+  for (let i = tailBuf.length - 22; i >= 0; i--) {
+    if (
+      tailBuf[i] === 0x50 &&
+      tailBuf[i + 1] === 0x4b &&
+      tailBuf[i + 2] === 0x05 &&
+      tailBuf[i + 3] === 0x06
+    ) {
+      const commentLen = tailBuf.readUInt16LE(i + 20);
+      if (i + 22 + commentLen === tailBuf.length) {
+        eocdOffset = i;
+        break;
+      }
+      if (eocdOffset === -1) eocdOffset = i;
+    }
+  }
+  if (eocdOffset === -1) return null;
+
+  let cdSize = tailBuf.readUInt32LE(eocdOffset + 12);
+  let cdOffset = tailBuf.readUInt32LE(eocdOffset + 16);
+
+  if ((cdSize === 0xffffffff || cdOffset === 0xffffffff) && eocdOffset >= 20) {
+    const locPos = eocdOffset - 20;
+    if (tailBuf.readUInt32LE(locPos) === 0x07064b50) {
+      const zip64EocdOffset = readUInt64AsNumber(tailBuf, locPos + 8);
+      const zip64Buf = await fetchByteRange(
+        meta.directUrl,
+        meta.cookieJar,
+        zip64EocdOffset,
+        zip64EocdOffset + 55
+      );
+      if (zip64Buf.length >= 56 && zip64Buf.readUInt32LE(0) === 0x06064b50) {
+        cdSize = readUInt64AsNumber(zip64Buf, 40);
+        cdOffset = readUInt64AsNumber(zip64Buf, 48);
+      }
+    }
+  }
+
+  if (cdSize <= 0 || cdSize > 25 * 1024 * 1024 || cdOffset + cdSize > meta.totalSize) {
+    return null;
+  }
+
+  let cdBuf: Buffer;
+  if (cdOffset >= tailStart && cdOffset + cdSize <= meta.totalSize) {
+    cdBuf = tailBuf.subarray(cdOffset - tailStart, cdOffset - tailStart + cdSize);
+  } else {
+    cdBuf = await fetchByteRange(meta.directUrl, meta.cookieJar, cdOffset, cdOffset + cdSize - 1);
+  }
+
+  const extRegex = kind === 'video' ? VIDEO_EXT_REGEX : AUDIO_EXT_REGEX;
+  const endpoint = kind === 'video' ? '/api/zip-video' : '/api/zip-track';
+  const { tracks, rangeEntries } = parseCentralDirectoryEntries(cdBuf, meta.rawUrl, extRegex, endpoint);
+
+  return {
+    cacheKey: getCanonicalCacheKey(meta.rawUrl, kind),
+    rawUrl: meta.rawUrl,
+    directUrl: meta.directUrl,
+    cookieJar: meta.cookieJar,
+    totalSize: meta.totalSize,
+    archiveName: meta.filename || (kind === 'video' ? 'Video Pack.zip' : 'Listening Audio Pack.zip'),
+    isZip: true,
+    rangeEntries,
+    tracks,
+    entryBuffers: new Map(),
+    createdAt: Date.now(),
+  };
+}
+
+function evictExpiredAndOverflowCache() {
+  const now = Date.now();
+  for (const [key, entry] of zipCache.entries()) {
+    if (now - entry.createdAt > CACHE_TTL_MS) {
+      zipCache.delete(key);
+    }
+  }
+  while (zipCache.size >= MAX_CACHED_ZIPS) {
+    const oldestKey = zipCache.keys().next().value;
+    if (!oldestKey) break;
+    zipCache.delete(oldestKey);
+  }
+}
+
+async function getOrInspectArchive(
+  rawUrl: string,
+  kind: 'audio' | 'video' = 'audio',
+  forceRefresh = false
+): Promise<CachedZipEntry> {
+  const cacheKey = getCanonicalCacheKey(rawUrl, kind);
+  if (forceRefresh) {
+    zipCache.delete(cacheKey);
+    remoteMetaCache.delete(getCanonicalCacheKey(rawUrl, 'audio'));
+  } else {
+    const existing = zipCache.get(cacheKey);
+    if (existing && Date.now() - existing.createdAt < CACHE_TTL_MS) {
+      zipCache.delete(cacheKey);
+      zipCache.set(cacheKey, existing);
+      return existing;
+    }
+  }
+
+  const pending = archiveInflight.get(cacheKey);
+  if (pending) {
+    return pending;
+  }
+
+  const job = (async (): Promise<CachedZipEntry> => {
+    let meta = await resolveRemoteMeta(rawUrl, forceRefresh);
+
+    const looksLikeZip =
+      hasZipSignature(meta.headBytes) ||
+      meta.contentType.includes('application/zip') ||
+      meta.contentType.includes('application/x-zip') ||
+      /\.zip$/i.test(meta.filename);
+
+    if (!looksLikeZip) {
+      const isHtml =
+        meta.contentType.includes('text/html') ||
+        meta.headBytes.toString('utf8', 0, Math.min(meta.headBytes.length, 256)).trim().startsWith('<');
+
+      if (isHtml) {
+        const htmlPreview = meta.headBytes
+          .toString('utf8', 0, Math.min(meta.headBytes.length, 8192))
+          .toLowerCase();
+        const isPrivateOrLogin =
+          htmlPreview.includes('accounts.google.com') ||
+          htmlPreview.includes('request access') ||
+          htmlPreview.includes('sign in') ||
+          htmlPreview.includes('quota');
+
+        return {
+          cacheKey,
+          rawUrl,
+          directUrl: meta.directUrl,
+          cookieJar: meta.cookieJar,
+          totalSize: meta.totalSize,
+          archiveName: meta.filename || 'Google Drive File',
+          isZip: false,
+          errorCode: isPrivateOrLogin ? 'DRIVE_PRIVATE_OR_HTML' : 'HTML_NOT_ARCHIVE',
+          message: isPrivateOrLogin
+            ? 'මෙම Google Drive ගොනුව "Anyone with the link" ලෙස Public Share කර නොමැත හෝ Quota සීමාවට පැමිණ ඇත.'
+            : 'මෙම ලින්ක් එක සෘජු ZIP ගොනුවක් වෙත යොමු නොවේ.',
+          tracks: [],
+          entryBuffers: new Map(),
+          createdAt: Date.now(),
+        };
+      }
+
+      const isSingleMediaFile =
+        meta.statusCode >= 200 &&
+        meta.statusCode < 300 &&
+        (meta.contentType.startsWith('audio/') ||
+          meta.contentType.startsWith('video/') ||
+          /\.(mp3|wav|ogg|m4a|aac|flac|mp4|webm|mov)$/i.test(meta.filename));
+
+      return {
+        cacheKey,
+        rawUrl,
+        directUrl: meta.directUrl,
+        cookieJar: meta.cookieJar,
+        totalSize: meta.totalSize,
+        archiveName: meta.filename || 'Media File',
+        isZip: false,
+        ...(isSingleMediaFile
+          ? {}
+          : {
+              errorCode: 'ARCHIVE_FETCH_RETRY',
+              message:
+                'Google Drive වෙතින් ZIP ගොනුව කියවීමේදී තාවකාලික බාධාවක් ඇතිවිය. කරුණාකර "නැවත උත්සාහ" ඔබන්න.',
+            }),
+        tracks: [],
+        entryBuffers: new Map(),
+        createdAt: Date.now(),
+      };
+    }
+
+    let rangeResult: CachedZipEntry | null = null;
+    try {
+      rangeResult = await inspectZipViaHttpRange(meta, kind);
+    } catch {
+      meta = await resolveRemoteMeta(rawUrl, true);
+      rangeResult = await inspectZipViaHttpRange(meta, kind);
+    }
+    if (rangeResult) {
+      evictExpiredAndOverflowCache();
+      zipCache.set(cacheKey, rangeResult);
+      return rangeResult;
+    }
+
+    if (meta.totalSize > MAX_FALLBACK_ZIP_BYTES) {
+      return {
+        cacheKey,
+        rawUrl,
+        directUrl: meta.directUrl,
+        cookieJar: meta.cookieJar,
+        totalSize: meta.totalSize,
+        archiveName: meta.filename || 'Media Pack.zip',
+        isZip: false,
+        errorCode: 'ARCHIVE_TOO_LARGE',
+        message: 'ZIP ගොනුව ඉතා විශාල බැවින් කරුණාකර Download බොත්තමෙන් බාගත කරන්න.',
+        tracks: [],
+        entryBuffers: new Map(),
+        createdAt: Date.now(),
+      };
+    }
+
+    const fullRes = await fetch(meta.directUrl, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': BROWSER_UA,
+        ...(meta.cookieJar ? { Cookie: meta.cookieJar } : {}),
+      },
+    });
+    const fullBuffer = Buffer.from(await fullRes.arrayBuffer());
+    const zip = await JSZip.loadAsync(fullBuffer);
+    const extRegex = kind === 'video' ? VIDEO_EXT_REGEX : AUDIO_EXT_REGEX;
+    const endpoint = kind === 'video' ? '/api/zip-video' : '/api/zip-track';
+    const rawEntries: { path: string; name: string; folder: string; ext: string; size: number }[] = [];
+
+    zip.forEach((relativePath, file) => {
+      if (file.dir) return;
+      if (relativePath.startsWith('__MACOSX/') || relativePath.includes('/__MACOSX/')) return;
+      const baseName = path.posix.basename(relativePath);
+      if (!baseName || baseName.startsWith('._')) return;
+      const extMatch = baseName.match(extRegex);
+      if (!extMatch) return;
+      const dirName = path.posix.dirname(relativePath);
+      const internalData = file as unknown as { _data?: { uncompressedSize?: number } };
+      rawEntries.push({
+        path: relativePath,
+        name: baseName,
+        folder: dirName === '.' ? '' : dirName,
+        ext: extMatch[1].toLowerCase(),
+        size: internalData._data?.uncompressedSize || 0,
+      });
+    });
+
+    rawEntries.sort((a, b) => naturalCollator.compare(a.path, b.path));
+    const tracks: ZipTrackMeta[] = rawEntries.map((item, idx) => ({
+      index: idx + 1,
+      name: repairMojibakeTrackLabel(item.name),
+      folder: repairMojibakeTrackLabel(item.folder),
+      path: item.path,
+      ext: item.ext,
+      size: item.size,
+      streamUrl: `${endpoint}?url=${encodeURIComponent(rawUrl)}&idx=${idx + 1}&entry=${encodeURIComponent(item.path)}`,
+    }));
+
+    evictExpiredAndOverflowCache();
+    const cached: CachedZipEntry = {
+      cacheKey,
+      rawUrl,
+      directUrl: meta.directUrl,
+      cookieJar: meta.cookieJar,
+      totalSize: fullBuffer.length,
+      archiveName: meta.filename || 'Media Pack.zip',
+      isZip: true,
+      zip,
+      tracks,
+      entryBuffers: new Map(),
+      createdAt: Date.now(),
+    };
+    zipCache.set(cacheKey, cached);
+    return cached;
+  })();
+
+  archiveInflight.set(cacheKey, job);
+  try {
+    return await job;
+  } finally {
+    archiveInflight.delete(cacheKey);
+  }
+}
+
+async function extractTrackBufferFromCache(
+  inspected: CachedZipEntry,
+  entryPath: string
+): Promise<Buffer | null> {
+  const existing = inspected.entryBuffers.get(entryPath);
+  if (existing) {
+    inspected.entryBuffers.delete(entryPath);
+    inspected.entryBuffers.set(entryPath, existing);
+    return existing;
+  }
+
+  const inflightKey = `${inspected.cacheKey}::${entryPath}`;
+  const pending = trackInflight.get(inflightKey);
+  if (pending) {
+    return pending;
+  }
+
+  const job = (async (): Promise<Buffer | null> => {
+    let extracted: Buffer | null = null;
+
+    if (inspected.rangeEntries) {
+      const entryMeta = inspected.rangeEntries.get(entryPath);
+      if (!entryMeta) return null;
+
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const start = entryMeta.localHeaderOffset;
+          const maxEnd = Math.min(
+            inspected.totalSize - 1,
+            start + 30 + 1024 + entryMeta.compressedSize
+          );
+          const slice = await fetchByteRange(
+            inspected.directUrl,
+            inspected.cookieJar,
+            start,
+            maxEnd
+          );
+          if (slice.length < 30 || slice.readUInt32LE(0) !== 0x04034b50) {
+            throw new Error('INVALID_LOCAL_HEADER');
+          }
+          const nameLen = slice.readUInt16LE(26);
+          const extraLen = slice.readUInt16LE(28);
+          const dataStart = 30 + nameLen + extraLen;
+          let compressedSlice = slice.subarray(dataStart, dataStart + entryMeta.compressedSize);
+
+          if (compressedSlice.length < entryMeta.compressedSize) {
+            const exactStart = start + dataStart;
+            const exactEnd = Math.min(
+              inspected.totalSize - 1,
+              exactStart + entryMeta.compressedSize - 1
+            );
+            compressedSlice = await fetchByteRange(
+              inspected.directUrl,
+              inspected.cookieJar,
+              exactStart,
+              exactEnd
+            );
+          }
+
+          if (entryMeta.method === 0) {
+            extracted = Buffer.from(compressedSlice);
+          } else if (entryMeta.method === 8) {
+            extracted = zlib.inflateRawSync(compressedSlice);
+          } else {
+            throw new Error(`UNSUPPORTED_COMPRESSION_${entryMeta.method}`);
+          }
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, 300 * attempt));
+            try {
+              const freshMeta = await resolveRemoteMeta(inspected.rawUrl, true);
+              if (freshMeta.directUrl) inspected.directUrl = freshMeta.directUrl;
+              if (freshMeta.cookieJar) inspected.cookieJar = freshMeta.cookieJar;
+            } catch {
+              // ignore resolve retry error; next iteration will try again
+            }
+          }
+        }
+      }
+
+      if (lastErr) {
+        throw lastErr;
+      }
+    } else if (inspected.zip) {
+      const zipFile = inspected.zip.file(entryPath);
+      if (!zipFile) return null;
+      extracted = await zipFile.async('nodebuffer');
+    }
+
+    if (extracted) {
+      while (inspected.entryBuffers.size >= MAX_CACHED_TRACK_BUFFERS) {
+        const oldest = inspected.entryBuffers.keys().next().value;
+        if (!oldest) break;
+        inspected.entryBuffers.delete(oldest);
+      }
+      inspected.entryBuffers.set(entryPath, extracted);
+    }
+    return extracted;
+  })();
+
+  trackInflight.set(inflightKey, job);
+  try {
+    return await job;
+  } finally {
+    trackInflight.delete(inflightKey);
+  }
+}
+
+/**
+ * Inspects a public Google Drive folder (and up to 1 level of subfolders) for all Video files.
+ */
+async function inspectDriveFolderVideos(
+  folderId: string,
+  folderLabel = '',
+  depth = 0
+): Promise<{
+  files: { name: string; folder: string; fileId: string; ext: string; thumbnailUrl?: string }[];
+  isPrivate: boolean;
+}> {
+  const url = `https://drive.google.com/embeddedfolderview?id=${folderId}#grid`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  let html = '';
+  let finalUrl = '';
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    finalUrl = res.url || '';
+    html = await res.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (
+    finalUrl.includes('accounts.google.com') ||
+    /accounts\.google\.com\/ServiceLogin|request access|sign in/i.test(html)
+  ) {
+    return { files: [], isPrivate: true };
+  }
+
+  const collected: {
+    name: string;
+    folder: string;
+    fileId: string;
+    ext: string;
+    thumbnailUrl?: string;
+  }[] = [];
+  const subfolders: { id: string; name: string }[] = [];
+
+  // Parse Google Drive embeddedfolderview entry blocks
+  const entryRegex = /id=["']entry-([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']entry-|<footer>|<\/body>|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = entryRegex.exec(html)) !== null) {
+    const entryId = match[1];
+    const block = match[2];
+    const titleMatch = block.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([^<]+)</i);
+    const rawName = titleMatch ? decodeHtmlEntities(titleMatch[1].trim()) : `Lesson_${entryId}`;
+    const isFolder = /\/folders\/|folderview/i.test(block);
+
+    if (isFolder) {
+      if (depth === 0 && subfolders.length < 10) {
+        subfolders.push({ id: entryId, name: rawName });
+      }
+      continue;
+    }
+
+    if (NON_VIDEO_EXT_REGEX.test(rawName)) {
+      continue;
+    }
+
+    // Extract Google Drive storage preview thumbnail if present in block
+    const thumbMatch = block.match(
+      /https:\/\/lh3\.googleusercontent\.com\/drive-storage\/[^"'\s<>]+/i
+    );
+    const thumbnailUrl = thumbMatch
+      ? decodeHtmlEntities(thumbMatch[0]).replace(/=s\d+$/, '=s480')
+      : undefined;
+
+    const extMatch = rawName.match(VIDEO_EXT_REGEX);
+    collected.push({
+      name: rawName,
+      folder: folderLabel,
+      fileId: entryId,
+      ext: extMatch ? extMatch[1].toLowerCase() : 'mp4',
+      thumbnailUrl,
+    });
+  }
+
+  if (depth === 0 && subfolders.length > 0) {
+    const subResults = await Promise.all(
+      subfolders.map((sf) =>
+        inspectDriveFolderVideos(sf.id, sf.name, 1).catch(() => ({ files: [], isPrivate: false }))
+      )
+    );
+    for (const sr of subResults) {
+      collected.push(...sr.files);
+    }
+  }
+
+  return { files: collected, isPrivate: false };
+}
+
+/**
+ * Inspects a public Google Drive folder (and up to 1 level of subfolders) for Audio files.
+ */
+async function inspectDriveFolderAudio(
+  folderId: string,
+  folderLabel = '',
+  depth = 0
+): Promise<{
+  files: { name: string; folder: string; fileId: string; ext: string }[];
+  isPrivate: boolean;
+}> {
+  const url = `https://drive.google.com/embeddedfolderview?id=${folderId}#list`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  let html = '';
+  let finalUrl = '';
+  try {
+    const res = await fetch(url, {
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    finalUrl = res.url || '';
+    html = await res.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+
+  if (
+    finalUrl.includes('accounts.google.com') ||
+    /accounts\.google\.com\/ServiceLogin|request access|sign in/i.test(html)
+  ) {
+    return { files: [], isPrivate: true };
+  }
+
+  const collected: { name: string; folder: string; fileId: string; ext: string }[] = [];
+  const subfolders: { id: string; name: string }[] = [];
+
+  const entryRegex =
+    /id=["']entry-([a-zA-Z0-9_-]+)["'][^>]*>([\s\S]*?)(?=<div[^>]+id=["']entry-|<footer>|<\/body>|$)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = entryRegex.exec(html)) !== null) {
+    const entryId = match[1];
+    const block = match[2];
+    const titleMatch = block.match(/class=["'][^"']*flip-entry-title[^"']*["'][^>]*>([^<]+)</i);
+    const rawName = titleMatch ? decodeHtmlEntities(titleMatch[1].trim()) : `Audio_${entryId}`;
+    const isFolder = /\/folders\/|folderview/i.test(block);
+
+    if (isFolder) {
+      if (depth === 0 && subfolders.length < 10) {
+        subfolders.push({ id: entryId, name: rawName });
+      }
+      continue;
+    }
+
+    const isNonAudio = /\.(pdf|zip|rar|7z|doc|docx|txt|xls|xlsx|ppt|pptx|jpg|jpeg|png|gif|mp4|mov|mkv|avi)$/i.test(
+      rawName
+    );
+    if (isNonAudio) continue;
+
+    const extMatch = rawName.match(AUDIO_EXT_REGEX);
+    collected.push({
+      name: rawName,
+      folder: folderLabel,
+      fileId: entryId,
+      ext: extMatch ? extMatch[1].toLowerCase() : 'mp3',
+    });
+  }
+
+  if (depth === 0 && subfolders.length > 0) {
+    const subResults = await Promise.all(
+      subfolders.map((sf) =>
+        inspectDriveFolderAudio(sf.id, sf.name, 1).catch(() => ({ files: [], isPrivate: false }))
+      )
+    );
+    for (const sr of subResults) {
+      collected.push(...sr.files);
+    }
+  }
+
+  return { files: collected, isPrivate: false };
+}
+
+async function getOrInspectVideoPack(rawUrl: string): Promise<CachedVideoPack> {
+  const cacheKey = getCanonicalCacheKey(rawUrl, 'video');
+  const existing = videoPackCache.get(cacheKey);
+  if (existing && Date.now() - existing.createdAt < CACHE_TTL_MS) {
+    return existing;
+  }
+
+  // 1. Google Drive Folder URL -> list all videos inside folder (+ subfolders)
+  const folderId = extractDriveFolderId(rawUrl);
+  if (folderId) {
+    const { files, isPrivate } = await inspectDriveFolderVideos(folderId);
+    if (isPrivate) {
+      return {
+        cacheKey,
+        sourceType: 'drive_folder',
+        totalVideos: 0,
+        videos: [],
+        errorCode: 'DRIVE_PRIVATE_OR_HTML',
+        message: 'මෙම Google Drive Folder එක "Anyone with the link" ලෙස Public Share කර නොමැත.',
+        createdAt: Date.now(),
+      };
+    }
+
+    files.sort((a, b) => naturalCollator.compare(`${a.folder}/${a.name}`, `${b.folder}/${b.name}`));
+    const videos: VideoPackItem[] = files.map((f, idx) => {
+      const fileUrl = `https://drive.google.com/file/d/${f.fileId}/view`;
+      return {
+        index: idx + 1,
+        name: f.name,
+        folder: f.folder,
+        ext: f.ext,
+        size: 0,
+        streamUrl: `/api/video-proxy?url=${encodeURIComponent(fileUrl)}`,
+        previewUrl: `https://drive.google.com/file/d/${f.fileId}/preview`,
+        downloadUrl: `https://drive.google.com/uc?export=download&id=${f.fileId}`,
+        thumbnailUrl: f.thumbnailUrl,
+      };
+    });
+
+    const packed: CachedVideoPack = {
+      cacheKey,
+      sourceType: 'drive_folder',
+      archiveName: 'Google Drive Video Folder',
+      totalVideos: videos.length,
+      videos,
+      createdAt: Date.now(),
+    };
+    videoPackCache.set(cacheKey, packed);
+    return packed;
+  }
+
+  // 2. YouTube Video or Playlist
+  if (/youtube\.com|youtu\.be/i.test(rawUrl)) {
+    const listMatch = rawUrl.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+    const vidMatch = rawUrl.match(/(?:v=|youtu\.be\/|embed\/|shorts\/)([a-zA-Z0-9_-]{6,})/);
+    const embedSrc = listMatch
+      ? `https://www.youtube.com/embed/videoseries?list=${listMatch[1]}`
+      : vidMatch
+      ? `https://www.youtube.com/embed/${vidMatch[1]}`
+      : rawUrl;
+
+    return {
+      cacheKey,
+      sourceType: 'youtube',
+      totalVideos: 1,
+      videos: [
+        {
+          index: 1,
+          name: listMatch ? 'YouTube 60-Lesson Video Playlist' : 'YouTube Video Lesson',
+          folder: '',
+          ext: 'youtube',
+          size: 0,
+          streamUrl: '',
+          previewUrl: embedSrc,
+          thumbnailUrl: vidMatch ? `https://i.ytimg.com/vi/${vidMatch[1]}/hqdefault.jpg` : undefined,
+        },
+      ],
+      createdAt: Date.now(),
+    };
+  }
+
+  // 3. Google Drive ZIP or Single Video File or Direct MP4
+  const inspectedArchive = await getOrInspectArchive(rawUrl, 'video');
+  if (inspectedArchive.isZip) {
+    const videos: VideoPackItem[] = inspectedArchive.tracks.map((t) => ({
+      index: t.index,
+      name: t.name,
+      folder: t.folder,
+      ext: t.ext,
+      size: t.size,
+      streamUrl: t.streamUrl,
+      downloadUrl: `${t.streamUrl}&download=1`,
+    }));
+
+    const packed: CachedVideoPack = {
+      cacheKey,
+      sourceType: 'zip',
+      archiveName: inspectedArchive.archiveName,
+      totalVideos: videos.length,
+      videos,
+      createdAt: Date.now(),
+    };
+    videoPackCache.set(cacheKey, packed);
+    return packed;
+  }
+
+  if (inspectedArchive.errorCode) {
+    return {
+      cacheKey,
       sourceType: 'single_video',
       totalVideos: 0,
       videos: [],
-      errorCode: 'UNAVAILABLE_VIDEO_API',
-    });
-  });
-
-  app.get('/api/video-proxy', async (req, res) => {
-    const rawUrl = String(req.query.url || '').trim();
-    if (!isSafeExternalUrl(rawUrl)) {
-      res.status(400).end();
-      return;
-    }
-    try {
-      const headers: Record<string, string> = {};
-      if (req.headers.range) headers.Range = String(req.headers.range);
-      const upstream = await fetch(rawUrl, { headers, redirect: 'follow' });
-      res.status(upstream.status);
-      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
-        const val = upstream.headers.get(h);
-        if (val) res.setHeader(h, val);
-      }
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      res.send(buf);
-    } catch {
-      res.status(502).end();
-    }
-  });
-
-  // --------------------------------------------------------------------------
-  // PayHere Endpoints
-  // --------------------------------------------------------------------------
-  app.post('/api/payhere/create-checkout-session', async (req, res) => {
-    const merchantId = (process.env.PAYHERE_MERCHANT_ID || '').trim();
-    const merchantSecret = (process.env.PAYHERE_MERCHANT_SECRET || '').trim();
-    if (!merchantId || !merchantSecret) {
-      res.json({ ok: false, error: 'PayHere merchant credentials not configured' });
-      return;
-    }
-
-    const body = (req.body || {}) as {
-      intentToken?: string;
-      packageTier?: string;
-      baseAmount?: number;
-      promoCode?: string;
-      fullName?: string;
-      whatsapp?: string;
-      email?: string;
-      nic?: string;
-      city?: string;
-      origin?: string;
+      errorCode: inspectedArchive.errorCode,
+      message: inspectedArchive.message,
+      createdAt: Date.now(),
     };
+  }
 
-    const promoCode = (body.promoCode || '').trim();
-    const tier = (body.packageTier || 'silver').trim();
-    let finalAmount = Number(body.baseAmount || 0);
-    let publisherId: string | null = null;
-    let originalAmount = finalAmount;
-    let discountAmount = 0;
-
-    if (promoCode) {
-      const { data: promoRes } = await supabase.rpc('validate_promo_code_for_checkout', {
-        p_promo_code: promoCode,
-        p_package_tier: tier,
-        p_base_price: finalAmount || null,
-      });
-      if (promoRes && promoRes.valid) {
-        finalAmount = Number(promoRes.final_amount ?? finalAmount);
-        originalAmount = Number(promoRes.original_amount ?? originalAmount);
-        discountAmount = Number(promoRes.discount_amount ?? 0);
-        publisherId = promoRes.publisher_id || null;
-      }
-    }
-
-    const orderId = `EPS_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const amountFormatted = finalAmount.toFixed(2);
-    const currency = 'LKR';
-    const secretMd5 = crypto.createHash('md5').update(merchantSecret).digest('hex').toUpperCase();
-    const hash = crypto
-      .createHash('md5')
-      .update(`${merchantId}${orderId}${amountFormatted}${currency}${secretMd5}`)
-      .digest('hex')
-      .toUpperCase();
-
-    if (body.intentToken) {
-      await supabase.rpc('register_payhere_checkout_intent', {
-        p_intent_token: body.intentToken,
-        p_full_name: body.fullName || 'EPS Student',
-        p_whatsapp: body.whatsapp || '',
-        p_email: body.email || null,
-        p_nic: body.nic || null,
-        p_city: body.city || null,
-        p_package_tier: tier,
-        p_amount: finalAmount,
-        p_link_id: 'dynamic_checkout',
-        p_link_title: `PayHere Checkout (${tier})`,
-        p_pay_id: null,
-        p_promo_code: promoCode || null,
-        p_publisher_id: publisherId,
-        p_original_amount: originalAmount,
-        p_discount_amount: discountAmount,
-      });
-    }
-
-    const origin = body.origin || process.env.APP_URL || `http://localhost:${PORT}`;
-    const isSandbox = (process.env.PAYHERE_ENV || 'live').toLowerCase() === 'sandbox';
-    const checkoutUrl = isSandbox
-      ? 'https://sandbox.payhere.lk/pay/checkout'
-      : 'https://www.payhere.lk/pay/checkout';
-
-    const nameParts = (body.fullName || 'EPS Student').trim().split(/\s+/);
-    const firstName = nameParts[0] || 'EPS';
-    const lastName = nameParts.slice(1).join(' ') || 'Student';
-
-    res.json({
-      ok: true,
-      mode: 'checkout_form',
-      checkoutUrl,
-      fields: {
-        merchant_id: merchantId,
-        return_url: `${origin}/thankyou`,
-        cancel_url: `${origin}/?payhere_cancelled=1`,
-        notify_url: `${origin}/api/payhere/notify`,
-        order_id: orderId,
-        items: `EPS Sri Lanka - ${tier.toUpperCase()}`,
-        currency,
-        amount: amountFormatted,
-        first_name: firstName,
-        last_name: lastName,
-        email: body.email || 'student@epssrilanka.lk',
-        phone: body.whatsapp || '',
-        address: body.city || 'Colombo',
-        city: body.city || 'Colombo',
-        country: 'Sri Lanka',
-        custom_1: body.intentToken || '',
-        custom_2: tier,
-        hash,
+  // Single Video file (Drive or Direct .mp4)
+  const driveId = extractDriveFileId(rawUrl);
+  return {
+    cacheKey,
+    sourceType: 'single_video',
+    archiveName: inspectedArchive.archiveName,
+    totalVideos: 1,
+    videos: [
+      {
+        index: 1,
+        name: inspectedArchive.archiveName || 'Video Lesson',
+        folder: '',
+        ext: (path.posix.extname(inspectedArchive.archiveName || '').replace('.', '') || 'mp4').toLowerCase(),
+        size: inspectedArchive.totalSize,
+        streamUrl: `/api/video-proxy?url=${encodeURIComponent(rawUrl)}`,
+        previewUrl: driveId ? `https://drive.google.com/file/d/${driveId}/preview` : undefined,
+        downloadUrl: driveId
+          ? `https://drive.google.com/uc?export=download&id=${driveId}`
+          : rawUrl,
       },
-    });
+    ],
+    createdAt: Date.now(),
+  };
+}
+
+async function createApp() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Enforce standard cross-browser security headers (preserving iframe preview compatibility)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    res.setHeader('X-DNS-Prefetch-Control', 'on');
+
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    const isHttps = req.secure || forwardedProto === 'https';
+    if (isHttps) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+      res.setHeader(
+        'Content-Security-Policy',
+        "base-uri 'self'; object-src 'none'; form-action 'self'; upgrade-insecure-requests"
+      );
+    }
+    next();
   });
 
-  app.post('/api/payhere/notify', async (req, res) => {
-    const payload = (req.body || {}) as Record<string, string>;
-    const merchantId = payload.merchant_id || '';
-    const orderId = payload.order_id || '';
-    const payhereAmount = payload.payhere_amount || '';
-    const payhereCurrency = payload.payhere_currency || '';
-    const statusCode = Number(payload.status_code);
-    const md5sig = (payload.md5sig || '').toUpperCase();
-    const merchantSecret = (process.env.PAYHERE_MERCHANT_SECRET || '').trim();
-
-    let verified = false;
-    if (merchantSecret && md5sig) {
-      const secretMd5 = crypto.createHash('md5').update(merchantSecret).digest('hex').toUpperCase();
-      const expected = crypto
-        .createHash('md5')
-        .update(`${merchantId}${orderId}${payhereAmount}${payhereCurrency}${statusCode}${secretMd5}`)
-        .digest('hex')
-        .toUpperCase();
-      verified = expected === md5sig;
-    }
-
-    await supabase.rpc('record_payhere_notification', {
-      p_merchant_id: merchantId,
-      p_order_id: orderId,
-      p_payment_id: payload.payment_id || null,
-      p_payhere_amount: payhereAmount ? Number(payhereAmount) : null,
-      p_payhere_currency: payhereCurrency || null,
-      p_status_code: Number.isFinite(statusCode) ? statusCode : null,
-      p_status_message: payload.status_message || null,
-      p_method: payload.method || null,
-      p_md5sig_verified: verified,
-      p_custom_1: payload.custom_1 || null,
-      p_custom_2: payload.custom_2 || null,
-      p_raw_payload: payload,
-    });
-
-    if (verified && statusCode === 2) {
-      await supabase.rpc('auto_activate_payhere_order', {
-        p_order_id: orderId,
-        p_payment_id: payload.payment_id || null,
-        p_intent_token: payload.custom_1 || null,
-      });
-    }
-
-    res.status(200).send('OK');
+  app.get('/favicon.ico', (_req, res) => {
+    res.redirect(301, '/favicon.svg');
   });
 
-  app.post('/api/payhere/verify-payment', async (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const orderId = String(body.orderId || '').trim();
-    const paymentId = String(body.paymentId || '').trim();
-    const intentToken = String(body.intentToken || '').trim();
+  // Serve pdf.js CMaps & Standard Fonts locally so Korean Hangul / CJK PDFs render 100% cleanly
+  app.use(
+    '/pdfjs/cmaps',
+    express.static(path.join(__dirname, 'node_modules/pdfjs-dist/cmaps'), {
+      maxAge: '7d',
+    })
+  );
+  app.use(
+    '/pdfjs/standard_fonts',
+    express.static(path.join(__dirname, 'node_modules/pdfjs-dist/standard_fonts'), {
+      maxAge: '7d',
+    })
+  );
 
-    if (orderId || paymentId) {
-      const { data } = await supabase.rpc('auto_activate_payhere_order', {
-        p_order_id: orderId || paymentId,
-        p_payment_id: paymentId || null,
-        p_intent_token: intentToken || null,
-        p_full_name: body.fullName ? String(body.fullName) : null,
-        p_whatsapp: body.whatsapp ? String(body.whatsapp) : null,
-        p_email: body.email ? String(body.email) : null,
-        p_nic: body.nic ? String(body.nic) : null,
-        p_city: body.city ? String(body.city) : null,
-        p_package_tier: body.packageTier ? String(body.packageTier) : null,
-        p_amount: typeof body.amount === 'number' ? body.amount : null,
-      });
-      if (data && typeof data === 'object' && (data as { activated?: boolean }).activated) {
-        res.json(data);
-        return;
-      }
-    }
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
 
-    if (intentToken) {
-      const { data } = await supabase.rpc('verify_payhere_intent_status_and_activate', {
-        p_intent_token: intentToken,
-        p_whatsapp: body.whatsapp ? String(body.whatsapp) : null,
-        p_email: body.email ? String(body.email) : null,
+  // PayHere Notify URL endpoints (/api/payhere/notify and alias /notify)
+  const payHereParsers = [express.urlencoded({ extended: false }), express.json()];
+  const handlePayHereNotify = async (req: express.Request, res: express.Response) => {
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      res.status(200).json({
+        ok: true,
+        service: 'EPS Sri Lanka PayHere Notify Endpoint',
+        method: 'POST',
+        status: 'ready',
       });
-      res.json(data || { success: false, activated: false });
       return;
     }
 
-    res.json({ success: false, activated: false, reason: 'VERIFICATION_REQUIRED' });
-  });
-
-  app.post('/api/payhere/merchant-api', async (req, res) => {
-    const authHeader = req.headers.authorization || '';
-    const adminToken = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (!adminToken) {
-      res.status(401).json({ ok: false, error: 'Missing admin session token' });
+    if (req.method !== 'POST') {
+      res.status(405).json({ ok: false, error: 'Method not allowed' });
       return;
     }
 
-    const { data: verifyRes } = await supabase.rpc('verify_admin_payment_token', {
-      p_admin_token: adminToken,
-    });
-    if (!verifyRes?.valid) {
-      res.status(401).json({ ok: false, error: 'Admin session expired or invalid' });
-      return;
-    }
-
-    const { action, orderId, paymentId } = (req.body || {}) as {
-      action?: string;
-      orderId?: string;
-      paymentId?: string;
+    const payhereEnv = {
+      PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+      PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+      PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+      PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+      PAYHERE_ENV: process.env.PAYHERE_ENV,
+      VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+      SUPABASE_URL: process.env.SUPABASE_URL,
+      VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+      SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
     };
 
     try {
-      const { token, baseUrl } = await getPayHereAccessToken();
-      if (action === 'search' || action === 'verify') {
-        const ref = (orderId || paymentId || '').trim();
-        const searchRes = await fetch(
-          `${baseUrl}/payment/search?order_id=${encodeURIComponent(ref)}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        const json = await searchRes.json().catch(() => ({}));
-        res.json({ ok: searchRes.ok, data: json });
+      const rawBody =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = await processPayHereNotification(rawBody, payhereEnv);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ ok: false, error: 'Internal notification handler error' });
+    }
+  };
+
+  app.all('/api/payhere/notify', payHereParsers, handlePayHereNotify);
+  app.all('/notify', payHereParsers, handlePayHereNotify);
+
+  app.post(
+    '/api/payhere/verify-payment',
+    payHereParsers,
+    async (req: express.Request, res: express.Response) => {
+      try {
+        const rawBody =
+          req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+        const result = await verifyPayHerePaymentAndActivate(rawBody, {
+          PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+          PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+          PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+          PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+          PAYHERE_ENV: process.env.PAYHERE_ENV,
+          VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+          SUPABASE_URL: process.env.SUPABASE_URL,
+          VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+          SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(result.status).json(result.body);
+      } catch {
+        res.status(500).json({ ok: false, error: 'Failed to verify PayHere payment' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/payhere/merchant-api',
+    express.json(),
+    async (req: express.Request, res: express.Response) => {
+    try {
+      const authHeader = req.headers.authorization || '';
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : '';
+      const rawBody =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = await handleAdminPayHereMerchantApi(rawBody, bearerToken, {
+        PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+        PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+        PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+        PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+        PAYHERE_ENV: process.env.PAYHERE_ENV,
+        VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+        SUPABASE_URL: process.env.SUPABASE_URL,
+        VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+        SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+        SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ ok: false, error: 'PayHere Merchant API proxy error' });
+    }
+  });
+
+  app.post(
+    '/api/payhere/create-checkout-session',
+    payHereParsers,
+    async (req: express.Request, res: express.Response) => {
+      try {
+        const rawBody =
+          req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+        const result = await createPayHereCheckoutSession(rawBody, {
+          PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+          PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+          PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+          PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+          PAYHERE_ENV: process.env.PAYHERE_ENV,
+          VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+          SUPABASE_URL: process.env.SUPABASE_URL,
+          VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+          SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(result.status).json(result.body);
+      } catch {
+        res.status(500).json({ ok: false, error: 'Failed to create PayHere checkout session' });
+      }
+    }
+  );
+
+  // 1. Inspect Google Drive ZIP, Drive Folder, or direct ZIP archive via HTTP Range (Audio Clips)
+  app.get('/api/zip-tracks', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const forceRefresh = req.query.refresh === '1';
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).json({
+        isZip: false,
+        errorCode: 'INVALID_URL',
+        message: 'වලංගු නොවන URL එකකි.',
+      });
+      return;
+    }
+
+    try {
+      const folderId = extractDriveFolderId(rawUrl);
+      if (folderId) {
+        const { files, isPrivate } = await inspectDriveFolderAudio(folderId);
+        if (isPrivate) {
+          res.json({
+            isZip: false,
+            errorCode: 'DRIVE_PRIVATE_OR_HTML',
+            message: 'මෙම Google Drive Folder එක "Anyone with the link" ලෙස Public Share කර නොමැත.',
+          });
+          return;
+        }
+        files.sort((a, b) => naturalCollator.compare(`${a.folder}/${a.name}`, `${b.folder}/${b.name}`));
+        const tracks: ZipTrackMeta[] = files.map((f, idx) => {
+          const fileUrl = `https://drive.google.com/file/d/${f.fileId}/view`;
+          return {
+            index: idx + 1,
+            name: repairMojibakeTrackLabel(f.name),
+            folder: repairMojibakeTrackLabel(f.folder),
+            path: f.fileId,
+            ext: f.ext,
+            size: 0,
+            streamUrl: `/api/audio-proxy?url=${encodeURIComponent(fileUrl)}`,
+          };
+        });
+        res.json({
+          isZip: tracks.length > 0,
+          sourceType: 'drive_folder',
+          archiveName: 'Google Drive Audio Folder',
+          totalTracks: tracks.length,
+          tracks,
+        });
         return;
       }
-      res.json({ ok: false, error: `Unsupported action: ${action || 'unknown'}` });
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error: err instanceof Error ? err.message : 'PayHere Merchant API error',
+
+      const inspected = await getOrInspectArchive(rawUrl, 'audio', forceRefresh);
+      res.json({
+        isZip: inspected.isZip,
+        archiveName: inspected.archiveName,
+        totalTracks: inspected.tracks.length,
+        tracks: inspected.tracks,
+        errorCode: inspected.errorCode,
+        message: inspected.message,
+      });
+    } catch {
+      res.json({
+        isZip: false,
+        errorCode: 'FETCH_FAILED',
+        message:
+          'ZIP ගොනුව කියවීමේදී දෝෂයක් ඇතිවිය. Google Drive ගොනුව "Anyone with the link" ලෙස Share කර ඇත්දැයි පරීක්ෂා කරන්න.',
       });
     }
   });
 
-  // --------------------------------------------------------------------------
-  // Authoritative Support Chat Engine (WebSocket + HTTP REST + Supabase)
-  // --------------------------------------------------------------------------
-  type ChatWs = WebSocket & {
-    isAlive?: boolean;
-    chatRole?: 'student' | 'admin';
-    studentId?: string;
-    adminId?: string;
-  };
+  // 2. Stream single Audio track from ZIP with HTTP 206 Range support & auto Drive session refresh
+  app.get('/api/zip-track', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const entryQuery = typeof req.query.entry === 'string' ? req.query.entry : '';
+    const idxQuery = req.query.idx ? Number(req.query.idx) : NaN;
+    const forceDownload = req.query.download === '1';
+    const forceRefresh = req.query.refresh === '1';
 
-  const studentSockets = new Map<string, Set<ChatWs>>();
-  const adminSockets = new Set<ChatWs>();
-  let adminLastSeenAt = new Date().toISOString();
+    if (!rawUrl || (!entryQuery && Number.isNaN(idxQuery)) || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).send('Invalid track request');
+      return;
+    }
 
-  const isAdminOnlineNow = () => adminSockets.size > 0;
-  const isStudentOnlineNow = (studentId: string) => (studentSockets.get(studentId)?.size || 0) > 0;
-
-  const sendWsJson = (ws: WebSocket, payload: unknown) => {
-    if (ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(JSON.stringify(payload));
-      } catch {
-        // Ignore closed socket writes
+    try {
+      const inspected = await getOrInspectArchive(rawUrl, 'audio', forceRefresh);
+      if (!inspected.isZip) {
+        res.status(404).send('Archive not found');
+        return;
       }
-    }
-  };
 
-  const broadcastToAdmins = (payload: unknown) => {
-    for (const sock of adminSockets) {
-      sendWsJson(sock, payload);
-    }
-  };
-
-  const broadcastToStudent = (studentId: string, payload: unknown) => {
-    const sockets = studentSockets.get(studentId);
-    if (!sockets) return;
-    for (const sock of sockets) {
-      sendWsJson(sock, payload);
-    }
-  };
-
-  const mapChatSessionRow = (row: Record<string, unknown>) => {
-    const sId = String(row.student_id);
-    const liveOnline = isStudentOnlineNow(sId);
-    return {
-      id: String(row.id),
-      studentId: sId,
-      studentName: String(row.student_name || 'Student'),
-      studentUsername: String(row.student_username || ''),
-      studentEmail: row.student_email ? String(row.student_email) : undefined,
-      studentWhatsapp: row.student_whatsapp ? String(row.student_whatsapp) : undefined,
-      studentPackageTier: String(row.student_package_tier || 'silver'),
-      hasVideoPackageAccess: Boolean(row.has_video_package),
-      status: row.status === 'ended' ? ('ended' as const) : ('active' as const),
-      startedAt: String(row.started_at || new Date().toISOString()),
-      endedAt: row.ended_at ? String(row.ended_at) : undefined,
-      endedBy:
-        row.ended_by === 'student' || row.ended_by === 'admin'
-          ? (row.ended_by as 'student' | 'admin')
-          : undefined,
-      studentOnline: liveOnline || Boolean(row.student_is_online),
-      studentLastSeenAt: String(row.student_last_seen_at || row.started_at || new Date().toISOString()),
-      adminOnline: isAdminOnlineNow() || Boolean(row.admin_is_online),
-      adminLastSeenAt: String(row.admin_last_seen_at || adminLastSeenAt),
-      unreadForAdmin: Number(row.unread_for_admin || 0),
-      unreadForStudent: Number(row.unread_for_student || 0),
-      lastMessageText: row.last_message_text ? String(row.last_message_text) : undefined,
-      lastMessageAt: row.last_message_at ? String(row.last_message_at) : undefined,
-    };
-  };
-
-  const mapChatMessageRow = (row: Record<string, unknown>) => {
-    let parsedText = String(row.message || '');
-    let attName = row.attachment_name ? String(row.attachment_name) : undefined;
-    let attType = row.attachment_type ? String(row.attachment_type) : undefined;
-    let attData = row.attachment_data ? String(row.attachment_data) : undefined;
-    if (!attData && parsedText.startsWith('__EPS_ATT__')) {
-      try {
-        const packed = JSON.parse(parsedText.slice('__EPS_ATT__'.length));
-        parsedText = String(packed.t || '');
-        attName = packed.n ? String(packed.n) : undefined;
-        attType = packed.y ? String(packed.y) : undefined;
-        attData = packed.d ? String(packed.d) : undefined;
-      } catch {
-        // Ignore malformed packed payload
-      }
-    }
-    return {
-      id: String(row.id),
-      sessionId: String(row.session_id),
-      senderRole: row.sender_role === 'admin' ? ('admin' as const) : ('student' as const),
-      senderId: String(row.sender_id || ''),
-      senderName: String(row.sender_name || ''),
-      message: parsedText,
-      attachmentName: attName,
-      attachmentType: attType,
-      attachmentData: attData,
-      status: String(row.delivery_status || 'sent') as 'sent' | 'delivered' | 'read',
-      createdAt: String(row.created_at || new Date().toISOString()),
-      deliveredAt: row.delivered_at ? String(row.delivered_at) : undefined,
-      readAt: row.read_at ? String(row.read_at) : undefined,
-    };
-  };
-
-  const mapChatFeedbackRow = (f: Record<string, unknown>) => ({
-    id: String(f.id),
-    sessionId: String(f.session_id),
-    studentId: String(f.student_id),
-    studentName: String(f.student_name || 'Student'),
-    studentUsername: String(f.student_username || ''),
-    studentPackageTier: String(f.student_package_tier || 'silver'),
-    rating: typeof f.rating === 'number' ? f.rating : null,
-    feedbackText: f.feedback_text ? String(f.feedback_text) : undefined,
-    skipped: Boolean(f.skipped),
-    createdAt: String(f.created_at || new Date().toISOString()),
-  });
-
-  const getAdminPresencePayload = () => ({
-    isOnline: isAdminOnlineNow(),
-    lastSeenAt: adminLastSeenAt,
-  });
-
-  const fetchStudentChatState = async (studentId: string) => {
-    const { data: sessRows } = await supabase
-      .from('support_chat_sessions')
-      .select('*')
-      .eq('student_id', studentId)
-      .eq('status', 'active')
-      .order('started_at', { ascending: false })
-      .limit(1);
-
-    const row = Array.isArray(sessRows) && sessRows[0] ? (sessRows[0] as Record<string, unknown>) : null;
-    if (!row) {
-      return { session: null, messages: [] as ReturnType<typeof mapChatMessageRow>[] };
-    }
-    const session = mapChatSessionRow(row);
-    const { data: msgRows } = await supabase
-      .from('support_chat_messages')
-      .select('*')
-      .eq('session_id', session.id)
-      .order('created_at', { ascending: true });
-
-    const messages = Array.isArray(msgRows)
-      ? msgRows.map((m) => mapChatMessageRow(m as Record<string, unknown>))
-      : [];
-    return { session, messages };
-  };
-
-  const openOrCreateStudentChatSession = async (studentId: string) => {
-    const existing = await fetchStudentChatState(studentId);
-    if (existing.session) {
-      return existing;
-    }
-
-    const { data: studentRow } = await supabase
-      .from('students')
-      .select('id, name, username, email, whatsapp, package_tier, video_package_active')
-      .eq('id', studentId)
-      .maybeSingle();
-
-    const nowIso = new Date().toISOString();
-    const newId = `chat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    const insertPayload = {
-      id: newId,
-      student_id: studentId,
-      student_name: String(studentRow?.name || 'EPS Student'),
-      student_username: String(studentRow?.username || studentId),
-      student_email: studentRow?.email ? String(studentRow.email) : null,
-      student_whatsapp: studentRow?.whatsapp ? String(studentRow.whatsapp) : null,
-      student_package_tier: String(studentRow?.package_tier || 'silver'),
-      has_video_package: Boolean(studentRow?.video_package_active),
-      status: 'active',
-      started_at: nowIso,
-      student_is_online: isStudentOnlineNow(studentId) || true,
-      student_last_seen_at: nowIso,
-      admin_is_online: isAdminOnlineNow(),
-      admin_last_seen_at: adminLastSeenAt,
-      unread_for_admin: 0,
-      unread_for_student: 0,
-    };
-
-    const { data: createdRow, error } = await supabase
-      .from('support_chat_sessions')
-      .upsert(insertPayload)
-      .select('*')
-      .maybeSingle();
-
-    if (error) {
-      const retry = await fetchStudentChatState(studentId);
-      if (retry.session) return retry;
-      throw new Error(error.message || 'Failed to open chat session');
-    }
-
-    const session = mapChatSessionRow((createdRow || insertPayload) as Record<string, unknown>);
-    broadcastToAdmins({ type: 'session:updated', session });
-    return { session, messages: [] as ReturnType<typeof mapChatMessageRow>[] };
-  };
-
-  const insertAndBroadcastChatMessage = async (params: {
-    id?: string;
-    sessionId?: string;
-    senderRole: 'student' | 'admin';
-    studentId?: string;
-    senderId?: string;
-    senderName?: string;
-    message?: string;
-    attachmentName?: string;
-    attachmentType?: string;
-    attachmentData?: string;
-  }) => {
-    const cleanText = String(params.message || '').trim().slice(0, 2000);
-    const hasAtt = Boolean(params.attachmentData || params.attachmentName);
-    if (!cleanText && !hasAtt) {
-      throw new Error('Empty message');
-    }
-
-    let sessionRow: Record<string, unknown> | null = null;
-    if (params.sessionId) {
-      const { data } = await supabase
-        .from('support_chat_sessions')
-        .select('*')
-        .eq('id', params.sessionId)
-        .eq('status', 'active')
-        .maybeSingle();
-      if (data) sessionRow = data as Record<string, unknown>;
-    }
-
-    if (!sessionRow && params.senderRole === 'student' && params.studentId) {
-      const opened = await openOrCreateStudentChatSession(params.studentId);
-      const { data: refetch } = await supabase
-        .from('support_chat_sessions')
-        .select('*')
-        .eq('id', opened.session.id)
-        .maybeSingle();
-      sessionRow = (refetch || null) as Record<string, unknown> | null;
-    }
-
-    if (!sessionRow) {
-      throw new Error('Active support chat session not found');
-    }
-
-    const activeSessionId = String(sessionRow.id);
-    const activeStudentId = String(sessionRow.student_id);
-    const msgId =
-      params.id && String(params.id).trim()
-        ? String(params.id).trim()
-        : `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-
-    // Idempotency: if this message ID already exists (HTTP + WS retry), return existing without duplicating
-    const { data: existingMsgRow } = await supabase
-      .from('support_chat_messages')
-      .select('*')
-      .eq('id', msgId)
-      .maybeSingle();
-
-    if (existingMsgRow) {
-      const existingMsg = mapChatMessageRow(existingMsgRow as Record<string, unknown>);
-      const existingSess = mapChatSessionRow(sessionRow);
-      return { message: existingMsg, session: existingSess };
-    }
-
-    const nowIso = new Date().toISOString();
-    const recipientOnline =
-      params.senderRole === 'student' ? isAdminOnlineNow() : isStudentOnlineNow(activeStudentId);
-    const deliveryStatus = recipientOnline ? 'delivered' : 'sent';
-    const finalMessageText =
-      cleanText || (params.attachmentName ? `📎 ${params.attachmentName}` : 'Attachment');
-
-    const senderId =
-      params.senderId || (params.senderRole === 'student' ? activeStudentId : 'admin_master');
-    const senderName =
-      params.senderName ||
-      (params.senderRole === 'student'
-        ? String(sessionRow.student_name || 'Student')
-        : 'EPS Sri Lanka Support');
-
-    const { error: insErr } = await supabase.from('support_chat_messages').insert({
-      id: msgId,
-      session_id: activeSessionId,
-      sender_role: params.senderRole,
-      sender_id: senderId,
-      sender_name: senderName,
-      message: finalMessageText,
-      attachment_name: params.attachmentName || null,
-      attachment_type: params.attachmentType || null,
-      attachment_data: params.attachmentData || null,
-      delivery_status: deliveryStatus,
-      created_at: nowIso,
-      delivered_at: recipientOnline ? nowIso : null,
-    });
-
-    if (insErr) {
-      // Handle race condition duplicate primary key cleanly
-      const { data: raceRow } = await supabase
-        .from('support_chat_messages')
-        .select('*')
-        .eq('id', msgId)
-        .maybeSingle();
-      if (raceRow) {
-        return {
-          message: mapChatMessageRow(raceRow as Record<string, unknown>),
-          session: mapChatSessionRow(sessionRow),
-        };
-      }
-      throw new Error(insErr.message || 'Failed to save message');
-    }
-
-    const sessionUpdate: Record<string, unknown> = {
-      last_message_text: finalMessageText,
-      last_message_at: nowIso,
-    };
-    if (params.senderRole === 'student') {
-      sessionUpdate.student_is_online = true;
-      sessionUpdate.student_last_seen_at = nowIso;
-      sessionUpdate.unread_for_admin = Number(sessionRow.unread_for_admin || 0) + 1;
-    } else {
-      sessionUpdate.admin_is_online = true;
-      sessionUpdate.admin_last_seen_at = nowIso;
-      adminLastSeenAt = nowIso;
-      sessionUpdate.unread_for_student = Number(sessionRow.unread_for_student || 0) + 1;
-    }
-
-    const { data: updatedSessRow } = await supabase
-      .from('support_chat_sessions')
-      .update(sessionUpdate)
-      .eq('id', activeSessionId)
-      .select('*')
-      .maybeSingle();
-
-    const session = mapChatSessionRow((updatedSessRow || { ...sessionRow, ...sessionUpdate }) as Record<string, unknown>);
-    const message = {
-      id: msgId,
-      sessionId: activeSessionId,
-      senderRole: params.senderRole,
-      senderId,
-      senderName,
-      message: finalMessageText,
-      attachmentName: params.attachmentName,
-      attachmentType: params.attachmentType,
-      attachmentData: params.attachmentData,
-      status: deliveryStatus as 'sent' | 'delivered' | 'read',
-      createdAt: nowIso,
-      deliveredAt: recipientOnline ? nowIso : undefined,
-    };
-
-    const eventPayload = {
-      type: 'message:new',
-      message,
-      session,
-      notifyPriority: params.senderRole === 'student' && session.studentPackageTier === 'premium',
-    };
-
-    broadcastToAdmins(eventPayload);
-    broadcastToStudent(session.studentId, eventPayload);
-
-    return { message, session };
-  };
-
-  const markChatSessionRead = async (sessionId: string, readerRole: 'student' | 'admin') => {
-    const nowIso = new Date().toISOString();
-    const targetSenderRole = readerRole === 'admin' ? 'student' : 'admin';
-
-    const { data: updatedMsgs } = await supabase
-      .from('support_chat_messages')
-      .update({ delivery_status: 'read', read_at: nowIso })
-      .eq('session_id', sessionId)
-      .eq('sender_role', targetSenderRole)
-      .neq('delivery_status', 'read')
-      .select('id');
-
-    const { data: updatedSess } = await supabase
-      .from('support_chat_sessions')
-      .update(readerRole === 'admin' ? { unread_for_admin: 0 } : { unread_for_student: 0 })
-      .eq('id', sessionId)
-      .select('*')
-      .maybeSingle();
-
-    if (updatedSess) {
-      const session = mapChatSessionRow(updatedSess as Record<string, unknown>);
-      const messageIds = Array.isArray(updatedMsgs)
-        ? updatedMsgs.map((m) => String((m as { id: string }).id))
-        : [];
-      const payload = {
-        type: 'messages:read',
-        sessionId,
-        readerRole,
-        readAt: nowIso,
-        messageIds,
-        session,
-      };
-      broadcastToAdmins(payload);
-      broadcastToStudent(session.studentId, payload);
-    }
-  };
-
-  const endSupportChatSession = async (sessionId: string) => {
-    const { data: sessRow } = await supabase
-      .from('support_chat_sessions')
-      .select('*')
-      .eq('id', sessionId)
-      .maybeSingle();
-
-    const { data: msgRows } = await supabase
-      .from('support_chat_messages')
-      .select('attachment_data')
-      .eq('session_id', sessionId);
-
-    if (Array.isArray(msgRows)) {
-      const storagePaths: string[] = [];
-      for (const r of msgRows as Array<{ attachment_data?: string | null }>) {
-        const val = r.attachment_data || '';
-        const match = val.match(/\/storage\/v1\/object\/public\/payment-slips\/(.+)$/);
-        if (match?.[1]) {
-          storagePaths.push(decodeURIComponent(match[1].split('?')[0]));
+      let resolvedEntryPath = entryQuery;
+      if (!resolvedEntryPath || (inspected.rangeEntries && !inspected.rangeEntries.has(resolvedEntryPath))) {
+        if (!Number.isNaN(idxQuery) && idxQuery >= 1 && idxQuery <= inspected.tracks.length) {
+          resolvedEntryPath = inspected.tracks[idxQuery - 1].path;
         }
       }
-      if (storagePaths.length > 0) {
-        await supabase.storage.from('payment-slips').remove(Array.from(new Set(storagePaths)));
-      }
-    }
 
-    await supabase.from('support_chat_messages').delete().eq('session_id', sessionId);
-
-    const nowIso = new Date().toISOString();
-    const { data: endedRow } = await supabase
-      .from('support_chat_sessions')
-      .update({
-        status: 'ended',
-        ended_at: nowIso,
-        ended_by: 'admin',
-        unread_for_admin: 0,
-        unread_for_student: 0,
-        last_message_text: null,
-      })
-      .eq('id', sessionId)
-      .select('*')
-      .maybeSingle();
-
-    const session = endedRow
-      ? mapChatSessionRow(endedRow as Record<string, unknown>)
-      : sessRow
-      ? mapChatSessionRow({ ...(sessRow as Record<string, unknown>), status: 'ended', ended_at: nowIso })
-      : null;
-
-    const payload = { type: 'session:ended', sessionId, session };
-    broadcastToAdmins(payload);
-    if (session?.studentId) {
-      broadcastToStudent(session.studentId, payload);
-    }
-  };
-
-  const submitSupportChatFeedback = async (params: {
-    sessionId: string;
-    studentId: string;
-    rating: number | null;
-    feedbackText?: string;
-    skipped: boolean;
-  }) => {
-    const { data: studentRow } = await supabase
-      .from('students')
-      .select('name, username, package_tier')
-      .eq('id', params.studentId)
-      .maybeSingle();
-
-    const fbRow = {
-      id: `chatfb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      session_id: params.sessionId,
-      student_id: params.studentId,
-      student_name: String(studentRow?.name || 'EPS Student'),
-      student_username: String(studentRow?.username || params.studentId),
-      student_package_tier: String(studentRow?.package_tier || 'silver'),
-      rating: params.skipped ? null : params.rating,
-      feedback_text: params.skipped ? null : params.feedbackText || null,
-      skipped: params.skipped,
-      created_at: new Date().toISOString(),
-    };
-
-    await supabase.from('support_chat_feedback').insert(fbRow);
-    const feedback = mapChatFeedbackRow(fbRow);
-    broadcastToStudent(params.studentId, { type: 'feedback:ack', sessionId: params.sessionId });
-    broadcastToAdmins({ type: 'feedback:new', feedback });
-    return feedback;
-  };
-
-  const getAdminChatBootstrap = async () => {
-    const [sessRes, msgRes, fbRes] = await Promise.all([
-      supabase
-        .from('support_chat_sessions')
-        .select('*')
-        .eq('status', 'active')
-        .order('last_message_at', { ascending: false, nullsFirst: false })
-        .order('started_at', { ascending: false }),
-      supabase.from('support_chat_messages').select('*').order('created_at', { ascending: true }),
-      supabase
-        .from('support_chat_feedback')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(100),
-    ]);
-
-    const sessions = Array.isArray(sessRes.data)
-      ? sessRes.data.map((r) => mapChatSessionRow(r as Record<string, unknown>))
-      : [];
-    const activeIds = new Set(sessions.map((s) => s.id));
-    const messagesBySession: Record<string, ReturnType<typeof mapChatMessageRow>[]> = {};
-
-    if (Array.isArray(msgRes.data)) {
-      for (const raw of msgRes.data) {
-        const m = mapChatMessageRow(raw as Record<string, unknown>);
-        if (!activeIds.has(m.sessionId)) continue;
-        if (!messagesBySession[m.sessionId]) messagesBySession[m.sessionId] = [];
-        messagesBySession[m.sessionId].push(m);
-      }
-    }
-
-    const feedbackList = Array.isArray(fbRes.data)
-      ? fbRes.data.map((f) => mapChatFeedbackRow(f as Record<string, unknown>))
-      : [];
-
-    const studentsPresence: Record<string, { isOnline: boolean; lastSeenAt: string }> = {};
-    for (const s of sessions) {
-      studentsPresence[s.studentId] = {
-        isOnline: isStudentOnlineNow(s.studentId) || s.studentOnline,
-        lastSeenAt: s.studentLastSeenAt,
-      };
-    }
-
-    return { sessions, messagesBySession, feedbackList, studentsPresence };
-  };
-
-  // HTTP REST Support Chat Endpoints (Authoritative & synced live to WebSockets)
-  app.get('/api/chat/student/:studentId', async (req, res) => {
-    try {
-      const studentId = String(req.params.studentId || '').trim();
-      if (!studentId) {
-        res.status(400).json({ ok: false, error: 'Missing studentId' });
+      if (!resolvedEntryPath) {
+        res.status(404).send('Audio clip not found inside ZIP');
         return;
       }
-      const state = await fetchStudentChatState(studentId);
+
+      const audioBuffer = await extractTrackBufferFromCache(inspected, resolvedEntryPath);
+      if (!audioBuffer) {
+        res.status(404).send('Audio clip not found inside ZIP');
+        return;
+      }
+
+      const ext = (path.posix.extname(resolvedEntryPath).replace('.', '') || 'mp3').toLowerCase();
+      const mimeType = getMediaMimeType(ext);
+      const totalLength = audioBuffer.length;
+      const baseFilename = path.posix.basename(resolvedEntryPath);
+
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', forceRefresh ? 'no-store' : 'public, max-age=3600');
+      if (forceDownload) {
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename*=UTF-8''${encodeURIComponent(baseFilename)}`
+        );
+      }
+
+      const rangeHeader = req.headers.range;
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+        if (match) {
+          let start = 0;
+          let end = totalLength - 1;
+          if (!match[1] && match[2]) {
+            const suffixLen = parseInt(match[2], 10);
+            start = Math.max(0, totalLength - suffixLen);
+          } else {
+            start = match[1] ? parseInt(match[1], 10) : 0;
+            end = match[2] ? Math.min(parseInt(match[2], 10), totalLength - 1) : totalLength - 1;
+          }
+          if (start >= totalLength || start > end) {
+            res.status(416).setHeader('Content-Range', `bytes */${totalLength}`).end();
+            return;
+          }
+          const chunk = audioBuffer.subarray(start, end + 1);
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLength}`);
+          res.setHeader('Content-Length', chunk.length);
+          res.end(chunk);
+          return;
+        }
+      }
+
+      res.status(200);
+      res.setHeader('Content-Length', totalLength);
+      res.end(audioBuffer);
+    } catch {
+      res.status(500).send('Failed to stream audio clip from ZIP');
+    }
+  });
+
+  // 2b. Single Audio File HTTP Range Proxy (with iOS Safari 206 Range probe support & ?download=1)
+  app.all('/api/audio-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const forceDownload = req.query.download === '1';
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).send('Invalid Audio URL');
+      return;
+    }
+
+    try {
+      const rangeHeader = req.headers.range;
+      let meta = await resolveRemoteMeta(rawUrl, req.query.refresh === '1');
+      const mimeType = sniffMediaMimeFromHead(
+        meta.headBytes,
+        meta.contentType,
+        meta.filename,
+        'audio'
+      );
+      const safeName = meta.filename || 'EPS_Listening_Audio.mp3';
+
+      const fetchAudioUpstream = (m: ResolvedRemoteMeta) =>
+        fetch(m.directUrl, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          redirect: 'follow',
+          headers: {
+            'User-Agent': BROWSER_UA,
+            ...(rangeHeader ? { Range: rangeHeader } : {}),
+            ...(m.cookieJar ? { Cookie: m.cookieJar } : {}),
+          },
+        });
+
+      let upstream = await fetchAudioUpstream(meta);
+      let upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (upstream.status === 401 || upstream.status === 403 || upstreamCt.includes('text/html')) {
+        await upstream.body?.cancel().catch(() => {});
+        meta = await resolveRemoteMeta(rawUrl, true);
+        upstream = await fetchAudioUpstream(meta);
+        upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      }
+
+      if (upstreamCt.includes('text/html') || (!upstream.ok && upstream.status !== 206)) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(502).send('Google Drive audio unavailable');
+        return;
+      }
+
+      const upstreamLen = upstream.headers.get('content-length');
+      const upstreamRange = upstream.headers.get('content-range');
+
+      // iOS Safari REQUIRES HTTP 206 when sending Range: bytes=0-1
+      if (rangeHeader && upstream.status === 200 && upstream.body && req.method !== 'HEAD') {
+        const rm = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        const start = rm ? parseInt(rm[1], 10) : 0;
+        const reqEnd = rm && rm[2] ? parseInt(rm[2], 10) : start;
+        if (start === 0 && reqEnd <= 65536) {
+          const reader = upstream.body.getReader();
+          const chunks: Buffer[] = [];
+          let got = 0;
+          const targetLen = reqEnd + 1;
+          while (got < targetLen) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            chunks.push(Buffer.from(value));
+            got += value.length;
+          }
+          await reader.cancel().catch(() => {});
+          const slice = Buffer.concat(chunks).subarray(0, targetLen);
+          const totalLabel = upstreamLen || (meta.totalSize > 0 ? String(meta.totalSize) : '*');
+          res.status(206);
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Range', `bytes 0-${Math.max(0, slice.length - 1)}/${totalLabel}`);
+          res.setHeader('Content-Length', slice.length);
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.end(slice);
+          return;
+        }
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (forceDownload) {
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename*=UTF-8''${encodeURIComponent(safeName)}`
+        );
+      }
+      if (upstreamLen) res.setHeader('Content-Length', upstreamLen);
+      if (upstreamRange) res.setHeader('Content-Range', upstreamRange);
+
+      if (req.method === 'HEAD' || !upstream.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as unknown as import('stream/web').ReadableStream
+      );
+      req.on('close', () => nodeStream.destroy());
+      await pipeline(nodeStream, res).catch(() => {});
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).send('Failed to stream audio');
+      }
+    }
+  });
+
+  // 3. Inspect Video Package (Google Drive Folder, Google Drive ZIP, Single Video, or YouTube)
+  app.get('/api/video-pack', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).json({
+        sourceType: 'single_video',
+        totalVideos: 0,
+        videos: [],
+        errorCode: 'INVALID_URL',
+        message: 'වලංගු නොවන වීඩියෝ URL එකකි.',
+      });
+      return;
+    }
+
+    try {
+      const pack = await getOrInspectVideoPack(rawUrl);
+      res.json({
+        sourceType: pack.sourceType,
+        archiveName: pack.archiveName,
+        totalVideos: pack.totalVideos,
+        videos: pack.videos,
+        errorCode: pack.errorCode,
+        message: pack.message,
+      });
+    } catch {
+      res.json({
+        sourceType: 'single_video',
+        totalVideos: 0,
+        videos: [],
+        errorCode: 'FETCH_FAILED',
+        message:
+          'වීඩියෝ පැකේජය කියවීමේදී දෝෂයක් ඇතිවිය. Google Drive Folder/File එක "Anyone with the link" ලෙස Share කර ඇත්දැයි පරීක්ෂා කරන්න.',
+      });
+    }
+  });
+
+  // 4. Stream a Video entry directly from a Google Drive / direct ZIP (zero RAM buffering for Stored MP4s!)
+  app.get('/api/zip-video', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const entryPath = typeof req.query.entry === 'string' ? req.query.entry : '';
+    const forceDownload = req.query.download === '1';
+
+    if (!rawUrl || !entryPath || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).send('Invalid video request');
+      return;
+    }
+
+    try {
+      const inspected = await getOrInspectArchive(rawUrl, 'video');
+      if (!inspected.isZip) {
+        res.status(404).send('Video archive not found');
+        return;
+      }
+
+      const ext = (path.posix.extname(entryPath).replace('.', '') || 'mp4').toLowerCase();
+      const mimeType = getMediaMimeType(ext);
+      const baseFilename = path.posix.basename(entryPath);
+
+      if (inspected.rangeEntries) {
+        const entryMeta = inspected.rangeEntries.get(entryPath);
+        if (!entryMeta) {
+          res.status(404).send('Video not found in ZIP');
+          return;
+        }
+
+        // Resolve exact data start offset once
+        if (entryMeta.localDataOffset === undefined) {
+          const headSlice = await fetchByteRange(
+            inspected.directUrl,
+            inspected.cookieJar,
+            entryMeta.localHeaderOffset,
+            Math.min(inspected.totalSize - 1, entryMeta.localHeaderOffset + 63)
+          );
+          if (headSlice.length < 30 || headSlice.readUInt32LE(0) !== 0x04034b50) {
+            res.status(500).send('Corrupt ZIP local header');
+            return;
+          }
+          const nameLen = headSlice.readUInt16LE(26);
+          const extraLen = headSlice.readUInt16LE(28);
+          entryMeta.localDataOffset = entryMeta.localHeaderOffset + 30 + nameLen + extraLen;
+        }
+
+        // Fast direct streaming passthrough when Stored (method === 0)
+        if (entryMeta.method === 0) {
+          const totalLength = entryMeta.uncompressedSize;
+          const rangeHeader = req.headers.range;
+          let start = 0;
+          let end = totalLength - 1;
+          let statusCode = 200;
+
+          if (rangeHeader) {
+            const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+            if (match) {
+              start = match[1] ? parseInt(match[1], 10) : 0;
+              end = match[2] ? Math.min(parseInt(match[2], 10), totalLength - 1) : totalLength - 1;
+              if (start >= totalLength || start > end) {
+                res.status(416).setHeader('Content-Range', `bytes */${totalLength}`).end();
+                return;
+              }
+              statusCode = 206;
+            }
+          }
+
+          const remoteStart = entryMeta.localDataOffset + start;
+          const remoteEnd = entryMeta.localDataOffset + end;
+
+          const upstream = await fetch(inspected.directUrl, {
+            redirect: 'follow',
+            headers: {
+              'User-Agent': BROWSER_UA,
+              Range: `bytes=${remoteStart}-${remoteEnd}`,
+              ...(inspected.cookieJar ? { Cookie: inspected.cookieJar } : {}),
+            },
+          });
+
+          res.status(statusCode);
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Content-Length', end - start + 1);
+          if (statusCode === 206) {
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLength}`);
+          }
+          if (forceDownload) {
+            res.setHeader(
+              'Content-Disposition',
+              `attachment; filename*=UTF-8''${encodeURIComponent(baseFilename)}`
+            );
+          }
+
+          if (!upstream.body) {
+            res.end();
+            return;
+          }
+          const nodeStream = Readable.fromWeb(
+            upstream.body as unknown as import('stream/web').ReadableStream
+          );
+          req.on('close', () => nodeStream.destroy());
+          await pipeline(nodeStream, res).catch(() => {});
+          return;
+        }
+      }
+
+      // Fallback for deflated/small ZIP video entry
+      const videoBuf = await extractTrackBufferFromCache(inspected, entryPath);
+      if (!videoBuf) {
+        res.status(404).send('Video not found in archive');
+        return;
+      }
+
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Content-Length', videoBuf.length);
+      if (forceDownload) {
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename*=UTF-8''${encodeURIComponent(baseFilename)}`
+        );
+      }
+      res.end(videoBuf);
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).send('Failed to stream video from archive');
+      }
+    }
+  });
+
+  // Helper: Walk child MP4 boxes safely by box boundaries inside [start, end)
+  function listMp4ChildBoxes(
+    buf: Buffer,
+    start: number,
+    end: number
+  ): { offset: number; size: number; type: string; dataOffset: number; dataEnd: number }[] {
+    const boxes: { offset: number; size: number; type: string; dataOffset: number; dataEnd: number }[] = [];
+    let pos = start;
+    while (pos + 8 <= end && pos + 8 <= buf.length) {
+      let size = buf.readUInt32BE(pos);
+      const type = buf.toString('ascii', pos + 4, pos + 8);
+      let headerLen = 8;
+      if (size === 0) {
+        size = end - pos;
+      } else if (size === 1) {
+        if (pos + 16 > end) break;
+        const hi = buf.readUInt32BE(pos + 8);
+        const lo = buf.readUInt32BE(pos + 12);
+        size = hi * 4294967296 + lo;
+        headerLen = 16;
+      }
+      if (size < headerLen || pos + size > end) break;
+      boxes.push({
+        offset: pos,
+        size,
+        type,
+        dataOffset: pos + headerLen,
+        dataEnd: pos + size,
+      });
+      pos += size;
+    }
+    return boxes;
+  }
+
+  // Helper: Inspect & repair genuinely bit-corrupted MP4 moov boxes & mdat tag typos in memory
+  async function getOrSanitizeMp4Moov(
+    rawUrl: string,
+    meta: ResolvedRemoteMeta
+  ): Promise<SanitizedMoovEntry | null> {
+    const cacheKey = getCanonicalCacheKey(rawUrl, 'video');
+    const cached = sanitizedMoovCache.get(cacheKey);
+    if (cached && Date.now() - cached.createdAt < CACHE_TTL_MS) {
+      return cached;
+    }
+
+    const inflight = sanitizedMoovInflight.get(cacheKey);
+    if (inflight) return inflight;
+
+    const job = (async (): Promise<SanitizedMoovEntry | null> => {
+      try {
+        if (!meta.acceptRanges || meta.totalSize < 1024 || meta.headBytes.length < 24) {
+          return null;
+        }
+        if (meta.headBytes.toString('ascii', 4, 8) !== 'ftyp') {
+          return null;
+        }
+        const ftypSize = meta.headBytes.readUInt32BE(0);
+        if (ftypSize < 8 || ftypSize + 8 > meta.headBytes.length) {
+          return null;
+        }
+        if (meta.headBytes.toString('ascii', ftypSize + 4, ftypSize + 8) !== 'moov') {
+          return null;
+        }
+        const moovSize = meta.headBytes.readUInt32BE(ftypSize);
+        if (moovSize < 128 || moovSize > 16 * 1024 * 1024 || ftypSize + moovSize > meta.totalSize) {
+          return null;
+        }
+
+        const moovEnd = ftypSize + moovSize;
+        const postFetchLen = Math.min(16, Math.max(0, meta.totalSize - moovEnd));
+        const combinedBuf = await fetchByteRange(
+          meta.directUrl,
+          meta.cookieJar,
+          ftypSize,
+          moovEnd + postFetchLen - 1
+        );
+        const moovBuf = Buffer.from(combinedBuf.subarray(0, moovSize));
+        let postMoovBuf: Buffer | null =
+          postFetchLen >= 8 ? Buffer.from(combinedBuf.subarray(moovSize, moovSize + postFetchLen)) : null;
+
+        let fixedCount = 0;
+
+        // 0) Repair top-level 'mtat' or bit-flipped 4-char 'mdat' tag immediately following moov
+        if (postMoovBuf && postMoovBuf.length >= 8) {
+          const postTag = postMoovBuf.toString('ascii', 4, 8);
+          if (postTag !== 'mdat' && postTag !== 'free' && postTag !== 'wide' && postTag !== 'skip') {
+            if (/^m[a-z]at$/i.test(postTag) || postTag === 'mtat') {
+              postMoovBuf.write('mdat', 4, 'ascii');
+              fixedCount++;
+            } else {
+              postMoovBuf = null;
+            }
+          } else {
+            postMoovBuf = null;
+          }
+        } else {
+          postMoovBuf = null;
+        }
+
+        // Walk each 'trak' cleanly inside moov using exact MP4 box boundaries
+        const moovChildren = listMp4ChildBoxes(moovBuf, 8, moovBuf.length);
+        const trakBoxes = moovChildren.filter((b) => b.type === 'trak');
+
+        for (const trak of trakBoxes) {
+          const trakChildren = listMp4ChildBoxes(moovBuf, trak.dataOffset, trak.dataEnd);
+          const mdia = trakChildren.find((b) => b.type === 'mdia');
+          if (!mdia) continue;
+
+          const mdiaChildren = listMp4ChildBoxes(moovBuf, mdia.dataOffset, mdia.dataEnd);
+          const hdlr = mdiaChildren.find((b) => b.type === 'hdlr');
+          const handlerType =
+            hdlr && hdlr.offset + 20 <= hdlr.dataEnd
+              ? moovBuf.toString('ascii', hdlr.offset + 16, hdlr.offset + 20)
+              : 'vide';
+
+          const minf = mdiaChildren.find((b) => b.type === 'minf');
+          if (!minf) continue;
+
+          const minfChildren = listMp4ChildBoxes(moovBuf, minf.dataOffset, minf.dataEnd);
+          const stbl = minfChildren.find((b) => b.type === 'stbl');
+          if (!stbl) continue;
+
+          const stblChildren = listMp4ChildBoxes(moovBuf, stbl.dataOffset, stbl.dataEnd);
+
+          // Determine exact chunk count for this track from stco / co64
+          let trackChunkCount = 500_000;
+          const stcoBox = stblChildren.find((b) => b.type === 'stco');
+          const co64Box = stblChildren.find((b) => b.type === 'co64');
+          if (stcoBox && stcoBox.offset + 16 <= stcoBox.dataEnd) {
+            const c = moovBuf.readUInt32BE(stcoBox.offset + 12);
+            if (c > 0) trackChunkCount = c;
+          } else if (co64Box && co64Box.offset + 16 <= co64Box.dataEnd) {
+            const c = moovBuf.readUInt32BE(co64Box.offset + 12);
+            if (c > 0) trackChunkCount = c;
+          }
+
+          // 1) Repair stsz (Sample Sizes) safely per handlerType ('vide' vs 'soun')
+          const stszBox = stblChildren.find((b) => b.type === 'stsz');
+          if (stszBox && stszBox.size >= 20) {
+            const boxOffset = stszBox.offset;
+            const boxSize = stszBox.size;
+            const versionFlags = moovBuf.readUInt32BE(boxOffset + 8);
+            const constSampleSize = moovBuf.readUInt32BE(boxOffset + 12);
+            const sampleCount = moovBuf.readUInt32BE(boxOffset + 16);
+
+            if (versionFlags === 0 && constSampleSize === 0 && sampleCount > 0 && boxSize === 20 + sampleCount * 4) {
+              const entriesStart = boxOffset + 20;
+              const upperReasonable = handlerType === 'soun' ? 65536 : 32 * 1024 * 1024;
+              const normals: number[] = [];
+              const step = Math.max(1, Math.floor(sampleCount / 256));
+              for (let i = 0; i < sampleCount && normals.length < 256; i += step) {
+                const v = moovBuf.readUInt32BE(entriesStart + i * 4);
+                if (v > 0 && v < upperReasonable) normals.push(v);
+              }
+
+              if (normals.length > 0) {
+                normals.sort((a, b) => a - b);
+                const median = normals[Math.floor(normals.length / 2)];
+                const p95 = normals[Math.min(normals.length - 1, Math.floor(normals.length * 0.95))];
+
+                if (handlerType === 'soun') {
+                  const maxAudioSample = Math.max(p95 * 16, 32768);
+                  for (let i = 0; i < sampleCount; i++) {
+                    const off = entriesStart + i * 4;
+                    const v = moovBuf.readUInt32BE(off);
+                    if (v === 0 || v >= 0x80000000 || v > maxAudioSample || v > meta.totalSize) {
+                      const candidate = v & 0x07ff;
+                      moovBuf.writeUInt32BE(
+                        candidate >= 32 && candidate <= maxAudioSample ? candidate : median || 360,
+                        off
+                      );
+                      fixedCount++;
+                    }
+                  }
+                } else if (handlerType === 'vide') {
+                  // NEVER clamp valid video keyframes (4KB-32MB) even on screen recordings with tiny P-frames!
+                  const maxVideoSample = Math.min(meta.totalSize, 32 * 1024 * 1024);
+                  for (let i = 0; i < sampleCount; i++) {
+                    const off = entriesStart + i * 4;
+                    const v = moovBuf.readUInt32BE(off);
+                    if (v === 0 || v >= 0x80000000 || v > maxVideoSample) {
+                      const candidate = v & 0x000fffff;
+                      moovBuf.writeUInt32BE(
+                        candidate >= 64 && candidate <= maxVideoSample ? candidate : median || 4096,
+                        off
+                      );
+                      fixedCount++;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          // 2) Repair stsc (Sample-to-Chunk: only truly invalid out-of-range entries)
+          const stscBox = stblChildren.find((b) => b.type === 'stsc');
+          if (stscBox && stscBox.size >= 16) {
+            const boxOffset = stscBox.offset;
+            const versionFlags = moovBuf.readUInt32BE(boxOffset + 8);
+            const entryCount = moovBuf.readUInt32BE(boxOffset + 12);
+            if (versionFlags === 0 && entryCount > 0 && stscBox.size === 16 + entryCount * 12) {
+              const entriesStart = boxOffset + 16;
+              const spcNormals: number[] = [];
+              const spcStep = Math.max(1, Math.floor(entryCount / 256));
+              for (let i = 0; i < entryCount && spcNormals.length < 256; i += spcStep) {
+                const spc = moovBuf.readUInt32BE(entriesStart + i * 12 + 4);
+                if (spc >= 1 && spc <= 4096) spcNormals.push(spc);
+              }
+              spcNormals.sort((a, b) => a - b);
+              const medianSpc = spcNormals.length > 0 ? spcNormals[Math.floor(spcNormals.length / 2)] : 1;
+
+              const rawFirsts: number[] = new Array(entryCount);
+              for (let i = 0; i < entryCount; i++) {
+                rawFirsts[i] = moovBuf.readUInt32BE(entriesStart + i * 12);
+              }
+
+              let prevFc = 0;
+              for (let i = 0; i < entryCount; i++) {
+                const off = entriesStart + i * 12;
+                const fc = rawFirsts[i];
+                const spc = moovBuf.readUInt32BE(off + 4);
+                const sdi = moovBuf.readUInt32BE(off + 8);
+                const remainingEntries = entryCount - 1 - i;
+                const maxAllowedHere = Math.max(prevFc + 1, trackChunkCount - remainingEntries);
+
+                let nextAnchor = -1;
+                let nextAnchorDist = 0;
+                for (let j = i + 1; j < Math.min(entryCount, i + 12); j++) {
+                  const cand = rawFirsts[j];
+                  if (cand > prevFc && cand <= prevFc + (j - i) * 64 && cand <= trackChunkCount) {
+                    nextAnchor = cand;
+                    nextAnchorDist = j - i;
+                    break;
+                  }
+                }
+
+                const fcValid =
+                  i === 0
+                    ? fc === 1
+                    : fc > prevFc &&
+                      fc <= maxAllowedHere &&
+                      (nextAnchor === -1 || fc < nextAnchor);
+
+                if (!fcValid) {
+                  const targetEnd = nextAnchor !== -1 ? nextAnchor : trackChunkCount + 1;
+                  const spanCount = nextAnchor !== -1 ? nextAnchorDist + 1 : remainingEntries + 2;
+                  const step = Math.max(1, Math.floor((targetEnd - prevFc) / Math.max(1, spanCount)));
+                  const repairedFc =
+                    i === 0
+                      ? 1
+                      : Math.min(
+                          maxAllowedHere,
+                          nextAnchor !== -1 ? Math.min(nextAnchor - 1, prevFc + step) : prevFc + step
+                        );
+                  moovBuf.writeUInt32BE(Math.max(1, repairedFc), off);
+                  prevFc = Math.max(1, repairedFc);
+                  fixedCount++;
+                } else {
+                  prevFc = fc;
+                }
+
+                if (spc === 0 || spc > 8192) {
+                  const candSpc = spc & 0x00ff;
+                  moovBuf.writeUInt32BE(
+                    candSpc >= 1 && candSpc <= 512 ? candSpc : medianSpc,
+                    off + 4
+                  );
+                  fixedCount++;
+                }
+                if (sdi === 0 || sdi > 64) {
+                  moovBuf.writeUInt32BE(1, off + 8);
+                  fixedCount++;
+                }
+              }
+            }
+          }
+
+          // 3) Repair ctts (Composition Time-to-Sample)
+          const cttsBox = stblChildren.find((b) => b.type === 'ctts');
+          if (cttsBox && cttsBox.size >= 16) {
+            const boxOffset = cttsBox.offset;
+            const entryCount = moovBuf.readUInt32BE(boxOffset + 12);
+            if (entryCount > 0 && cttsBox.size === 16 + entryCount * 8) {
+              const entriesStart = boxOffset + 16;
+              const offNormals: number[] = [];
+              const step = Math.max(1, Math.floor(entryCount / 256));
+              for (let i = 0; i < entryCount && offNormals.length < 256; i += step) {
+                const c = moovBuf.readUInt32BE(entriesStart + i * 8);
+                const d = moovBuf.readInt32BE(entriesStart + i * 8 + 4);
+                if (c >= 1 && c <= 1000 && d >= -100000 && d <= 500000) offNormals.push(d);
+              }
+              offNormals.sort((a, b) => a - b);
+              const medianOffset = offNormals.length > 0 ? offNormals[Math.floor(offNormals.length / 2)] : 0;
+
+              for (let i = 0; i < entryCount; i++) {
+                const eo = entriesStart + i * 8;
+                const c = moovBuf.readUInt32BE(eo);
+                const d = moovBuf.readInt32BE(eo + 4);
+                if (c === 0 || c > 100_000) {
+                  moovBuf.writeUInt32BE(1, eo);
+                  fixedCount++;
+                }
+                if (d < -500_000 || d > 2_000_000) {
+                  moovBuf.writeInt32BE(medianOffset, eo + 4);
+                  fixedCount++;
+                }
+              }
+            }
+          }
+
+          // 4) Repair stts (Time-to-Sample: only absurd bit-flipped deltas)
+          const sttsBox = stblChildren.find((b) => b.type === 'stts');
+          if (sttsBox && sttsBox.size >= 16) {
+            const boxOffset = sttsBox.offset;
+            const entryCount = moovBuf.readUInt32BE(boxOffset + 12);
+            if (entryCount > 0 && sttsBox.size === 16 + entryCount * 8) {
+              const entriesStart = boxOffset + 16;
+              const deltaNormals: number[] = [];
+              const step = Math.max(1, Math.floor(entryCount / 256));
+              for (let i = 0; i < entryCount && deltaNormals.length < 256; i += step) {
+                const d = moovBuf.readUInt32BE(entriesStart + i * 8 + 4);
+                if (d > 0 && d < 2_000_000) deltaNormals.push(d);
+              }
+              deltaNormals.sort((a, b) => a - b);
+              const medianDelta =
+                deltaNormals.length > 0 ? deltaNormals[Math.floor(deltaNormals.length / 2)] : 1024;
+              const maxAllowedDelta = Math.max(medianDelta * 200, 10_000_000);
+              for (let i = 0; i < entryCount; i++) {
+                const eo = entriesStart + i * 8;
+                const c = moovBuf.readUInt32BE(eo);
+                const d = moovBuf.readUInt32BE(eo + 4);
+                if (c === 0 || c >= 0x80000000) {
+                  moovBuf.writeUInt32BE(1, eo);
+                  fixedCount++;
+                }
+                if (d === 0 || d >= 0x80000000 || d > maxAllowedDelta) {
+                  moovBuf.writeUInt32BE(medianDelta, eo + 4);
+                  fixedCount++;
+                }
+              }
+            }
+          }
+        }
+
+        while (sanitizedMoovCache.size >= 16) {
+          const oldest = sanitizedMoovCache.keys().next().value;
+          if (!oldest) break;
+          sanitizedMoovCache.delete(oldest);
+        }
+
+        const entry: SanitizedMoovEntry = {
+          moovStart: ftypSize,
+          moovEnd,
+          headPrefix: Buffer.from(meta.headBytes.subarray(0, ftypSize)),
+          moovBuf: fixedCount > 0 ? moovBuf : null,
+          postMoovEnd: postMoovBuf ? moovEnd + postMoovBuf.length : moovEnd,
+          postMoovBuf,
+          fixedCount,
+          createdAt: Date.now(),
+        };
+        sanitizedMoovCache.set(cacheKey, entry);
+        return entry;
+      } catch {
+        return null;
+      } finally {
+        sanitizedMoovInflight.delete(cacheKey);
+      }
+    })();
+
+    sanitizedMoovInflight.set(cacheKey, job);
+    return job;
+  }
+
+  // 5. Streaming HTTP Range Video Proxy for Google Drive or Direct Video URLs
+  app.all('/api/video-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).send('Invalid Video URL');
+      return;
+    }
+
+    const upstreamAbort = new AbortController();
+    let activeStream: Readable | null = null;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        upstreamAbort.abort();
+        activeStream?.destroy();
+      }
+    });
+
+    try {
+      const rangeHeader = req.headers.range;
+      let meta = await resolveRemoteMeta(rawUrl);
+      const mimeType = sniffMediaMimeFromHead(
+        meta.headBytes,
+        meta.contentType,
+        meta.filename,
+        'video'
+      );
+
+      // Inspect & repair only genuinely bit-flipped MP4 moov entries in memory
+      const moovEntry = await getOrSanitizeMp4Moov(rawUrl, meta);
+
+      const fetchUpstream = (m: ResolvedRemoteMeta, customRange?: string) =>
+        fetch(m.directUrl, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          redirect: 'follow',
+          signal: upstreamAbort.signal,
+          headers: {
+            'User-Agent': BROWSER_UA,
+            ...(customRange ? { Range: customRange } : {}),
+            ...(m.cookieJar ? { Cookie: m.cookieJar } : {}),
+          },
+        });
+
+      const patchedEnd = moovEntry?.postMoovBuf ? moovEntry.postMoovEnd : moovEntry?.moovEnd ?? 0;
+
+      // If this MP4 has a repaired moov/postMoov header and requested range overlaps [moovStart, patchedEnd)
+      if ((moovEntry?.moovBuf || moovEntry?.postMoovBuf) && meta.totalSize > 0) {
+        const totalLength = meta.totalSize;
+        let reqStart = 0;
+        let reqEnd = totalLength - 1;
+        let isRange = false;
+
+        if (rangeHeader) {
+          const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+          if (match) {
+            isRange = true;
+            if (!match[1] && match[2]) {
+              const suffixLen = parseInt(match[2], 10);
+              reqStart = Math.max(0, totalLength - suffixLen);
+              reqEnd = totalLength - 1;
+            } else {
+              reqStart = match[1] ? parseInt(match[1], 10) : 0;
+              reqEnd = match[2]
+                ? Math.min(parseInt(match[2], 10), totalLength - 1)
+                : totalLength - 1;
+            }
+          }
+        }
+
+        if (reqStart >= totalLength || reqStart > reqEnd) {
+          res.status(416).setHeader('Content-Range', `bytes */${totalLength}`).end();
+          return;
+        }
+
+        if (reqStart < patchedEnd && reqEnd >= moovEntry!.moovStart) {
+          res.status(isRange ? 206 : 200);
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.setHeader('Content-Length', reqEnd - reqStart + 1);
+          if (isRange) {
+            res.setHeader('Content-Range', `bytes ${reqStart}-${reqEnd}/${totalLength}`);
+          }
+
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+
+          if (reqStart < moovEntry!.moovStart) {
+            const pEnd = Math.min(moovEntry!.moovStart, reqEnd + 1);
+            res.write(moovEntry!.headPrefix.subarray(reqStart, pEnd));
+          }
+
+          if (moovEntry!.moovBuf && reqStart < moovEntry!.moovEnd && reqEnd >= moovEntry!.moovStart) {
+            const mStart = Math.max(reqStart, moovEntry!.moovStart) - moovEntry!.moovStart;
+            const mEnd = Math.min(reqEnd + 1, moovEntry!.moovEnd) - moovEntry!.moovStart;
+            if (mEnd > mStart) {
+              res.write(moovEntry!.moovBuf.subarray(mStart, mEnd));
+            }
+          }
+
+          if (
+            moovEntry!.postMoovBuf &&
+            reqStart < moovEntry!.postMoovEnd &&
+            reqEnd >= moovEntry!.moovEnd
+          ) {
+            const pmStart = Math.max(reqStart, moovEntry!.moovEnd) - moovEntry!.moovEnd;
+            const pmEnd = Math.min(reqEnd + 1, moovEntry!.postMoovEnd) - moovEntry!.moovEnd;
+            if (pmEnd > pmStart) {
+              res.write(moovEntry!.postMoovBuf.subarray(pmStart, pmEnd));
+            }
+          }
+
+          if (reqEnd >= patchedEnd) {
+            const tailRange = `bytes=${patchedEnd}-${reqEnd}`;
+            let upstream = await fetchUpstream(meta, tailRange);
+            let upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+            if (upstream.status === 401 || upstream.status === 403 || upstreamCt.includes('text/html')) {
+              await upstream.body?.cancel().catch(() => {});
+              remoteMetaCache.delete(getCanonicalCacheKey(rawUrl, 'audio'));
+              meta = await resolveRemoteMeta(rawUrl);
+              upstream = await fetchUpstream(meta, tailRange);
+              upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+            }
+            if (upstream.body && !upstreamCt.includes('text/html')) {
+              activeStream = Readable.fromWeb(
+                upstream.body as unknown as import('stream/web').ReadableStream
+              );
+              await pipeline(activeStream, res).catch(() => {});
+              return;
+            }
+          }
+
+          res.end();
+          return;
+        }
+      }
+
+      let upstream = await fetchUpstream(meta, rangeHeader);
+      let upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+
+      if (upstream.status === 401 || upstream.status === 403 || upstreamCt.includes('text/html')) {
+        await upstream.body?.cancel().catch(() => {});
+        remoteMetaCache.delete(getCanonicalCacheKey(rawUrl, 'audio'));
+        meta = await resolveRemoteMeta(rawUrl);
+        upstream = await fetchUpstream(meta, rangeHeader);
+        upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      }
+
+      if (upstreamCt.includes('text/html') || (!upstream.ok && upstream.status !== 206)) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(502).send('Google Drive video stream unavailable');
+        return;
+      }
+
+      const upstreamLen = upstream.headers.get('content-length');
+      const upstreamRange = upstream.headers.get('content-range');
+
+      // iOS Safari REQUIRES 206 Partial Content for its initial Range: bytes=0-1 probe
+      if (rangeHeader && upstream.status === 200 && upstream.body && req.method !== 'HEAD') {
+        const rm = rangeHeader.match(/bytes=(\d+)-(\d*)/);
+        const start = rm ? parseInt(rm[1], 10) : 0;
+        const reqEnd = rm && rm[2] ? parseInt(rm[2], 10) : start;
+        if (start === 0 && reqEnd <= 65536) {
+          const reader = upstream.body.getReader();
+          const chunks: Buffer[] = [];
+          let got = 0;
+          const targetLen = reqEnd + 1;
+          while (got < targetLen) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            chunks.push(Buffer.from(value));
+            got += value.length;
+          }
+          await reader.cancel().catch(() => {});
+          const slice = Buffer.concat(chunks).subarray(0, targetLen);
+          const totalLabel = upstreamLen || (meta.totalSize > 0 ? String(meta.totalSize) : '*');
+          res.status(206);
+          res.setHeader('Content-Type', mimeType);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.setHeader('Content-Range', `bytes 0-${Math.max(0, slice.length - 1)}/${totalLabel}`);
+          res.setHeader('Content-Length', slice.length);
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.end(slice);
+          return;
+        }
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      if (upstreamLen) res.setHeader('Content-Length', upstreamLen);
+      if (upstreamRange) res.setHeader('Content-Range', upstreamRange);
+
+      if (req.method === 'HEAD' || !upstream.body) {
+        res.end();
+        return;
+      }
+
+      activeStream = Readable.fromWeb(
+        upstream.body as unknown as import('stream/web').ReadableStream
+      );
+      await pipeline(activeStream, res).catch(() => {});
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).send('Failed to stream video');
+      }
+    }
+  });
+
+  // 5b. Transcoded / Repaired Fragmented MP4 Stream (fallback for corrupted mdat video codecs)
+  app.get('/api/video-repair', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const seekSec = Math.max(0, Math.min(36000, Number(req.query.ss || '0') || 0));
+    const transcode = req.query.transcode === '1';
+
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).send('Invalid Video URL');
+      return;
+    }
+
+    const proxyInput = `http://127.0.0.1:${PORT}/api/video-proxy?url=${encodeURIComponent(rawUrl)}`;
+    const args: string[] = [
+      '-v', 'error',
+      '-err_detect', 'ignore_err',
+      '-fflags', '+discardcorrupt+genpts',
+      ...(seekSec > 0 ? ['-ss', String(seekSec)] : []),
+      '-i', proxyInput,
+      ...(transcode
+        ? [
+            '-c:v', 'libx264',
+            '-preset', 'ultrafast',
+            '-tune', 'zerolatency',
+            '-pix_fmt', 'yuv420p',
+            '-g', '48',
+            '-crf', '25',
+            '-c:a', 'aac',
+            '-ac', '2',
+            '-b:a', '128k',
+          ]
+        : ['-c', 'copy']),
+      '-f', 'mp4',
+      '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+      'pipe:1',
+    ];
+
+    res.status(200);
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+
+    const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let closed = false;
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        closed = true;
+        if (!child.killed) child.kill('SIGKILL');
+      }
+    });
+
+    child.stdout.on('data', (chunk) => {
+      if (!closed && !res.writableEnded) {
+        res.write(chunk);
+      }
+    });
+
+    child.on('error', () => {
+      if (!res.headersSent) {
+        res.status(500).send('Video repair stream unavailable');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+
+    child.on('close', () => {
+      if (!res.writableEnded) {
+        res.end();
+      }
+    });
+  });
+
+  // 6. Lightweight PDF metadata probe (for instant 150MB-300MB+ PDF viewing)
+  app.get('/api/pdf-info', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).json({ ok: false, message: 'වලංගු නොවන PDF ලින්ක් එකකි.' });
+      return;
+    }
+
+    try {
+      const meta = await resolveRemoteMeta(rawUrl);
+      const isHtml =
+        meta.contentType.includes('text/html') ||
+        meta.headBytes.toString('utf8', 0, Math.min(meta.headBytes.length, 64)).trim().startsWith('<');
+      if (isHtml) {
+        res.json({
+          ok: false,
+          errorCode: 'DRIVE_PRIVATE_OR_HTML',
+          message:
+            'මෙම Google Drive PDF ගොනුව "Anyone with the link" ලෙස Public Share කර ඇත්දැයි පරීක්ෂා කරන්න.',
+        });
+        return;
+      }
+
       res.json({
         ok: true,
-        session: state.session,
-        messages: state.messages,
-        awaitingFeedbackSession: null,
-        adminPresence: getAdminPresencePayload(),
+        length: meta.totalSize,
+        filename: meta.filename || 'EPS_Book.pdf',
+        acceptRanges: meta.acceptRanges,
       });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Chat fetch error' });
-    }
-  });
-
-  app.post('/api/chat/session/open', async (req, res) => {
-    try {
-      const studentId = String((req.body || {}).studentId || '').trim();
-      if (!studentId) {
-        res.status(400).json({ ok: false, error: 'Missing studentId' });
-        return;
-      }
-      const state = await openOrCreateStudentChatSession(studentId);
+    } catch {
       res.json({
-        ok: true,
-        session: state.session,
-        messages: state.messages,
-        adminPresence: getAdminPresencePayload(),
+        ok: false,
+        errorCode: 'PDF_PROBE_FAILED',
+        message: 'PDF ගොනුව විවෘත කිරීමට නොහැකි විය.',
       });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Session open error' });
     }
   });
 
-  app.post('/api/chat/message/send', async (req, res) => {
-    try {
-      const body = (req.body || {}) as {
-        id?: string;
-        messageId?: string;
-        sessionId?: string;
-        senderRole?: 'student' | 'admin';
-        studentId?: string;
-        senderId?: string;
-        senderName?: string;
-        message?: string;
-        attachmentName?: string;
-        attachmentType?: string;
-        attachmentData?: string;
-      };
-      const senderRole = body.senderRole === 'admin' ? 'admin' : 'student';
-      const result = await insertAndBroadcastChatMessage({
-        id: body.id || body.messageId,
-        sessionId: body.sessionId,
-        senderRole,
-        studentId: body.studentId || body.senderId,
-        senderId: body.senderId,
-        senderName: body.senderName,
-        message: body.message,
-        attachmentName: body.attachmentName,
-        attachmentType: body.attachmentType,
-        attachmentData: body.attachmentData,
-      });
-      res.json({ ok: true, message: result.message, session: result.session });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Message send error' });
-    }
-  });
+  function sendBufferWithRange(
+    req: express.Request,
+    res: express.Response,
+    buf: Buffer,
+    totalLength: number,
+    baseOffset: number,
+    safeName: string,
+    rangeHeader?: string
+  ) {
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'Accept-Ranges, Content-Range, Content-Length'
+    );
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename*=UTF-8''${encodeURIComponent(safeName)}`
+    );
 
-  app.post('/api/chat/session/:sessionId/read', async (req, res) => {
-    try {
-      const sessionId = String(req.params.sessionId || '').trim();
-      const readerRole = (req.body || {}).readerRole === 'admin' ? 'admin' : 'student';
-      if (sessionId) {
-        await markChatSessionRead(sessionId, readerRole);
-      }
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Read receipt error' });
-    }
-  });
-
-  app.post('/api/chat/session/:sessionId/end', async (req, res) => {
-    try {
-      const sessionId = String(req.params.sessionId || '').trim();
-      if (sessionId) {
-        await endSupportChatSession(sessionId);
-      }
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'End session error' });
-    }
-  });
-
-  app.post('/api/chat/feedback', async (req, res) => {
-    try {
-      const body = (req.body || {}) as {
-        sessionId?: string;
-        studentId?: string;
-        rating?: number | null;
-        feedbackText?: string;
-        skipped?: boolean;
-      };
-      if (!body.sessionId || !body.studentId) {
-        res.status(400).json({ ok: false, error: 'Missing sessionId or studentId' });
+    if (rangeHeader) {
+      const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+      if (match) {
+        let start = match[1] ? parseInt(match[1], 10) : 0;
+        let end = match[2] ? Math.min(parseInt(match[2], 10), totalLength - 1) : totalLength - 1;
+        if (!match[1] && match[2]) {
+          start = Math.max(0, totalLength - parseInt(match[2], 10));
+          end = totalLength - 1;
+        }
+        if (start >= totalLength || start > end || start < baseOffset || end >= baseOffset + buf.length) {
+          res.status(416).setHeader('Content-Range', `bytes */${totalLength}`).end();
+          return;
+        }
+        const slice = buf.subarray(start - baseOffset, end - baseOffset + 1);
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalLength}`);
+        res.setHeader('Content-Length', slice.length);
+        if (req.method === 'HEAD') {
+          res.end();
+          return;
+        }
+        res.end(slice);
         return;
       }
-      const feedback = await submitSupportChatFeedback({
-        sessionId: String(body.sessionId),
-        studentId: String(body.studentId),
-        rating: typeof body.rating === 'number' ? body.rating : null,
-        feedbackText: body.feedbackText ? String(body.feedbackText) : undefined,
-        skipped: Boolean(body.skipped),
-      });
-      res.json({ ok: true, feedback });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Feedback error' });
     }
-  });
 
-  app.get('/api/chat/admin/bootstrap', async (_req, res) => {
+    res.status(200);
+    res.setHeader('Content-Length', buf.length);
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    res.end(buf);
+  }
+
+  async function getOrFetchFullPdfBuffer(rawUrl: string, initialMeta: ResolvedRemoteMeta): Promise<Buffer | null> {
+    const cacheKey = initialMeta.cacheKey;
+    const cached = pdfFullCache.get(cacheKey);
+    if (cached && Date.now() - cached.createdAt < PDF_CACHE_TTL_MS) {
+      pdfFullCache.delete(cacheKey);
+      pdfFullCache.set(cacheKey, cached);
+      return cached.buf;
+    }
+
+    const pending = pdfFullInflight.get(cacheKey);
+    if (pending) return pending;
+
+    const job = (async (): Promise<Buffer | null> => {
+      let meta = initialMeta;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        try {
+          const upstream = await fetch(meta.directUrl, {
+            redirect: 'follow',
+            signal: controller.signal,
+            headers: {
+              'User-Agent': BROWSER_UA,
+              ...(meta.cookieJar ? { Cookie: meta.cookieJar } : {}),
+            },
+          });
+          const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('text/html') || (!upstream.ok && upstream.status !== 206)) {
+            await upstream.body?.cancel().catch(() => {});
+            meta = await resolveRemoteMeta(rawUrl, true);
+            continue;
+          }
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (buf.length > 0 && !buf.subarray(0, 64).toString('utf8').trim().startsWith('<')) {
+            while (pdfFullCache.size >= MAX_FULL_PDF_CACHE_ENTRIES) {
+              const oldestKey = pdfFullCache.keys().next().value;
+              if (!oldestKey) break;
+              pdfFullCache.delete(oldestKey);
+            }
+            pdfFullCache.set(cacheKey, { buf, createdAt: Date.now() });
+            return buf;
+          }
+        } catch {
+          if (attempt < 3) {
+            meta = await resolveRemoteMeta(rawUrl, true).catch(() => meta);
+          }
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+      return null;
+    })();
+
+    pdfFullInflight.set(cacheKey, job);
     try {
-      const bootstrap = await getAdminChatBootstrap();
-      res.json({ ok: true, ...bootstrap });
-    } catch (err) {
-      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Bootstrap error' });
+      return await job;
+    } finally {
+      pdfFullInflight.delete(cacheKey);
+    }
+  }
+
+  async function getOrFetchPdfBlock(
+    rawUrl: string,
+    initialMeta: ResolvedRemoteMeta,
+    blockIndex: number
+  ): Promise<Buffer> {
+    const blockStart = blockIndex * PDF_BLOCK_SIZE;
+    const blockEnd = Math.min(initialMeta.totalSize - 1, blockStart + PDF_BLOCK_SIZE - 1);
+    const blockKey = `${initialMeta.cacheKey}::${blockIndex}`;
+
+    const cached = pdfBlockCache.get(blockKey);
+    if (cached && Date.now() - cached.createdAt < PDF_CACHE_TTL_MS) {
+      pdfBlockCache.delete(blockKey);
+      pdfBlockCache.set(blockKey, cached);
+      return cached.buf;
+    }
+
+    const pending = pdfBlockInflight.get(blockKey);
+    if (pending) return pending;
+
+    const job = (async (): Promise<Buffer> => {
+      let meta = initialMeta;
+      let lastErr: unknown = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const buf = await fetchByteRange(meta.directUrl, meta.cookieJar, blockStart, blockEnd);
+          while (pdfBlockCache.size >= MAX_PDF_BLOCK_CACHE_ENTRIES) {
+            const oldestKey = pdfBlockCache.keys().next().value;
+            if (!oldestKey) break;
+            pdfBlockCache.delete(oldestKey);
+          }
+          pdfBlockCache.set(blockKey, { buf, createdAt: Date.now() });
+          return buf;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, 250 * attempt));
+            meta = await resolveRemoteMeta(rawUrl, true).catch(() => meta);
+          }
+        }
+      }
+      throw lastErr || new Error('PDF_BLOCK_FETCH_FAILED');
+    })();
+
+    pdfBlockInflight.set(blockKey, job);
+    try {
+      return await job;
+    } finally {
+      pdfBlockInflight.delete(blockKey);
+    }
+  }
+
+  async function warmSinglePdfUrl(rawUrl: string): Promise<void> {
+    const cacheKey = getCanonicalCacheKey(rawUrl, 'audio');
+    const existingWarm = pdfWarmInflight.get(cacheKey);
+    if (existingWarm) return existingWarm;
+
+    const job = (async () => {
+      try {
+        const meta = await resolveRemoteMeta(rawUrl);
+        const isHtml =
+          meta.contentType.includes('text/html') ||
+          meta.headBytes.toString('utf8', 0, Math.min(meta.headBytes.length, 64)).trim().startsWith('<');
+        if (isHtml || meta.totalSize <= 0) return;
+
+        if (meta.totalSize <= MAX_FULL_PDF_CACHE_BYTES) {
+          await getOrFetchFullPdfBuffer(rawUrl, meta);
+        } else if (meta.acceptRanges) {
+          const lastBlock = Math.floor((meta.totalSize - 1) / PDF_BLOCK_SIZE);
+          const blocksToWarm = Array.from(
+            new Set([0, 1, Math.max(0, lastBlock - 1), lastBlock].filter((b) => b >= 0 && b <= lastBlock))
+          );
+          await Promise.all(
+            blocksToWarm.map((bIdx) => getOrFetchPdfBlock(rawUrl, meta, bIdx).catch(() => null))
+          );
+        }
+      } catch {
+        // Ignore silent background warm failures
+      }
+    })();
+
+    pdfWarmInflight.set(cacheKey, job);
+    try {
+      await job;
+    } finally {
+      pdfWarmInflight.delete(cacheKey);
+    }
+  }
+
+  function warmPdfUrlsInBackground(urls: string[], concurrency = 3) {
+    const queue = Array.from(new Set(urls.filter((u) => u && isSafeExternalUrl(u))));
+    if (queue.length === 0) return;
+    const workerCount = Math.min(concurrency, queue.length);
+    for (let i = 0; i < workerCount; i++) {
+      (async () => {
+        while (queue.length > 0) {
+          const nextUrl = queue.shift();
+          if (nextUrl) await warmSinglePdfUrl(nextUrl);
+        }
+      })();
+    }
+  }
+
+  // 6b. Background PDF Warmer + Cached Metadata Manifest
+  app.post('/api/pdf-warm', express.json({ limit: '64kb' }), (req, res) => {
+    const rawList: unknown[] = Array.isArray(req.body?.urls) ? req.body.urls : [];
+    const safeUrls = rawList
+      .filter((u): u is string => typeof u === 'string' && isSafeExternalUrl(u.trim()))
+      .map((u) => u.trim())
+      .slice(0, 30);
+
+    const metaMap: Record<
+      string,
+      { ok: boolean; length: number; filename: string; acceptRanges: boolean }
+    > = {};
+
+    for (const u of safeUrls) {
+      const ck = getCanonicalCacheKey(u, 'audio');
+      const cached = remoteMetaCache.get(ck);
+      if (cached && Date.now() - cached.createdAt < CACHE_TTL_MS) {
+        const isHtml =
+          cached.contentType.includes('text/html') ||
+          cached.headBytes.toString('utf8', 0, Math.min(cached.headBytes.length, 64)).trim().startsWith('<');
+        if (!isHtml && cached.totalSize > 0) {
+          metaMap[u] = {
+            ok: true,
+            length: cached.totalSize,
+            filename: cached.filename || 'EPS_Book.pdf',
+            acceptRanges: cached.acceptRanges,
+          };
+        }
+      }
+    }
+
+    warmPdfUrlsInBackground(safeUrls, 4);
+    res.json({ ok: true, meta: metaMap });
+  });
+
+  // 7. Streaming HTTP Range PDF proxy (with RAM caching for <=24MB PDFs & 2MB block caching for large PDFs)
+  app.all('/api/pdf-proxy', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    if (!rawUrl || !isSafeExternalUrl(rawUrl)) {
+      res.status(400).send('Invalid PDF URL');
+      return;
+    }
+
+    try {
+      let meta = await resolveRemoteMeta(rawUrl);
+      const rangeHeader = req.headers.range;
+      const safeName = meta.filename || 'EPS_Study_Book.pdf';
+
+      // Fast path 1: Instant RAM hit for already-cached small/medium PDFs (<= 24 MB), or fetch full immediately if <= 4 MB / non-Range
+      const cachedFull = pdfFullCache.get(meta.cacheKey);
+      if (cachedFull && Date.now() - cachedFull.createdAt < PDF_CACHE_TTL_MS) {
+        pdfFullCache.delete(meta.cacheKey);
+        pdfFullCache.set(meta.cacheKey, cachedFull);
+        sendBufferWithRange(req, res, cachedFull.buf, cachedFull.buf.length, 0, safeName, rangeHeader);
+        return;
+      }
+
+      if (
+        meta.totalSize > 0 &&
+        meta.totalSize <= MAX_FULL_PDF_CACHE_BYTES &&
+        (!rangeHeader || !meta.acceptRanges || meta.totalSize <= 4 * 1024 * 1024)
+      ) {
+        const fullBuf = await getOrFetchFullPdfBuffer(rawUrl, meta);
+        if (fullBuf) {
+          sendBufferWithRange(req, res, fullBuf, fullBuf.length, 0, safeName, rangeHeader);
+          return;
+        }
+      } else if (meta.totalSize > 4 * 1024 * 1024 && meta.totalSize <= MAX_FULL_PDF_CACHE_BYTES) {
+        void getOrFetchFullPdfBuffer(rawUrl, meta).catch(() => {});
+      }
+
+      // Fast path 2: Coalesced 2 MB block cache for HTTP Range requests on massive 100-300+ MB PDFs
+      if (meta.acceptRanges && meta.totalSize > 0 && rangeHeader && req.method !== 'HEAD') {
+        const match = rangeHeader.match(/bytes=(\d*)-(\d*)/);
+        if (match) {
+          let reqStart = match[1] ? parseInt(match[1], 10) : 0;
+          let reqEnd = match[2]
+            ? Math.min(parseInt(match[2], 10), meta.totalSize - 1)
+            : Math.min(meta.totalSize - 1, reqStart + PDF_BLOCK_SIZE - 1);
+          if (!match[1] && match[2]) {
+            reqStart = Math.max(0, meta.totalSize - parseInt(match[2], 10));
+            reqEnd = meta.totalSize - 1;
+          }
+          if (reqStart >= meta.totalSize || reqStart > reqEnd) {
+            res.status(416).setHeader('Content-Range', `bytes */${meta.totalSize}`).end();
+            return;
+          }
+          if (reqEnd - reqStart + 1 <= PDF_BLOCK_SIZE * 2) {
+            const firstBlock = Math.floor(reqStart / PDF_BLOCK_SIZE);
+            const lastBlock = Math.floor(reqEnd / PDF_BLOCK_SIZE);
+            const blockBuffers = await Promise.all(
+              Array.from({ length: lastBlock - firstBlock + 1 }, (_, i) =>
+                getOrFetchPdfBlock(rawUrl, meta, firstBlock + i)
+              )
+            );
+            const combined = blockBuffers.length === 1 ? blockBuffers[0] : Buffer.concat(blockBuffers);
+            const baseOffset = firstBlock * PDF_BLOCK_SIZE;
+            sendBufferWithRange(req, res, combined, meta.totalSize, baseOffset, safeName, rangeHeader);
+            return;
+          }
+        }
+      }
+
+      const fetchPdfUpstream = (m: ResolvedRemoteMeta) =>
+        fetch(m.directUrl, {
+          method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+          redirect: 'follow',
+          headers: {
+            'User-Agent': BROWSER_UA,
+            ...(rangeHeader ? { Range: rangeHeader } : {}),
+            ...(m.cookieJar ? { Cookie: m.cookieJar } : {}),
+          },
+        });
+
+      let upstream = await fetchPdfUpstream(meta);
+      let upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (upstream.status === 401 || upstream.status === 403 || upstreamCt.includes('text/html')) {
+        await upstream.body?.cancel().catch(() => {});
+        meta = await resolveRemoteMeta(rawUrl, true);
+        upstream = await fetchPdfUpstream(meta);
+        upstreamCt = (upstream.headers.get('content-type') || '').toLowerCase();
+      }
+
+      if (upstreamCt.includes('text/html') || (!upstream.ok && upstream.status !== 206)) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(502).send('Google Drive PDF unavailable');
+        return;
+      }
+
+      const upstreamLen = upstream.headers.get('content-length');
+      const upstreamRange = upstream.headers.get('content-range');
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Accept-Ranges, Content-Range, Content-Length'
+      );
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename*=UTF-8''${encodeURIComponent(safeName)}`
+      );
+      if (upstreamLen) res.setHeader('Content-Length', upstreamLen);
+      if (upstreamRange) res.setHeader('Content-Range', upstreamRange);
+
+      if (req.method === 'HEAD' || !upstream.body) {
+        res.end();
+        return;
+      }
+
+      const nodeStream = Readable.fromWeb(
+        upstream.body as unknown as import('stream/web').ReadableStream
+      );
+      req.on('close', () => {
+        nodeStream.destroy();
+      });
+      await pipeline(nodeStream, res).catch(() => {});
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).send('Failed to stream PDF');
+      }
     }
   });
 
-  // --------------------------------------------------------------------------
-  // Vite Dev Middleware or Static Production Build
-  // --------------------------------------------------------------------------
+  const httpServer = http.createServer(app);
+  attachDictionaryServer(app);
+  attachSupportChatServer(app, httpServer);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+        watch: null,
+      },
       appType: 'spa',
     });
+
+    // Strip Vite HMR WebSocket connect call when HMR is disabled so browsers never log WS connection errors
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) return next();
+        const patched = result.code.replace(
+          /transport\.connect\(createHMRHandler\([^)]*\)\);?/g,
+          '/* HMR WebSocket disabled */'
+        );
+        res
+          .status(200)
+          .setHeader('Content-Type', 'application/javascript; charset=utf-8')
+          .send(patched);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.join(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`Server running on http://0.0.0.0:${PORT}`);
 
-  server.on('upgrade', (request, socket, head) => {
-    try {
-      const parsed = new URL(request.url || '/', `http://localhost:${PORT}`);
-      if (parsed.pathname !== '/ws/support-chat') {
-        return;
+    // Silently pre-warm Supabase study PDFs shortly after boot so even the first student click is instant (< 1s)
+    setTimeout(async () => {
+      try {
+        const sbUrl =
+          process.env.VITE_SUPABASE_URL || 'https://nouuxmyguxacbovetdwf.supabase.co';
+        const sbKey =
+          process.env.VITE_SUPABASE_ANON_KEY ||
+          'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+        const r = await fetch(
+          `${sbUrl}/rest/v1/study_resources?select=pdf_url&is_active=eq.true`,
+          {
+            headers: {
+              apikey: sbKey,
+              Authorization: `Bearer ${sbKey}`,
+            },
+          }
+        );
+        if (r.ok) {
+          const rows = (await r.json()) as Array<{ pdf_url?: string | null }>;
+          const urls = rows
+            .map((row) => (typeof row.pdf_url === 'string' ? row.pdf_url.trim() : ''))
+            .filter(Boolean);
+          warmPdfUrlsInBackground(urls, 4);
+        }
+      } catch {
+        // Ignore boot warm errors silently
       }
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
-    } catch {
-      socket.destroy();
-    }
-  });
+    }, 1200);
 
-  wss.on('connection', async (rawWs, req) => {
-    const ws = rawWs as ChatWs;
-    ws.isAlive = true;
-
-    const parsed = new URL(req.url || '/', `http://localhost:${PORT}`);
-    const role = parsed.searchParams.get('role') === 'admin' ? 'admin' : 'student';
-    const studentId = (parsed.searchParams.get('studentId') || '').trim();
-    const adminId = (parsed.searchParams.get('adminId') || 'admin_master').trim();
-
-    ws.chatRole = role;
-    ws.studentId = studentId;
-    ws.adminId = adminId;
-
-    ws.on('pong', () => {
-      ws.isAlive = true;
-    });
-
-    if (role === 'admin') {
-      adminSockets.add(ws);
-      const nowIso = new Date().toISOString();
-      adminLastSeenAt = nowIso;
-
-      // Mark admin online in active sessions & deliver any queued student messages
-      await supabase
-        .from('support_chat_sessions')
-        .update({ admin_is_online: true, admin_last_seen_at: nowIso })
-        .eq('status', 'active');
-
-      for (const sId of studentSockets.keys()) {
-        broadcastToStudent(sId, {
-          type: 'presence:update',
-          targetRole: 'admin',
-          isOnline: true,
-          lastSeenAt: nowIso,
+    // Server-side 3-day payment slip auto-deletion sweep (boot + every 5 minutes)
+    const sweepExpiredPaymentSlips = async () => {
+      try {
+        const sbUrl =
+          process.env.VITE_SUPABASE_URL || 'https://nouuxmyguxacbovetdwf.supabase.co';
+        const sbKey =
+          process.env.VITE_SUPABASE_ANON_KEY ||
+          'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+        const headers = {
+          apikey: sbKey,
+          Authorization: `Bearer ${sbKey}`,
+          'Content-Type': 'application/json',
+        };
+        const res = await fetch(
+          `${sbUrl}/rest/v1/payment_orders?select=id,status,slip_url,slip_storage_path,reviewed_at,approved_at,slip_delete_at&slip_url=not.is.null`,
+          { headers }
+        );
+        if (!res.ok) return;
+        const rows = (await res.json()) as Array<{
+          id: string;
+          status?: string | null;
+          slip_url?: string | null;
+          slip_storage_path?: string | null;
+          reviewed_at?: string | null;
+          approved_at?: string | null;
+          slip_delete_at?: string | null;
+        }>;
+        const nowMs = Date.now();
+        const THREE_DAYS_MS = 3 * 86400000;
+        const expired = rows.filter((row) => {
+          if (!row.slip_url) return false;
+          const delMs = row.slip_delete_at ? new Date(row.slip_delete_at).getTime() : NaN;
+          if (!Number.isNaN(delMs) && delMs <= nowMs) return true;
+          const revMs = row.reviewed_at ? new Date(row.reviewed_at).getTime() : NaN;
+          if (!Number.isNaN(revMs) && revMs + THREE_DAYS_MS <= nowMs) return true;
+          if (
+            (row.status === 'approved' || row.status === 'rejected') &&
+            Number.isNaN(delMs) &&
+            Number.isNaN(revMs) &&
+            row.approved_at
+          ) {
+            const appMs = new Date(row.approved_at).getTime();
+            if (!Number.isNaN(appMs) && appMs + THREE_DAYS_MS <= nowMs) return true;
+          }
+          return false;
         });
-      }
 
-      const { data: undelivered } = await supabase
-        .from('support_chat_messages')
-        .update({ delivery_status: 'delivered', delivered_at: nowIso })
-        .eq('sender_role', 'student')
-        .eq('delivery_status', 'sent')
-        .select('id, session_id');
+        if (expired.length === 0) return;
 
-      if (Array.isArray(undelivered) && undelivered.length > 0) {
-        const bySess = new Map<string, string[]>();
-        for (const u of undelivered as Array<{ id: string; session_id: string }>) {
-          const list = bySess.get(u.session_id) || [];
-          list.push(u.id);
-          bySess.set(u.session_id, list);
+        const storagePaths = Array.from(
+          new Set(
+            expired
+              .map((row) => {
+                if (row.slip_storage_path) return row.slip_storage_path;
+                const match = (row.slip_url || '').match(
+                  /\/storage\/v1\/object\/public\/payment-slips\/(.+)$/
+                );
+                return match?.[1] ? decodeURIComponent(match[1].split('?')[0]) : null;
+              })
+              .filter((p): p is string => Boolean(p))
+          )
+        );
+        if (storagePaths.length > 0) {
+          await fetch(`${sbUrl}/storage/v1/object/payment-slips`, {
+            method: 'DELETE',
+            headers,
+            body: JSON.stringify({ prefixes: storagePaths }),
+          }).catch(() => {});
         }
-        const bootstrap = await getAdminChatBootstrap();
-        for (const sess of bootstrap.sessions) {
-          const ids = bySess.get(sess.id);
-          if (ids?.length) {
-            broadcastToStudent(sess.studentId, {
-              type: 'messages:delivered',
-              sessionId: sess.id,
-              messageIds: ids,
-              deliveredAt: nowIso,
-            });
-          }
-        }
-        sendWsJson(ws, { type: 'init:admin', ...bootstrap });
-      } else {
-        const bootstrap = await getAdminChatBootstrap();
-        sendWsJson(ws, { type: 'init:admin', ...bootstrap });
-      }
-    } else if (studentId) {
-      const set = studentSockets.get(studentId) || new Set<ChatWs>();
-      set.add(ws);
-      studentSockets.set(studentId, set);
 
-      const nowIso = new Date().toISOString();
-      await supabase
-        .from('students')
-        .update({ is_online: true, last_seen_at: nowIso })
-        .eq('id', studentId);
-
-      await supabase
-        .from('support_chat_sessions')
-        .update({ student_is_online: true, student_last_seen_at: nowIso })
-        .eq('student_id', studentId)
-        .eq('status', 'active');
-
-      broadcastToAdmins({
-        type: 'presence:update',
-        targetRole: 'student',
-        studentId,
-        isOnline: true,
-        lastSeenAt: nowIso,
-      });
-
-      const state = await fetchStudentChatState(studentId);
-      if (state.session) {
-        const { data: undelivered } = await supabase
-          .from('support_chat_messages')
-          .update({ delivery_status: 'delivered', delivered_at: nowIso })
-          .eq('session_id', state.session.id)
-          .eq('sender_role', 'admin')
-          .eq('delivery_status', 'sent')
-          .select('id');
-
-        if (Array.isArray(undelivered) && undelivered.length > 0) {
-          broadcastToAdmins({
-            type: 'messages:delivered',
-            sessionId: state.session.id,
-            messageIds: undelivered.map((u) => String((u as { id: string }).id)),
-            deliveredAt: nowIso,
-          });
-        }
-      }
-
-      sendWsJson(ws, {
-        type: 'init:student',
-        session: state.session,
-        messages: state.messages,
-        awaitingFeedbackSession: null,
-        adminPresence: getAdminPresencePayload(),
-      });
-    }
-
-    ws.on('message', async (rawBuf) => {
-      try {
-        const msgData = JSON.parse(String(rawBuf)) as Record<string, unknown>;
-        const type = String(msgData.type || '');
-
-        switch (type) {
-          case 'ping': {
-            ws.isAlive = true;
-            sendWsJson(ws, { type: 'pong', ts: Date.now() });
-            break;
-          }
-          case 'session:open': {
-            if (ws.chatRole === 'student' && ws.studentId) {
-              const opened = await openOrCreateStudentChatSession(ws.studentId);
-              sendWsJson(ws, {
-                type: 'session:opened',
-                session: opened.session,
-                messages: opened.messages,
-                adminPresence: getAdminPresencePayload(),
-              });
-            }
-            break;
-          }
-          case 'message:send': {
-            await insertAndBroadcastChatMessage({
-              id: msgData.id ? String(msgData.id) : msgData.messageId ? String(msgData.messageId) : undefined,
-              sessionId: msgData.sessionId ? String(msgData.sessionId) : undefined,
-              senderRole: ws.chatRole === 'admin' ? 'admin' : 'student',
-              studentId: ws.studentId,
-              senderId: msgData.senderId ? String(msgData.senderId) : ws.studentId || ws.adminId,
-              senderName: msgData.senderName ? String(msgData.senderName) : undefined,
-              message: msgData.message ? String(msgData.message) : '',
-              attachmentName: msgData.attachmentName ? String(msgData.attachmentName) : undefined,
-              attachmentType: msgData.attachmentType ? String(msgData.attachmentType) : undefined,
-              attachmentData: msgData.attachmentData ? String(msgData.attachmentData) : undefined,
-            });
-            break;
-          }
-          case 'messages:read': {
-            const sessionId = String(msgData.sessionId || '').trim();
-            if (sessionId) {
-              await markChatSessionRead(sessionId, ws.chatRole === 'admin' ? 'admin' : 'student');
-            }
-            break;
-          }
-          case 'typing': {
-            const sessionId = String(msgData.sessionId || '').trim();
-            const isTyping = Boolean(msgData.isTyping);
-            if (!sessionId) break;
-            if (ws.chatRole === 'student') {
-              broadcastToAdmins({
-                type: 'typing:update',
-                role: 'student',
-                sessionId,
-                isTyping,
-              });
-            } else {
-              const { data: sRow } = await supabase
-                .from('support_chat_sessions')
-                .select('student_id')
-                .eq('id', sessionId)
-                .maybeSingle();
-              if (sRow?.student_id) {
-                broadcastToStudent(String(sRow.student_id), {
-                  type: 'typing:update',
-                  role: 'admin',
-                  sessionId,
-                  isTyping,
-                });
-              }
-            }
-            break;
-          }
-          case 'session:end': {
-            if (ws.chatRole === 'admin') {
-              const sessionId = String(msgData.sessionId || '').trim();
-              if (sessionId) {
-                await endSupportChatSession(sessionId);
-              }
-            }
-            break;
-          }
-          case 'feedback:submit': {
-            if (ws.chatRole === 'student' && ws.studentId) {
-              const sessionId = String(msgData.sessionId || '').trim();
-              if (sessionId) {
-                await submitSupportChatFeedback({
-                  sessionId,
-                  studentId: ws.studentId,
-                  rating: typeof msgData.rating === 'number' ? msgData.rating : null,
-                  feedbackText: msgData.feedbackText ? String(msgData.feedbackText) : undefined,
-                  skipped: Boolean(msgData.skipped),
-                });
-              }
-            }
-            break;
-          }
-        }
+        const expiredIds = expired.map((r) => encodeURIComponent(r.id)).join(',');
+        await fetch(`${sbUrl}/rest/v1/payment_orders?id=in.(${expiredIds})`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({ slip_url: null, slip_storage_path: null }),
+        }).catch(() => {});
       } catch {
-        // Ignore malformed client WS messages
+        // Ignore transient cleanup failures
       }
-    });
+    };
 
-    ws.on('close', async () => {
-      const nowIso = new Date().toISOString();
-      if (ws.chatRole === 'admin') {
-        adminSockets.delete(ws);
-        if (!isAdminOnlineNow()) {
-          adminLastSeenAt = nowIso;
-          await supabase
-            .from('support_chat_sessions')
-            .update({ admin_is_online: false, admin_last_seen_at: nowIso })
-            .eq('status', 'active');
-          for (const sId of studentSockets.keys()) {
-            broadcastToStudent(sId, {
-              type: 'presence:update',
-              targetRole: 'admin',
-              isOnline: false,
-              lastSeenAt: nowIso,
-            });
-          }
-        }
-      } else if (ws.studentId) {
-        const set = studentSockets.get(ws.studentId);
-        if (set) {
-          set.delete(ws);
-          if (set.size === 0) {
-            studentSockets.delete(ws.studentId);
-          }
-        }
-        if (!isStudentOnlineNow(ws.studentId)) {
-          await supabase
-            .from('students')
-            .update({ is_online: false, last_seen_at: nowIso })
-            .eq('id', ws.studentId);
-          await supabase
-            .from('support_chat_sessions')
-            .update({ student_is_online: false, student_last_seen_at: nowIso })
-            .eq('student_id', ws.studentId)
-            .eq('status', 'active');
-          broadcastToAdmins({
-            type: 'presence:update',
-            targetRole: 'student',
-            studentId: ws.studentId,
-            isOnline: false,
-            lastSeenAt: nowIso,
-          });
-        }
-      }
-    });
-  });
-
-  // Prune dead/half-open mobile sockets promptly every 30s
-  const heartbeatInterval = setInterval(() => {
-    for (const rawClient of wss.clients) {
-      const client = rawClient as ChatWs;
-      if (client.isAlive === false) {
-        client.terminate();
-        continue;
-      }
-      client.isAlive = false;
-      try {
-        client.ping();
-      } catch {
-        // Ignore ping errors on closing sockets
-      }
-    }
-  }, 30000);
-
-  wss.on('close', () => clearInterval(heartbeatInterval));
-
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`EPS Sri Lanka server listening on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      void sweepExpiredPaymentSlips();
+    }, 2500);
+    setInterval(() => {
+      void sweepExpiredPaymentSlips();
+    }, 5 * 60 * 1000);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+createApp();

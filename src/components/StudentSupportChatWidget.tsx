@@ -226,26 +226,8 @@ export const StudentSupportChatWidget: React.FC = () => {
     let pingTimer: ReturnType<typeof setInterval> | null = null;
     let retryAttempt = 0;
 
-    const clearSocketTimers = () => {
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (pingTimer) {
-        clearInterval(pingTimer);
-        pingTimer = null;
-      }
-    };
-
     const connect = () => {
       if (disposed) return;
-      if (
-        wsRef.current &&
-        (wsRef.current.readyState === WebSocket.OPEN ||
-          wsRef.current.readyState === WebSocket.CONNECTING)
-      ) {
-        return;
-      }
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${window.location.host}/ws/support-chat?role=student&studentId=${encodeURIComponent(
         currentUser.id
@@ -405,9 +387,6 @@ export const StudentSupportChatWidget: React.FC = () => {
           clearInterval(pingTimer);
           pingTimer = null;
         }
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-        }
         setIsConnected(false);
         if (!disposed) {
           const delay = Math.min(10000, 1000 * Math.pow(1.6, retryAttempt));
@@ -421,44 +400,19 @@ export const StudentSupportChatWidget: React.FC = () => {
       };
     };
 
-    const handleResumeSync = () => {
-      if (disposed) return;
-      if (document.visibilityState === 'hidden') return;
-      void fetchStudentSnapshot();
-      const ws = wsRef.current;
-      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-        clearSocketTimers();
-        retryAttempt = 0;
-        connect();
-      } else if (ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(JSON.stringify({ type: 'ping' }));
-        } catch {
-          ws.close();
-        }
-      }
-    };
-
     connect();
-    window.addEventListener('online', handleResumeSync);
-    window.addEventListener('focus', handleResumeSync);
-    window.addEventListener('pageshow', handleResumeSync);
-    document.addEventListener('visibilitychange', handleResumeSync);
 
     return () => {
       disposed = true;
-      window.removeEventListener('online', handleResumeSync);
-      window.removeEventListener('focus', handleResumeSync);
-      window.removeEventListener('pageshow', handleResumeSync);
-      document.removeEventListener('visibilitychange', handleResumeSync);
-      clearSocketTimers();
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (pingTimer) clearInterval(pingTimer);
       if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
       if (wsRef.current) {
         wsRef.current.close();
         wsRef.current = null;
       }
     };
-  }, [isEligiblePaidStudent, currentUser?.id, sendReadReceipt, fetchStudentSnapshot]);
+  }, [isEligiblePaidStudent, currentUser?.id, sendReadReceipt]);
 
   const openOrStartSession = useCallback(async (): Promise<SupportChatSession | null> => {
     if (!currentUser?.id) return null;
@@ -593,81 +547,85 @@ export const StudentSupportChatWidget: React.FC = () => {
         }
       }
 
-      const clientMsgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-
-      // Guaranteed authoritative delivery via HTTP REST (persists to DB + pushes instantaneously to Admin WS)
-      // Avoids half-open/stale mobile WebSocket drops on iOS Safari & Android Chrome after phone sleep/network switch.
-      let savedViaApi = false;
-      try {
-        const res = await fetch('/api/chat/message/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: clientMsgId,
-            senderRole: 'student',
-            studentId: currentUser.id,
-            senderId: currentUser.id,
-            senderName: currentUser.name,
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'message:send',
             sessionId: activeSess?.id || '',
             message: clean,
             attachmentName: uploadedAtt?.attachmentName,
             attachmentType: uploadedAtt?.attachmentType,
             attachmentData: uploadedAtt?.attachmentData,
-          }),
-        });
-        const data = res.ok ? await parseJsonResponseSafe(res) : null;
-        if (data?.ok && data?.message) {
-          savedViaApi = true;
-          if (data.session) {
-            setSession(data.session);
-            sessionRef.current = data.session;
+          })
+        );
+        setDraft('');
+        setPendingAttachment(null);
+        scrollToBottom();
+      } else {
+        // Mobile / Cloudflare Pages / sleeping connection automatic HTTP REST + direct Supabase fallback
+        let savedViaApi = false;
+        try {
+          const res = await fetch('/api/chat/message/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              senderRole: 'student',
+              studentId: currentUser.id,
+              sessionId: activeSess?.id || '',
+              message: clean,
+              attachmentName: uploadedAtt?.attachmentName,
+              attachmentType: uploadedAtt?.attachmentType,
+              attachmentData: uploadedAtt?.attachmentData,
+            }),
+          });
+          const data = res.ok ? await parseJsonResponseSafe(res) : null;
+          if (data?.ok && data?.message) {
+            savedViaApi = true;
+            if (data.session) setSession(data.session);
+            setMessages((prev) =>
+              prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+            );
+          }
+        } catch {
+          savedViaApi = false;
+        }
+
+        if (!savedViaApi) {
+          let ensuredSession = activeSess;
+          if (!ensuredSession) {
+            const directOpened = await openOrCreateStudentSessionDirect(
+              currentUser,
+              hasVideoPackageAccess
+            );
+            ensuredSession = directOpened.session;
+            if (ensuredSession) setSession(ensuredSession);
+          }
+          if (!ensuredSession) {
+            throw new Error('Failed to open live chat session');
+          }
+          const directMsg = await sendChatMessageDirect({
+            sessionId: ensuredSession.id,
+            senderRole: 'student',
+            senderId: currentUser.id,
+            senderName: currentUser.name,
+            message: clean,
+            attachmentName: uploadedAtt?.attachmentName,
+            attachmentType: uploadedAtt?.attachmentType,
+            attachmentData: uploadedAtt?.attachmentData,
+          });
+          if (!directMsg) {
+            throw new Error('Failed to send message directly');
           }
           setMessages((prev) =>
-            prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]
+            prev.some((m) => m.id === directMsg.id) ? prev : [...prev, directMsg]
           );
         }
-      } catch {
-        savedViaApi = false;
-      }
 
-      if (!savedViaApi) {
-        let ensuredSession = activeSess;
-        if (!ensuredSession) {
-          const directOpened = await openOrCreateStudentSessionDirect(
-            currentUser,
-            hasVideoPackageAccess
-          );
-          ensuredSession = directOpened.session;
-          if (ensuredSession) {
-            setSession(ensuredSession);
-            sessionRef.current = ensuredSession;
-          }
-        }
-        if (!ensuredSession) {
-          throw new Error('Failed to open live chat session');
-        }
-        const directMsg = await sendChatMessageDirect({
-          id: clientMsgId,
-          sessionId: ensuredSession.id,
-          senderRole: 'student',
-          senderId: currentUser.id,
-          senderName: currentUser.name,
-          message: clean,
-          attachmentName: uploadedAtt?.attachmentName,
-          attachmentType: uploadedAtt?.attachmentType,
-          attachmentData: uploadedAtt?.attachmentData,
-        });
-        if (!directMsg) {
-          throw new Error('Failed to send message directly');
-        }
-        setMessages((prev) =>
-          prev.some((m) => m.id === directMsg.id) ? prev : [...prev, directMsg]
-        );
+        setDraft('');
+        setPendingAttachment(null);
+        scrollToBottom();
       }
-
-      setDraft('');
-      setPendingAttachment(null);
-      scrollToBottom();
     } catch {
       setNotification('පණිවිඩය යැවීමට නොහැකි විය. අන්තර්ජාල සම්බන්ධතාවය පරීක්ෂා කර නැවත උත්සාහ කරන්න.');
     } finally {
@@ -745,7 +703,7 @@ export const StudentSupportChatWidget: React.FC = () => {
             role="dialog"
             aria-modal="true"
             aria-label="Live Support Chat"
-            className="pointer-events-auto fixed inset-x-2 bottom-2 h-[min(560px,calc(100dvh-4.5rem))] sm:static sm:w-[400px] sm:max-w-[400px] sm:h-[min(560px,calc(100dvh-6rem))] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+            className="pointer-events-auto fixed inset-x-2 bottom-2 top-[calc(env(safe-area-inset-top,0px)+4.5rem)] sm:static sm:w-[400px] sm:max-w-[400px] sm:h-[min(560px,calc(100dvh-6rem))] bg-white border border-slate-200 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
           >
             {/* Chat Header */}
             <div className="bg-[#092B63] text-white px-4 py-3 flex items-center justify-between gap-2 shrink-0">
@@ -1067,7 +1025,7 @@ export const StudentSupportChatWidget: React.FC = () => {
                 {pendingAttachment && (
                   <div className="px-3 py-2 bg-blue-50 border-t border-blue-200 flex items-center justify-between gap-2 text-xs shrink-0">
                     <div className="flex items-center gap-2 min-w-0">
-                      {pendingAttachment.attachmentType.startsWith('image/') ? (
+                      {pendingAttachment.attachmentType.startsWith('image/') && pendingAttachment.attachmentData ? (
                         <img
                           src={pendingAttachment.attachmentData}
                           alt="Preview"
@@ -1101,7 +1059,6 @@ export const StudentSupportChatWidget: React.FC = () => {
                 {/* Message Composer */}
                 <form
                   onSubmit={handleSendMessage}
-                  noValidate
                   className="p-2.5 sm:p-3 pb-[calc(env(safe-area-inset-bottom,0px)+0.65rem)] sm:pb-3 bg-white border-t border-slate-200 flex items-center gap-1.5 sm:gap-2 shrink-0"
                 >
                   <input
@@ -1117,7 +1074,7 @@ export const StudentSupportChatWidget: React.FC = () => {
                     onClick={() => fileInputRef.current?.click()}
                     title="Screenshot හෝ PDF ගොනුවක් අමුණන්න"
                     aria-label="Screenshot හෝ PDF අමුණන්න"
-                    className="min-w-11 min-h-11 sm:min-w-10 sm:min-h-10 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50 touch-manipulation"
+                    className="min-w-11 min-h-11 sm:min-w-10 sm:min-h-10 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50"
                   >
                     {isPreparingAttachment ? (
                       <Loader2 className="w-4 h-4 animate-spin text-[#092B63]" />
@@ -1128,18 +1085,17 @@ export const StudentSupportChatWidget: React.FC = () => {
                   <input
                     type="text"
                     value={draft}
-                    enterKeyHint="send"
                     onChange={(e) => handleDraftChange(e.target.value)}
                     onBlur={() => emitTyping(false)}
                     placeholder="පණිවිඩය හෝ ගැටලුව ටයිප් කරන්න..."
                     maxLength={1500}
-                    className="flex-1 min-w-0 min-h-11 sm:min-h-10 px-3 sm:px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-base sm:text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-[#092B63]"
+                    className="flex-1 min-w-0 min-h-11 sm:min-h-10 px-3 sm:px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm sm:text-xs text-slate-900 placeholder:text-slate-500 focus:outline-none focus:border-[#092B63]"
                   />
                   <button
                     type="submit"
                     disabled={(!draft.trim() && !pendingAttachment) || isSendingMessage}
                     aria-label="පණිවිඩය යවන්න"
-                    className="min-w-11 min-h-11 sm:min-w-10 sm:min-h-10 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-45 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer touch-manipulation"
+                    className="min-w-11 min-h-11 sm:min-w-10 sm:min-h-10 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-45 text-white flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                   >
                     {isSendingMessage ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -1205,11 +1161,13 @@ export const StudentSupportChatWidget: React.FC = () => {
               </div>
             </div>
             <div className="p-3 bg-slate-900 flex items-center justify-center max-h-[78dvh] overflow-auto">
-              <img
-                src={previewImage.src}
-                alt={previewImage.name}
-                className="max-h-[72dvh] w-auto object-contain rounded-lg"
-              />
+              {previewImage.src && (
+                <img
+                  src={previewImage.src}
+                  alt={previewImage.name}
+                  className="max-h-[72dvh] w-auto object-contain rounded-lg"
+                />
+              )}
             </div>
           </div>
         </div>

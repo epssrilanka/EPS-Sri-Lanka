@@ -991,6 +991,22 @@ export const AdminPanel: React.FC = () => {
 
   // Category addition input
   const [newCategoryName, setNewCategoryName] = useState('');
+  const [dictSearchTerm, setDictSearchTerm] = useState('');
+  const [dictFilterCategory, setDictFilterCategory] = useState('all');
+  const [dictVisibleLimit, setDictVisibleLimit] = useState(60);
+
+  const filteredAdminDictWords = dictionaryWords.filter((w) => {
+    const matchCat = dictFilterCategory === 'all' || w.category === dictFilterCategory;
+    if (!matchCat) return false;
+    const term = dictSearchTerm.trim().toLowerCase();
+    if (!term) return true;
+    return (
+      w.korean.toLowerCase().includes(term) ||
+      w.pronunciation.toLowerCase().includes(term) ||
+      w.sinhala.toLowerCase().includes(term) ||
+      (w.english && w.english.toLowerCase().includes(term))
+    );
+  });
 
   const handleOpenAddDict = () => {
     setEditingDictId(null);
@@ -3520,7 +3536,9 @@ export const AdminPanel: React.FC = () => {
             <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
-                  <h3 className="text-base sm:text-lg font-black text-slate-900">ඩික්ෂනරිය කළමනාකරණය (Korean – Sinhala – English)</h3>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900">
+                    ඩික්ෂනරිය කළමනාකරණය (Korean – Sinhala – English) ({filteredAdminDictWords.length})
+                  </h3>
                   <p className="text-xs text-slate-500">නව වචන ඇතුළත් කිරීම, සිංහල හා ඉංග්‍රීසි තේරුම් සංශෝධනය කිරීම හෝ ඉවත් කිරීම</p>
                 </div>
                 <button
@@ -3532,8 +3550,39 @@ export const AdminPanel: React.FC = () => {
                 </button>
               </div>
 
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={dictSearchTerm}
+                    onChange={(e) => {
+                      setDictSearchTerm(e.target.value);
+                      setDictVisibleLimit(60);
+                    }}
+                    placeholder="කොරියානු, සිංහල හෝ ඉංග්‍රීසි වචනයෙන් සොයන්න..."
+                    className="w-full pl-9 pr-3.5 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20"
+                  />
+                </div>
+                <select
+                  value={dictFilterCategory}
+                  onChange={(e) => {
+                    setDictFilterCategory(e.target.value);
+                    setDictVisibleLimit(60);
+                  }}
+                  className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]/20"
+                >
+                  <option value="all">සියලුම කාණ්ඩ ({dictionaryWords.length})</option>
+                  {dictionaryCategories.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                {dictionaryWords.map((w) => (
+                {filteredAdminDictWords.slice(0, dictVisibleLimit).map((w) => (
                   <div
                     key={w.id}
                     className="p-4 rounded-xl border border-slate-200 flex items-start justify-between gap-3 text-xs hover:border-slate-300 transition-colors"
@@ -3571,6 +3620,25 @@ export const AdminPanel: React.FC = () => {
                   </div>
                 ))}
               </div>
+
+              {filteredAdminDictWords.length > dictVisibleLimit && (
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setDictVisibleLimit((prev) => prev + 60)}
+                    className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] cursor-pointer"
+                  >
+                    තව වචන පෙන්වන්න (+{Math.min(60, filteredAdminDictWords.length - dictVisibleLimit)} / ඉතිරි {filteredAdminDictWords.length - dictVisibleLimit})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDictVisibleLimit(filteredAdminDictWords.length)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                  >
+                    සියල්ල පෙන්වන්න ({filteredAdminDictWords.length})
+                  </button>
+                </div>
+              )}
             </div>
 
           </div>
@@ -4328,9 +4396,9 @@ export const AdminPanel: React.FC = () => {
                           <div className="flex items-start justify-between gap-3">
                             <div className="flex items-center gap-3 min-w-0 flex-1">
                               <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center overflow-hidden shrink-0">
-                                {acc.logoUrl ? (
+                                {acc.logoUrl?.trim() ? (
                                   <img
-                                    src={acc.logoUrl}
+                                    src={acc.logoUrl.trim()}
                                     alt={acc.bankName}
                                     className="w-full h-full object-contain p-1"
                                   />
@@ -4621,11 +4689,17 @@ export const AdminPanel: React.FC = () => {
                           </div>
 
                           <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex justify-center">
-                            <img
-                              src={qr.qrCodeUrl}
-                              alt={qr.title}
-                              className="w-32 h-32 sm:w-36 sm:h-36 max-w-full object-contain bg-white rounded-lg p-1 border border-slate-100"
-                            />
+                            {qr.qrCodeUrl?.trim() ? (
+                              <img
+                                src={qr.qrCodeUrl.trim()}
+                                alt={qr.title}
+                                className="w-32 h-32 sm:w-36 sm:h-36 max-w-full object-contain bg-white rounded-lg p-1 border border-slate-100"
+                              />
+                            ) : (
+                              <div className="w-32 h-32 sm:w-36 sm:h-36 flex items-center justify-center bg-white rounded-lg border border-slate-100">
+                                <QrCode className="w-10 h-10 text-slate-300" />
+                              </div>
+                            )}
                           </div>
 
                           {qr.merchantName && (
@@ -5431,11 +5505,13 @@ export const AdminPanel: React.FC = () => {
                         className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
                       >
                         <div className="relative aspect-[3/1] bg-slate-900 overflow-hidden">
-                          <img
-                            src={formatGoogleDriveUrl(b.imageUrl)}
-                            alt={b.title}
-                            className="w-full h-full object-contain sm:object-cover"
-                          />
+                          {formatGoogleDriveUrl(b.imageUrl) && (
+                            <img
+                              src={formatGoogleDriveUrl(b.imageUrl)}
+                              alt={b.title}
+                              className="w-full h-full object-contain sm:object-cover"
+                            />
+                          )}
                           <div className="absolute top-2 left-2">
                             <span className="bg-black/60 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">
                               Order #{b.order}
@@ -5559,7 +5635,7 @@ export const AdminPanel: React.FC = () => {
                           </button>
                         </div>
 
-                        {p.imageUrl && (
+                        {formatGoogleDriveUrl(p.imageUrl) && (
                           <div className="aspect-video w-full rounded-xl overflow-hidden bg-slate-900 max-h-36">
                             <img
                               src={formatGoogleDriveUrl(p.imageUrl)}
@@ -6952,7 +7028,7 @@ export const AdminPanel: React.FC = () => {
                   onChange={(e) => setBImageUrl(e.target.value)}
                   className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px]"
                 />
-                {bImageUrl && (
+                {formatGoogleDriveUrl(bImageUrl) && (
                   <div className="mt-2 aspect-[3/1] rounded-xl overflow-hidden bg-slate-900 border">
                     <img
                       src={formatGoogleDriveUrl(bImageUrl)}
@@ -7081,7 +7157,7 @@ export const AdminPanel: React.FC = () => {
                   onChange={(e) => setPImageUrl(e.target.value)}
                   className="w-full p-2.5 rounded-lg border border-slate-300 font-mono text-[11px]"
                 />
-                {pImageUrl && (
+                {formatGoogleDriveUrl(pImageUrl) && (
                   <div className="mt-2 aspect-video rounded-xl overflow-hidden bg-slate-900 border max-h-32">
                     <img
                       src={formatGoogleDriveUrl(pImageUrl)}

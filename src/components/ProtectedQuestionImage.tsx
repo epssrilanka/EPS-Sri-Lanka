@@ -130,7 +130,7 @@ export const ProtectedQuestionImage: React.FC<ProtectedQuestionImageProps> = ({
             referrerPolicy="no-referrer"
           />
         </div>
-      ) : (
+      ) : imgUrls[candidateIndex] ? (
         <img
           src={imgUrls[candidateIndex]}
           alt={alt}
@@ -144,7 +144,7 @@ export const ProtectedQuestionImage: React.FC<ProtectedQuestionImageProps> = ({
             WebkitTouchCallout: 'none',
           }}
         />
-      )}
+      ) : null}
     </div>
   );
 };

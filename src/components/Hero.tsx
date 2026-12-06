@@ -7,6 +7,7 @@ import {
   FileText,
   GraduationCap,
   Headphones,
+  Languages,
   Search,
   Sparkles,
 } from 'lucide-react';
@@ -65,6 +66,15 @@ export const Hero: React.FC = () => {
               >
                 <GraduationCap className="w-4 h-4 text-[#164B9B]" />
                 <span>නොමිලේ UBT Exam එකක් කරන්න</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveView('beginner')}
+                className="w-full sm:w-auto px-5 py-3.5 rounded-xl text-sm font-bold text-[#C51D3A] bg-rose-50/70 border border-rose-200 hover:border-[#C51D3A] hover:bg-rose-50 transition-all flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Languages className="w-4 h-4 text-[#C51D3A]" />
+                <span>මුල සිට කොරියානු ඉගෙනගන්න</span>
               </button>
             </div>
 

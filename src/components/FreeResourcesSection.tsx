@@ -929,11 +929,13 @@ export const FreeResourcesSection: React.FC = () => {
                     onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
                     preload="metadata"
                     src={
-                      instantTrackRetryCount > 0
-                        ? `${activeInstantMatch.track.streamUrl}${
-                            activeInstantMatch.track.streamUrl.includes('?') ? '&' : '?'
-                          }${instantTrackRetryCount >= 2 ? 'refresh=1&' : ''}retry=${instantTrackRetryCount}`
-                        : activeInstantMatch.track.streamUrl
+                      activeInstantMatch.track.streamUrl
+                        ? instantTrackRetryCount > 0
+                          ? `${activeInstantMatch.track.streamUrl}${
+                              activeInstantMatch.track.streamUrl.includes('?') ? '&' : '?'
+                            }${instantTrackRetryCount >= 2 ? 'refresh=1&' : ''}retry=${instantTrackRetryCount}`
+                          : activeInstantMatch.track.streamUrl
+                        : undefined
                     }
                     onError={() => {
                       if (instantTrackRetryCount < 2) {
