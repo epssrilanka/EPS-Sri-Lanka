@@ -29,6 +29,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { Loader2, Lock, LogIn } from 'lucide-react';
 
+import { VideoPackageSection } from './components/VideoPackageSection';
+import { LecturerVideoCoursesSection } from './components/LecturerVideoCoursesSection';
+
 const AdminPanel = lazyWithRetry(
   () => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })),
   'AdminPanel'
@@ -42,6 +45,11 @@ const PublisherPortalPage = lazyWithRetry(
 const PublisherRegisterPage = lazyWithRetry(
   () => import('./components/PublisherRegisterPage').then((m) => ({ default: m.PublisherRegisterPage })),
   'PublisherRegisterPage'
+);
+
+const LecturerPortalPage = lazyWithRetry(
+  () => import('./components/LecturerPortalPage').then((m) => ({ default: m.LecturerPortalPage })),
+  'LecturerPortalPage'
 );
 
 const AdminLoadingFallback: React.FC = () => (
@@ -66,11 +74,13 @@ const MainContent: React.FC = () => {
     activeView === 'publisher_register' ||
     activeView === 'publisher_terms' ||
     activeView === 'publisher_privacy';
+  const isLecturerView =
+    activeView === 'lecturer' || activeView === 'lecturer_register';
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
       <Header />
-      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && <NotificationAdBanner />}
+      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && !isLecturerView && <NotificationAdBanner />}
 
       <main className="flex-1 w-full min-w-0">
         <ErrorBoundary>
@@ -86,6 +96,10 @@ const MainContent: React.FC = () => {
             <Suspense fallback={<AdminLoadingFallback />}>
               <PublisherPortalPage />
             </Suspense>
+          ) : isLecturerView ? (
+            <Suspense fallback={<AdminLoadingFallback />}>
+              <LecturerPortalPage />
+            </Suspense>
           ) : isStudent ? (
             <StudentDashboard />
           ) : (
@@ -98,6 +112,9 @@ const MainContent: React.FC = () => {
                   <FeaturesSection />
                   <FreeExamsBanner />
                   <PackagesSection />
+                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
+                    <LecturerVideoCoursesSection />
+                  </div>
                   <FreeResourcesSection />
                   <VisionSection />
                 </>
@@ -112,6 +129,12 @@ const MainContent: React.FC = () => {
               {activeView === 'dictionary' && <DictionarySection />}
 
               {activeView === 'books' && <FreeResourcesSection />}
+
+              {activeView === 'videos' && (
+                <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+                  <VideoPackageSection />
+                </div>
+              )}
 
               {activeView === 'support' && <SupportTicketPage />}
 
@@ -135,14 +158,14 @@ const MainContent: React.FC = () => {
         </ErrorBoundary>
       </main>
 
-      {(!isStudent || isLegalView || isThankYouView || isPublisherView || activeView === 'support') && <Footer />}
+      {(!isStudent || isLegalView || isThankYouView || isPublisherView || isLecturerView || activeView === 'support') && <Footer />}
 
       {/* Global Modals, Live Chat & Notifications */}
       <AuthModal />
       <PackagePurchaseModal />
       <NotificationToast />
       {isPublisherView ? <PublisherSupportChatWidget /> : <StudentSupportChatWidget />}
-      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && activeView !== 'support' && <PopupAdModal />}
+      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && !isLecturerView && activeView !== 'support' && <PopupAdModal />}
     </div>
   );
 };

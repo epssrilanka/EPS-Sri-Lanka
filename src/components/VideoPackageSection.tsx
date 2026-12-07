@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../context/AppContext';
 import { PackageTier, VIDEO_COURSE_PRICES, VideoPackage } from '../types';
 import { extractCleanMediaUrl } from '../utils/imageUtils';
+import { LecturerVideoCoursesSection } from './LecturerVideoCoursesSection';
 import {
   AlertCircle,
   ArrowLeft,
@@ -1798,7 +1799,44 @@ export const VideoPackageSection: React.FC = () => {
   }, [activeVideoPackages, selectedPackageId]);
 
   if (!isLoggedInStudent) {
-    return null;
+    return (
+      <div className="space-y-8">
+        <LecturerVideoCoursesSection />
+        <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-[#092B63] text-[11px] font-black">
+              <Video className="w-3.5 h-3.5" />
+              <span>පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time)</span>
+            </div>
+            <h3 className="text-lg font-black text-slate-900">
+              EPS-TOPIK පෙළපොත් 1 &amp; 2 පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව
+            </h3>
+            <p className="text-xs text-slate-600 max-w-2xl">
+              පාඩම් 60 Life Time වීඩියෝ පැකේජය මිලදී ගැනීමට හෝ ඔබගේ ගිණුමෙන් නැරඹීමට කරුණාකර ගිණුමට පිවිසෙන්න (Login) හෝ පැකේජයක් තෝරාගන්න.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setActiveModal('login')}
+              className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#092B63] text-xs font-black cursor-pointer"
+            >
+              ගිණුමට පිවිසෙන්න (Login)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCheckoutPackage('video_course');
+                setActiveModal('checkout');
+              }}
+              className="px-4 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black cursor-pointer"
+            >
+              වීඩියෝ පැකේජය ලබාගන්න
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const tierPricingList: { tier: PackageTier; label: string; price: number }[] = [
@@ -1820,7 +1858,8 @@ export const VideoPackageSection: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-8">
+      <LecturerVideoCoursesSection />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#092B63] flex items-center justify-center shrink-0">

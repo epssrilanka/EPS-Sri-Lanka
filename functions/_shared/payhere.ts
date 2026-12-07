@@ -131,6 +131,218 @@ async function callSupabaseRpc(
   }
 }
 
+async function supabaseRestFetch(
+  env: PayHereEnv,
+  path: string,
+  init: RequestInit = {}
+): Promise<{ ok: boolean; status: number; data: unknown }> {
+  const { sbUrl, sbKey } = getSupabaseConfig(env);
+  try {
+    const headers: Record<string, string> = {
+      apikey: sbKey,
+      Authorization: `Bearer ${sbKey}`,
+      'Content-Type': 'application/json',
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    const res = await fetch(`${sbUrl}/rest/v1/${path}`, { ...init, headers });
+    const data = await res.json().catch(() => null);
+    return { ok: res.ok, status: res.status, data };
+  } catch {
+    return { ok: false, status: 500, data: null };
+  }
+}
+
+function buildPayHereAdminNoteTags(params: {
+  md5sig?: string | null;
+  paymentId?: string | null;
+  statusCode?: number | null;
+  md5sigVerified?: boolean;
+}): string {
+  const parts = ['[PAYHERE_METHOD]'];
+  if (params.md5sig) parts.push(`[PH_SIG:${params.md5sig}]`);
+  if (params.paymentId) parts.push(`[PH_PID:${params.paymentId}]`);
+  if (params.statusCode !== undefined && params.statusCode !== null) {
+    parts.push(`[PH_SC:${params.statusCode}]`);
+  }
+  if (params.md5sigVerified) parts.push('[PH_VERIFIED:true]');
+  return parts.join('');
+}
+
+async function recordPendingPayHereOrderInDb(
+  env: PayHereEnv,
+  params: {
+    orderId: string;
+    paymentId?: string | null;
+    intentToken?: string | null;
+    md5sig?: string | null;
+    md5sigVerified?: boolean;
+    statusCode?: number | null;
+    fullName?: string | null;
+    whatsapp?: string | null;
+    email?: string | null;
+    nic?: string | null;
+    city?: string | null;
+    packageTier?: string | null;
+    amount?: number | null;
+  }
+): Promise<{
+  ok: boolean;
+  alreadyApproved: boolean;
+  orderId: string;
+  transactionId: string;
+  studentName?: string | null;
+  username?: string | null;
+  whatsapp?: string | null;
+  email?: string | null;
+  packageTier?: string | null;
+  amount?: number | null;
+  validUntil?: string | null;
+  paidAt?: string | null;
+  isNewStudent?: boolean;
+}> {
+  const rpcRes = await callSupabaseRpc(env, 'record_pending_payhere_order', {
+    p_order_id: params.orderId,
+    p_payment_id: params.paymentId || null,
+    p_intent_token: params.intentToken || null,
+    p_md5sig: params.md5sig || null,
+    p_md5sig_verified: Boolean(params.md5sigVerified),
+    p_status_code: params.statusCode ?? 2,
+    p_full_name: params.fullName || null,
+    p_whatsapp: params.whatsapp || null,
+    p_email: params.email || null,
+    p_nic: params.nic || null,
+    p_city: params.city || null,
+    p_package_tier:
+      params.packageTier && ['silver', 'gold', 'premium', 'video_course'].includes(params.packageTier)
+        ? params.packageTier
+        : null,
+    p_amount: params.amount ?? null,
+  });
+
+  if (rpcRes.ok && rpcRes.data && typeof rpcRes.data === 'object') {
+    const d = rpcRes.data as Record<string, unknown>;
+    if (d.success) {
+      return {
+        ok: true,
+        alreadyApproved: Boolean(d.already_approved || d.already_activated),
+        orderId: String(d.order_id || params.orderId),
+        transactionId: String(d.transaction_id || params.paymentId || params.orderId),
+        studentName: (d.student_name as string) || params.fullName || null,
+        username: (d.username as string) || null,
+        whatsapp: (d.whatsapp as string) || params.whatsapp || null,
+        email: (d.email as string) || params.email || null,
+        packageTier: (d.package_tier as string) || params.packageTier || null,
+        amount: typeof d.amount === 'number' ? d.amount : params.amount ?? null,
+        validUntil: (d.package_valid_until as string) || null,
+        paidAt: (d.paid_at as string) || null,
+        isNewStudent: Boolean(d.is_new_student),
+      };
+    }
+  }
+
+  // Safe REST fallback when migration hasn't added record_pending_payhere_order yet
+  const txnRef = (params.paymentId || params.orderId || '').trim();
+  const safeOrderFilter = encodeURIComponent(params.orderId);
+  const safeTxnFilter = encodeURIComponent(txnRef);
+
+  const existingRes = await supabaseRestFetch(
+    env,
+    `payment_orders?or=(id.eq.${safeOrderFilter},transaction_id.eq.${safeTxnFilter},transaction_id.eq.${safeOrderFilter})&order=submitted_at.desc&limit=1`
+  );
+  const existingRows = Array.isArray(existingRes.data)
+    ? (existingRes.data as Array<Record<string, unknown>>)
+    : [];
+  const existing = existingRows[0];
+
+  const metaTags = buildPayHereAdminNoteTags({
+    md5sig: params.md5sig,
+    paymentId: params.paymentId || txnRef,
+    statusCode: params.statusCode ?? 2,
+    md5sigVerified: params.md5sigVerified,
+  });
+
+  if (existing && String(existing.status || '').toLowerCase() === 'approved') {
+    return {
+      ok: true,
+      alreadyApproved: true,
+      orderId: String(existing.id || params.orderId),
+      transactionId: String(existing.transaction_id || txnRef),
+      studentName: (existing.full_name as string) || params.fullName || null,
+      username: (existing.assigned_username as string) || null,
+      whatsapp: (existing.whatsapp as string) || params.whatsapp || null,
+      email: (existing.email as string) || params.email || null,
+      packageTier: (existing.package_tier as string) || params.packageTier || null,
+      amount: typeof existing.amount === 'number' ? existing.amount : params.amount ?? null,
+      paidAt: (existing.approved_at as string) || (existing.submitted_at as string) || null,
+      isNewStudent: Boolean(existing.is_new_account),
+    };
+  }
+
+  if (existing && existing.id) {
+    const prevNotes = typeof existing.admin_notes === 'string' ? existing.admin_notes : '';
+    const mergedNotes = prevNotes.includes('[PH_SIG:') ? prevNotes : `${prevNotes} ${metaTags}`.trim();
+    await supabaseRestFetch(env, `payment_orders?id=eq.${encodeURIComponent(String(existing.id))}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        transaction_id: params.paymentId || existing.transaction_id || txnRef,
+        payment_method: 'payhere',
+        auto_activated: false,
+        admin_notes: mergedNotes,
+      }),
+    });
+    return {
+      ok: true,
+      alreadyApproved: false,
+      orderId: String(existing.id),
+      transactionId: String(params.paymentId || existing.transaction_id || txnRef),
+      studentName: (existing.full_name as string) || params.fullName || null,
+      whatsapp: (existing.whatsapp as string) || params.whatsapp || null,
+      email: (existing.email as string) || params.email || null,
+      packageTier: (existing.package_tier as string) || params.packageTier || null,
+      amount: typeof existing.amount === 'number' ? existing.amount : params.amount ?? null,
+    };
+  }
+
+  // Create new PENDING order ONLY if we have whatsapp/student info (or intent)
+  const resolvedTier =
+    params.packageTier && ['silver', 'gold', 'premium', 'video_course'].includes(params.packageTier)
+      ? params.packageTier
+      : 'silver';
+  const newOrderId = params.orderId.startsWith('ord_') ? params.orderId : `ord_ph_${params.orderId}`;
+  const insertRes = await supabaseRestFetch(env, 'payment_orders', {
+    method: 'POST',
+    headers: { Prefer: 'return=representation' },
+    body: JSON.stringify({
+      id: newOrderId,
+      full_name: params.fullName || 'EPS Student',
+      whatsapp: params.whatsapp || 'N/A',
+      email: params.email || 'student@epssrilanka.lk',
+      nic: params.nic || null,
+      city: params.city || null,
+      package_tier: resolvedTier,
+      amount: params.amount ?? 0,
+      payment_method: 'payhere',
+      transaction_id: txnRef,
+      status: 'pending',
+      auto_activated: false,
+      submitted_at: new Date().toISOString(),
+      admin_notes: `${metaTags} PayHere payment verified — awaiting manual Admin approval`,
+    }),
+  });
+
+  return {
+    ok: insertRes.ok,
+    alreadyApproved: false,
+    orderId: newOrderId,
+    transactionId: txnRef,
+    studentName: params.fullName || null,
+    whatsapp: params.whatsapp || null,
+    email: params.email || null,
+    packageTier: resolvedTier,
+    amount: params.amount ?? null,
+  };
+}
+
 // Standard RFC 1321 MD5 implementation in pure TypeScript (Node + Cloudflare Workers compatible)
 const MD5_S = [
   7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
@@ -349,6 +561,7 @@ export async function processPayHereNotification(
     payhere_currency: payload.payhere_currency || null,
     status_code: payload.status_code || null,
     status_message: payload.status_message || null,
+    md5sig: payload.md5sig || null,
     method: payload.method || null,
     custom_1: payload.custom_1 || null,
     custom_2: payload.custom_2 || null,
@@ -373,28 +586,26 @@ export async function processPayHereNotification(
     p_raw_payload: safeRawPayload,
   });
 
-  // Strictly PayHere-only auto-activation when payment succeeded (status_code = 2) AND signature is verified
-  let autoActivated = false;
-  let activationUsername: string | null = null;
+  // Never auto-activate student accounts; record a PENDING order with md5sig for Admin manual verification & approval.
+  let pendingRecorded = false;
   if (parsedStatus === 2 && md5sigVerified) {
-    const actRes = await callSupabaseRpc(env, 'auto_activate_payhere_order', {
-      p_order_id: orderId,
-      p_payment_id: payload.payment_id || null,
-      p_intent_token: payload.custom_1 || null,
-      p_full_name: payload.customer_name || null,
-      p_whatsapp: payload.customer_phone || null,
-      p_email: payload.customer_email || null,
-      p_package_tier:
+    const rec = await recordPendingPayHereOrderInDb(env, {
+      orderId,
+      paymentId: payload.payment_id || null,
+      intentToken: payload.custom_1 || null,
+      md5sig: payload.md5sig || null,
+      md5sigVerified,
+      statusCode: parsedStatus,
+      fullName: payload.customer_name || null,
+      whatsapp: payload.customer_phone || null,
+      email: payload.customer_email || null,
+      packageTier:
         payload.custom_2 && ['silver', 'gold', 'premium', 'video_course'].includes(payload.custom_2)
           ? payload.custom_2
           : null,
-      p_amount: Number.isFinite(parsedAmount) ? parsedAmount : null,
+      amount: Number.isFinite(parsedAmount) ? parsedAmount : null,
     });
-    const actData = actRes.data as { success?: boolean; activated?: boolean; already_activated?: boolean; username?: string } | null;
-    if (actRes.ok && actData && (actData.activated || actData.already_activated)) {
-      autoActivated = true;
-      activationUsername = actData.username || null;
-    }
+    pendingRecorded = rec.ok;
   }
 
   return {
@@ -404,10 +615,11 @@ export async function processPayHereNotification(
       order_id: orderId,
       payment_id: payload.payment_id || null,
       status_code: Number.isFinite(parsedStatus) ? parsedStatus : null,
+      md5sig: payload.md5sig || null,
       verified: md5sigVerified,
       logged: rpcLogRes.ok,
-      auto_activated: autoActivated,
-      username: activationUsername,
+      auto_activated: false,
+      pending_admin_approval: pendingRecorded,
     },
   };
 }
@@ -467,33 +679,53 @@ export async function verifyPayHerePaymentAndActivate(
       string,
       unknown
     >;
-    const activated = Boolean(intentData.activated || intentData.already_activated);
+    const alreadyApprovedByAdmin = Boolean(intentData.already_activated || intentData.already_approved);
+    const verifiedPaid = alreadyApprovedByAdmin || Boolean(intentData.verified || intentData.activated || intentData.pending_admin_approval);
+
+    if (verifiedPaid && !alreadyApprovedByAdmin && intentData.order_id) {
+      await recordPendingPayHereOrderInDb(env, {
+        orderId: String(intentData.order_id),
+        paymentId: (intentData.transaction_id as string) || null,
+        intentToken,
+        md5sigVerified: true,
+        statusCode: 2,
+        fullName: (intentData.student_name as string) || fullName || null,
+        whatsapp: (intentData.whatsapp as string) || whatsapp || null,
+        email: (intentData.email as string) || email || null,
+        nic: nic || null,
+        city: city || null,
+        packageTier: (intentData.package_tier as string) || packageTier || null,
+        amount: typeof intentData.amount === 'number' ? intentData.amount : amount ?? null,
+      });
+    }
+
     return {
       status: 200,
       body: {
         ok: true,
-        verified: activated,
-        activated,
-        already_activated: Boolean(intentData.already_activated),
+        verified: verifiedPaid,
+        activated: alreadyApprovedByAdmin,
+        already_activated: alreadyApprovedByAdmin,
+        pending_admin_approval: verifiedPaid && !alreadyApprovedByAdmin,
         failed: Boolean(intentData.failed),
         pending: Boolean(intentData.pending),
-        status_code: intentData.status_code ?? (activated ? 2 : null),
+        status_code: intentData.status_code ?? (verifiedPaid ? 2 : null),
         status_message: intentData.status_message || null,
         order_id: intentData.order_id || null,
         transaction_id: intentData.transaction_id || null,
         student_name: intentData.student_name || fullName || null,
-        username: intentData.username || null,
+        username: alreadyApprovedByAdmin ? intentData.username || null : null,
         whatsapp: intentData.whatsapp || whatsapp || null,
         email: intentData.email || email || null,
         amount: intentData.amount ?? amount ?? null,
         package_tier: intentData.package_tier || packageTier || null,
-        package_valid_until: intentData.package_valid_until || null,
+        package_valid_until: alreadyApprovedByAdmin ? intentData.package_valid_until || null : null,
         paid_at: intentData.paid_at || null,
         promo_code: intentData.promo_code || null,
         original_amount: intentData.original_amount ?? null,
         discount_amount: intentData.discount_amount ?? null,
-        is_new_student: Boolean(intentData.is_new_student),
-        initial_password: intentData.initial_password || null,
+        is_new_student: false,
+        initial_password: null,
         reason: intentData.reason || null,
       },
     };
@@ -593,60 +825,122 @@ export async function verifyPayHerePaymentAndActivate(
     }
   }
 
-  // 2. Attempt PayHere-only auto-activation RPC (only succeeds when DB has md5sig_verified or API-verified status_code=2 row!)
-  const actRes = await callSupabaseRpc(env, 'auto_activate_payhere_order', {
+  // 2. Check existing webhook record (md5sig_verified) and record PENDING order for manual Admin approval
+  const statusCheckRes = await callSupabaseRpc(env, 'check_payhere_order_status', {
     p_order_id: orderId || lookupId,
-    p_payment_id: paymentId || (apiPaymentRecord ? String(apiPaymentRecord.payment_id || '') : null) || null,
-    p_intent_token: intentToken || null,
-    p_full_name: fullName || null,
-    p_whatsapp: whatsapp || null,
-    p_email: email || null,
-    p_nic: nic || null,
-    p_city: city || null,
-    p_package_tier:
+  });
+  const webhookStatus = (statusCheckRes.data && typeof statusCheckRes.data === 'object'
+    ? statusCheckRes.data
+    : {}) as Record<string, unknown>;
+
+  if (webhookStatus.found && typeof webhookStatus.status_code === 'number' && webhookStatus.status_code < 0) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        verified: false,
+        activated: false,
+        pending_admin_approval: false,
+        failed: true,
+        status_code: webhookStatus.status_code,
+        status_message: webhookStatus.status_message || null,
+        reason: 'PAYMENT_FAILED',
+      },
+    };
+  }
+
+  if (webhookStatus.found && webhookStatus.status_code === 0) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        verified: false,
+        activated: false,
+        pending_admin_approval: false,
+        pending: true,
+        status_code: 0,
+        status_message: webhookStatus.status_message || null,
+        reason: 'PAYMENT_PENDING',
+      },
+    };
+  }
+
+  const verifiedViaWebhook = Boolean(
+    webhookStatus.found && webhookStatus.status_code === 2 && webhookStatus.md5sig_verified
+  );
+
+  if (!verifiedViaApi && !verifiedViaWebhook) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        verified: false,
+        verified_via_api: false,
+        api_status: apiPaymentStatus,
+        activated: false,
+        pending_admin_approval: false,
+        pending: true,
+        status_code: null,
+        order_id: orderId || lookupId,
+        transaction_id: paymentId || lookupId,
+        reason: 'VERIFICATION_REQUIRED',
+      },
+    };
+  }
+
+  const resolvedPayId =
+    paymentId ||
+    (apiPaymentRecord ? String(apiPaymentRecord.payment_id || '') : '') ||
+    (typeof webhookStatus.payment_id === 'string' ? webhookStatus.payment_id : '') ||
+    null;
+
+  const pendingRec = await recordPendingPayHereOrderInDb(env, {
+    orderId: orderId || lookupId,
+    paymentId: resolvedPayId,
+    intentToken: intentToken || null,
+    md5sigVerified: verifiedViaApi || verifiedViaWebhook,
+    statusCode: 2,
+    fullName: fullName || null,
+    whatsapp: whatsapp || null,
+    email: email || null,
+    nic: nic || null,
+    city: city || null,
+    packageTier:
       packageTier && ['silver', 'gold', 'premium', 'video_course'].includes(packageTier)
         ? packageTier
         : null,
-    p_amount: amount,
+    amount,
   });
 
-  const actData = (actRes.data && typeof actRes.data === 'object' ? actRes.data : {}) as Record<
-    string,
-    unknown
-  >;
-  const activated = Boolean(actData.activated || actData.already_activated);
-  const failed = Boolean(actData.failed);
-  const pending = Boolean(actData.pending);
+  const isAlreadyAdminApproved = pendingRec.alreadyApproved;
 
   return {
     status: 200,
     body: {
       ok: true,
-      verified: verifiedViaApi || activated,
+      verified: true,
       verified_via_api: verifiedViaApi,
+      md5sig_verified: verifiedViaWebhook || verifiedViaApi,
       api_status: apiPaymentStatus,
-      activated,
-      already_activated: Boolean(actData.already_activated),
-      failed,
-      pending,
-      status_code: actData.status_code ?? (activated ? 2 : null),
-      status_message: actData.status_message || null,
-      order_id: actData.order_id || lookupId,
-      transaction_id: actData.transaction_id || paymentId || lookupId,
-      student_name: actData.student_name || fullName || null,
-      username: actData.username || null,
-      whatsapp: actData.whatsapp || whatsapp || null,
-      email: actData.email || email || null,
-      amount: actData.amount ?? amount ?? null,
-      package_tier: actData.package_tier || packageTier || null,
-      package_valid_until: actData.package_valid_until || null,
-      paid_at: actData.paid_at || null,
-      promo_code: actData.promo_code || null,
-      original_amount: actData.original_amount ?? null,
-      discount_amount: actData.discount_amount ?? null,
-      is_new_student: Boolean(actData.is_new_student),
-      initial_password: actData.initial_password || null,
-      reason: actData.reason || null,
+      activated: isAlreadyAdminApproved,
+      already_activated: isAlreadyAdminApproved,
+      pending_admin_approval: !isAlreadyAdminApproved,
+      failed: false,
+      pending: false,
+      status_code: 2,
+      order_id: pendingRec.orderId || lookupId,
+      transaction_id: pendingRec.transactionId || paymentId || lookupId,
+      student_name: pendingRec.studentName || fullName || null,
+      username: isAlreadyAdminApproved ? pendingRec.username || null : null,
+      whatsapp: pendingRec.whatsapp || whatsapp || null,
+      email: pendingRec.email || email || null,
+      amount: pendingRec.amount ?? amount ?? null,
+      package_tier: pendingRec.packageTier || packageTier || null,
+      package_valid_until: isAlreadyAdminApproved ? pendingRec.validUntil || null : null,
+      paid_at: pendingRec.paidAt || new Date().toISOString(),
+      is_new_student: false,
+      initial_password: null,
+      reason: isAlreadyAdminApproved ? null : 'PENDING_ADMIN_APPROVAL',
     },
   };
 }
@@ -901,8 +1195,8 @@ export async function handleAdminPayHereMerchantApi(
       data?: Array<Record<string, unknown>>;
     };
 
-    let autoActivationResult: unknown = null;
-    if (rawBody.autoActivate === true && Array.isArray(data.data)) {
+    let pendingRecordResult: unknown = null;
+    if (Array.isArray(data.data)) {
       const received = data.data.find((p) => String(p.status || '').toUpperCase() === 'RECEIVED');
       if (received) {
         const matchedPayId = String(received.payment_id || '');
@@ -919,19 +1213,21 @@ export async function handleAdminPayHereMerchantApi(
           p_md5sig_verified: true,
           p_raw_payload: { verified_via_api: 'true', verified_by: verifyAdminData.admin_username || 'admin' },
         });
-        const actRes = await callSupabaseRpc(env, 'auto_activate_payhere_order', {
-          p_order_id: String(received.order_id || orderId),
-          p_payment_id: matchedPayId || null,
-          p_amount: Number.isFinite(matchedAmt) ? matchedAmt : null,
-          p_admin_token: cleanToken,
-        });
-        autoActivationResult = actRes.data;
+        if (rawBody.autoActivate === true) {
+          pendingRecordResult = await recordPendingPayHereOrderInDb(env, {
+            orderId: String(received.order_id || orderId),
+            paymentId: matchedPayId || null,
+            md5sigVerified: true,
+            statusCode: 2,
+            amount: Number.isFinite(matchedAmt) ? matchedAmt : null,
+          });
+        }
       }
     }
 
     return {
       status: res.ok ? 200 : res.status,
-      body: { ok: res.ok, payhereResponse: data, autoActivationResult },
+      body: { ok: res.ok, payhereResponse: data, pendingRecordResult },
     };
   }
 

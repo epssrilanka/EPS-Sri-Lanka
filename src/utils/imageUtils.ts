@@ -130,6 +130,19 @@ export const formatGoogleDriveUrl = (url?: string): string => {
   return clean;
 };
 
+const resolvedImageCandidateCache = new Map<string, number>();
+const preloadedImageUrls = new Set<string>();
+
+export const getCachedImageCandidateIndex = (url?: string): number => {
+  if (!url) return 0;
+  return resolvedImageCandidateCache.get(url) ?? 0;
+};
+
+export const setCachedImageCandidateIndex = (url: string, index: number): void => {
+  if (!url || index < 0) return;
+  resolvedImageCandidateCache.set(url, index);
+};
+
 /**
  * Returns ordered candidate URLs for rendering a Google / Drive / direct image reliably.
  */
@@ -155,6 +168,39 @@ export const getImageEmbedCandidates = (
     imgUrls: [clean],
     driveIframeUrl: null,
   };
+};
+
+/**
+ * Eagerly preloads exam question and option images into the browser HTTP/memory cache.
+ */
+export const preloadQuestionImageUrls = (urls: (string | undefined)[]): void => {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') return;
+  for (const raw of urls) {
+    if (!raw || !raw.trim()) continue;
+    const { imgUrls } = getImageEmbedCandidates(raw);
+    const preferredIdx = getCachedImageCandidateIndex(raw);
+    const candidate = imgUrls[preferredIdx] || imgUrls[0];
+    if (!candidate || preloadedImageUrls.has(candidate)) continue;
+    preloadedImageUrls.add(candidate);
+    const img = new Image();
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
+    img.onload = () => {
+      if (preferredIdx > 0) setCachedImageCandidateIndex(raw, preferredIdx);
+    };
+    img.onerror = () => {
+      const nextIdx = (preferredIdx + 1) < imgUrls.length ? preferredIdx + 1 : -1;
+      if (nextIdx >= 0 && imgUrls[nextIdx] && !preloadedImageUrls.has(imgUrls[nextIdx])) {
+        preloadedImageUrls.add(imgUrls[nextIdx]);
+        const retryImg = new Image();
+        retryImg.decoding = 'async';
+        retryImg.referrerPolicy = 'no-referrer';
+        retryImg.onload = () => setCachedImageCandidateIndex(raw, nextIdx);
+        retryImg.src = imgUrls[nextIdx];
+      }
+    };
+    img.src = candidate;
+  }
 };
 
 /**

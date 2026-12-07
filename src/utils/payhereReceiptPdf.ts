@@ -239,7 +239,7 @@ export async function downloadPayHereReceiptPdf(data: PayHereReceiptData): Promi
   ctx.font = `800 20px ${fontStack}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('✓ PAID & AUTO-ACTIVATED · ගෙවීම තහවුරු කරන ලදී', pillX + pillW / 2, pillY + pillH / 2 + 1);
+  ctx.fillText('✓ PAID ON PAYHERE · PENDING ADMIN APPROVAL', pillX + pillW / 2, pillY + pillH / 2 + 1);
 
   // Receipt Date badge on Header Bottom-Right
   const issuedStr = formatPaidDateTime(data.paidAt);

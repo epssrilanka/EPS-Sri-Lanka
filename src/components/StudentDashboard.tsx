@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { UBTExamSimulator } from './UBTExamSimulator';
 import { QuestionsPractice } from './QuestionsPractice';
@@ -26,6 +26,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Star,
   TrendingUp,
   Video,
   X,
@@ -33,7 +34,7 @@ import {
 } from 'lucide-react';
 import { PackageTier, VIDEO_COURSE_PRICES } from '../types';
 
-type DashboardCategory = 'overview' | 'beginner' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package' | 'support';
+type DashboardCategory = 'overview' | 'beginner' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package' | 'reviews' | 'support';
 
 interface CategoryMeta {
   id: DashboardCategory;
@@ -65,11 +66,24 @@ export const StudentDashboard: React.FC = () => {
     canSolveQuestionToday,
     hasVideoPackageAccess,
     hasPendingVideoOrder,
+    reviews,
+    submitStudentReview,
+    acknowledgeApprovedReviewNotification,
+    setNotification,
     logout,
   } = useApp();
 
   const [activeCategory, setActiveCategory] = useState<DashboardCategory>('overview');
   const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(false);
+
+  // Paid-student review form state
+  const [reviewRating, setReviewRating] = useState<number>(5);
+  const [reviewDistrict, setReviewDistrict] = useState('');
+  const [reviewStatusLabel, setReviewStatusLabel] = useState('');
+  const [reviewText, setReviewText] = useState('');
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+  const [acceptedReviewNotice, setAcceptedReviewNotice] = useState(false);
+  const acknowledgedNoticeIdsRef = useRef<Set<string>>(new Set());
 
   // Sync external Header navigation (activeView) with Dashboard Category
   useEffect(() => {
@@ -152,6 +166,29 @@ export const StudentDashboard: React.FC = () => {
           currentUser.packageValidUntil !== 'expired' &&
           currentUser.packageValidUntil !== 'pending'))
   );
+
+  // Free students get full score access for their first 3 UBT exams completed on any calendar day
+  const unlockedAttemptIdSet = useMemo(() => {
+    const allowedIds = new Set<string>();
+    const countsByDay = new Map<string, number>();
+    // Oldest-first ordering for each day so the 1st, 2nd, 3rd completed on a day are unlocked
+    const chronological = [...userAttempts].reverse();
+    for (const att of chronological) {
+      if (hasPaidExamResultAccess) {
+        allowedIds.add(att.id);
+        continue;
+      }
+      const dayKey = (att.date || '').slice(0, 10) || 'today';
+      const used = countsByDay.get(dayKey) || 0;
+      if (used < 3) {
+        allowedIds.add(att.id);
+        countsByDay.set(dayKey, used + 1);
+      }
+    }
+    return allowedIds;
+  }, [userAttempts, hasPaidExamResultAccess]);
+
+  const canViewDashboardSummaryScores = hasPaidExamResultAccess || unlockedAttemptIdSet.size > 0;
   const currentPkg = packages.find((p) => p.tier === userTier);
   const questionQuota = canSolveQuestionToday();
   const dailyLimitDisplay = questionQuota.max >= 9999 ? '∞' : questionQuota.max;
@@ -219,6 +256,73 @@ export const StudentDashboard: React.FC = () => {
     [videoPackages]
   );
 
+  const hasPaidReviewEligibility = Boolean(
+    currentUser &&
+      (currentUser.role === 'admin' ||
+        hasPaidExamResultAccess ||
+        hasVideoPackageAccess ||
+        studentOrders.some((o) => o.status === 'approved'))
+  );
+
+  const mySubmittedReviews = useMemo(() => {
+    if (!currentUser) return [];
+    const uid = currentUser.id;
+    const uname = (currentUser.username || '').trim().toLowerCase();
+    return reviews.filter((r) => {
+      if (r.approvalStatus === 'rejected') return false;
+      return (uid && r.studentId === uid) || (uname && r.studentUsername?.toLowerCase() === uname);
+    });
+  }, [reviews, currentUser]);
+
+  useEffect(() => {
+    if (activeCategory === 'reviews' && !hasPaidReviewEligibility) {
+      setActiveCategory('overview');
+    }
+  }, [activeCategory, hasPaidReviewEligibility]);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    const uid = currentUser.id;
+    const uname = (currentUser.username || '').trim().toLowerCase();
+    const unnotified = reviews.filter(
+      (r) =>
+        r.approvalStatus === 'approved' &&
+        r.isVisible &&
+        !r.notifiedAccepted &&
+        !acknowledgedNoticeIdsRef.current.has(r.id) &&
+        ((uid && r.studentId === uid) || (uname && r.studentUsername?.toLowerCase() === uname))
+    );
+    if (unnotified.length === 0) return;
+
+    const ids = unnotified.map((r) => r.id);
+    ids.forEach((id) => acknowledgedNoticeIdsRef.current.add(id));
+    setAcceptedReviewNotice(true);
+    setNotification('ඔබගේ ඇගයීම වෙබ් සයිට් එකට එකතු කරන ලදි');
+    void acknowledgeApprovedReviewNotification(ids);
+  }, [reviews, currentUser, acknowledgeApprovedReviewNotification, setNotification]);
+
+  const handleReviewSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hasPaidReviewEligibility || isSubmittingReview) return;
+    setIsSubmittingReview(true);
+    try {
+      const res = await submitStudentReview({
+        rating: reviewRating,
+        description: reviewText,
+        district: reviewDistrict,
+        koreanStatus: reviewStatusLabel,
+      });
+      if (res.ok) {
+        setReviewText('');
+        setReviewRating(5);
+        setReviewDistrict('');
+        setReviewStatusLabel('');
+      }
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
+
   const categories: CategoryMeta[] = [
     {
       id: 'overview',
@@ -276,6 +380,17 @@ export const StudentDashboard: React.FC = () => {
       description: 'පැකේජ වලංගු කාලය, දෛනික සීමාවන් සහ ගෙවීම් විස්තර',
       group: 'account',
     },
+    ...(hasPaidReviewEligibility
+      ? [
+          {
+            id: 'reviews' as DashboardCategory,
+            label: 'වෙබ් අඩවිය ඇගයීම',
+            englishLabel: 'Rate & Review Site',
+            description: 'ඔබගේ වටිනා අදහස් සහ තරු ඇගයීම ලබා දෙන්න',
+            group: 'account' as const,
+          },
+        ]
+      : []),
     {
       id: 'support',
       label: 'පාරිභෝගික සහය (Support)',
@@ -306,6 +421,8 @@ export const StudentDashboard: React.FC = () => {
         return <Film className={cls} />;
       case 'package':
         return <CreditCard className={cls} />;
+      case 'reviews':
+        return <Star className={cls} />;
       case 'support':
         return <LifeBuoy className={cls} />;
     }
@@ -605,6 +722,27 @@ export const StudentDashboard: React.FC = () => {
                 )}
               </div>
             </div>
+
+            {acceptedReviewNotice && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs sm:text-sm font-bold text-emerald-950">
+                    ඔබගේ ඇගයීම වෙබ් සයිට් එකට එකතු කරන ලදි
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAcceptedReviewNotice(false)}
+                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-100 transition-colors cursor-pointer"
+                  aria-label="Close notice"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
             {/* ==================== CATEGORY 1: OVERVIEW ==================== */}
             {activeCategory === 'overview' && (
@@ -949,7 +1087,7 @@ export const StudentDashboard: React.FC = () => {
                       <span className="text-xs font-bold text-slate-500">සාමාන්‍ය UBT ලකුණු</span>
                       <GraduationCap className="w-4 h-4 text-purple-700" />
                     </div>
-                    {hasPaidExamResultAccess ? (
+                    {canViewDashboardSummaryScores ? (
                       <>
                         <div className="text-3xl font-black text-purple-900 tabular-nums">
                           {avgScore}{' '}
@@ -977,7 +1115,7 @@ export const StudentDashboard: React.FC = () => {
                       <TrendingUp className="w-4 h-4 text-amber-600" />
                     </div>
                     <div className="text-3xl font-black text-amber-600 tabular-nums">
-                      {hasPaidExamResultAccess
+                      {canViewDashboardSummaryScores
                         ? `${userAttempts.length > 0 ? Math.min(98, Math.round((avgScore / 200) * 100)) : 0}%`
                         : '🔒'}
                     </div>
@@ -996,11 +1134,11 @@ export const StudentDashboard: React.FC = () => {
                           UBT විභාග ලකුණු ප්‍රගතිය
                         </h3>
                         <p className="text-xs text-slate-500">
-                          {hasPaidExamResultAccess
+                          {canViewDashboardSummaryScores
                             ? userAttempts.length > 0
                               ? 'ඔබගේ මෑතකාලීන UBT විභාග ලකුණු සටහන'
                               : 'පළමු UBT විභාගය කළ පසු ඔබගේ ලකුණු ප්‍රස්ථාරය මෙහි දිස්වේ'
-                            : 'විභාග ලකුණු ප්‍රස්ථාරය Silver, Gold සහ Premium සිසුන්ට පමණක් විවෘත වේ'}
+                            : 'දෛනික නොමිලේ අවස්ථා 3න් පසු විභාග ලකුණු බැලීමට Silver, Gold හෝ Premium පැකේජයක් අවශ්‍යයි'}
                         </p>
                       </div>
                       <span className="text-xs font-bold text-[#092B63] tabular-nums">
@@ -1008,7 +1146,7 @@ export const StudentDashboard: React.FC = () => {
                       </span>
                     </div>
 
-                    {hasPaidExamResultAccess ? (
+                    {canViewDashboardSummaryScores ? (
                       <div className="h-48 w-full relative flex items-end justify-between gap-2 sm:gap-4 px-1 sm:px-2 pt-6">
                         <div className="absolute inset-x-0 top-6 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
                           <span className="bg-white pr-1">200 (උපරිම)</span>
@@ -1068,13 +1206,13 @@ export const StudentDashboard: React.FC = () => {
                           <div className="flex justify-between font-bold mb-1">
                             <span className="text-slate-700">කියවීම (Reading)</span>
                             <span className="text-[#092B63] tabular-nums">
-                              {hasPaidExamResultAccess ? `${avgReadingPct}%` : '🔒'}
+                              {canViewDashboardSummaryScores ? `${avgReadingPct}%` : '🔒'}
                             </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-[#092B63] rounded-full"
-                              style={{ width: `${hasPaidExamResultAccess ? avgReadingPct : 0}%` }}
+                              style={{ width: `${canViewDashboardSummaryScores ? avgReadingPct : 0}%` }}
                             />
                           </div>
                         </div>
@@ -1083,13 +1221,13 @@ export const StudentDashboard: React.FC = () => {
                           <div className="flex justify-between font-bold mb-1">
                             <span className="text-slate-700">ඇසීම (Listening)</span>
                             <span className="text-[#164B9B] tabular-nums">
-                              {hasPaidExamResultAccess ? `${avgListeningPct}%` : '🔒'}
+                              {canViewDashboardSummaryScores ? `${avgListeningPct}%` : '🔒'}
                             </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-[#164B9B] rounded-full"
-                              style={{ width: `${hasPaidExamResultAccess ? avgListeningPct : 0}%` }}
+                              style={{ width: `${canViewDashboardSummaryScores ? avgListeningPct : 0}%` }}
                             />
                           </div>
                         </div>
@@ -1155,7 +1293,7 @@ export const StudentDashboard: React.FC = () => {
                   ) : (
                     <div className="space-y-3">
                       {userAttempts.map((att) => {
-                        const isLockedOmrAttempt = !hasPaidExamResultAccess;
+                        const isLockedOmrAttempt = !unlockedAttemptIdSet.has(att.id);
 
                         return (
                           <div
@@ -1523,6 +1661,154 @@ export const StudentDashboard: React.FC = () => {
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* ==================== CATEGORY 7: PAID STUDENT WEBSITE RATING & REVIEW ==================== */}
+            {activeCategory === 'reviews' && hasPaidReviewEligibility && (
+              <div className="space-y-6">
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                    <div>
+                      <h2 className="text-lg sm:text-xl font-black text-slate-900 flex items-center gap-2">
+                        <Star className="w-5 h-5 text-amber-500 fill-amber-500" />
+                        <span>වෙබ් අඩවිය ඇගයීම (Rate & Review Website)</span>
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-1">
+                        පැකේජ මිලදී ගත් සිසුවෙකු ලෙස ඔබගේ අත්දැකීම සහ තරු ඇගයීම ලබා දෙන්න. ඇඩ්මින් අනුමැතියෙන් පසු ඔබගේ ඇගයීම වෙබ් අඩවියේ මුල් පිටුවේ පළ වනු ඇත.
+                      </p>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleReviewSubmit} className="space-y-4">
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-700 block">
+                        තරු ඇගයීම (Star Rating) *
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {[1, 2, 3, 4, 5].map((starVal) => (
+                          <button
+                            key={starVal}
+                            type="button"
+                            onClick={() => setReviewRating(starVal)}
+                            className="p-1.5 rounded-lg hover:bg-amber-50 transition-colors cursor-pointer"
+                            aria-label={`Rate ${starVal} stars`}
+                          >
+                            <Star
+                              className={`w-7 h-7 ${
+                                starVal <= reviewRating
+                                  ? 'fill-amber-400 text-amber-400'
+                                  : 'text-slate-300'
+                              }`}
+                            />
+                          </button>
+                        ))}
+                        <span className="ml-2 text-xs font-bold text-slate-700 tabular-nums">
+                          {reviewRating} / 5
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-slate-700 block">
+                          දිස්ත්‍රික්කය (District - විකල්ප)
+                        </label>
+                        <input
+                          type="text"
+                          value={reviewDistrict}
+                          onChange={(e) => setReviewDistrict(e.target.value)}
+                          placeholder="උදා: කුරුණෑගල / ගම්පහ"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#092B63] outline-none text-sm"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-slate-700 block">
+                          වර්තමාන තත්ත්වය (විකල්ප)
+                        </label>
+                        <input
+                          type="text"
+                          value={reviewStatusLabel}
+                          onChange={(e) => setReviewStatusLabel(e.target.value)}
+                          placeholder="උදා: EPS-TOPIK UBT 2026 සිසු"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#092B63] outline-none text-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-bold text-slate-700 block">
+                        ඔබගේ අදහස / ඇගයීම (Your Review) *
+                      </label>
+                      <textarea
+                        rows={4}
+                        required
+                        value={reviewText}
+                        onChange={(e) => setReviewText(e.target.value)}
+                        placeholder="මෙම වෙබ් අඩවියේ UBT විභාග, ප්‍රශ්න බැංකුව හෝ පාඩම් පිළිබඳ ඔබගේ අත්දැකීම ලියන්න..."
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#092B63] outline-none text-sm"
+                      />
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={isSubmittingReview || !reviewText.trim()}
+                        className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 transition-colors cursor-pointer"
+                      >
+                        {isSubmittingReview ? 'යවමින් පවතී...' : 'ඇගයීම යොමු කරන්න (Submit Review)'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+
+                {/* Student's own submitted reviews (Pending or Approved only — rejected never shown) */}
+                {mySubmittedReviews.length > 0 && (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
+                    <h3 className="text-sm font-black text-slate-900">
+                      ඔබ යොමු කළ ඇගයීම් ({mySubmittedReviews.length})
+                    </h3>
+                    <div className="space-y-3">
+                      {mySubmittedReviews.map((rev) => {
+                        const isApproved = rev.approvalStatus !== 'pending' && rev.isVisible;
+                        return (
+                          <div
+                            key={rev.id}
+                            className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1 text-amber-500">
+                                {Array.from({ length: 5 }).map((_, i) => (
+                                  <Star
+                                    key={i}
+                                    className={`w-4 h-4 ${
+                                      i < rev.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-300'
+                                    }`}
+                                  />
+                                ))}
+                                <span className="ml-1.5 text-xs font-bold text-slate-800 tabular-nums">
+                                  {rev.rating}/5
+                                </span>
+                              </div>
+
+                              <span
+                                className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md border ${
+                                  isApproved
+                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
+                              >
+                                {isApproved ? 'Published on Website ✓' : 'Pending Admin Review'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-700 leading-relaxed">{rev.description}</p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -75,3 +75,68 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+/* Smooth GPU-composited header & navigation transitions */
+@keyframes navDropdownEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mobileDrawerEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nav-dropdown-enter {
+  animation: navDropdownEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.mobile-drawer-enter {
+  animation: mobileDrawerEnter 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.nav-item-animated {
+  position: relative;
+}
+
+.nav-item-animated::after {
+  content: '';
+  position: absolute;
+  left: 0.25rem;
+  right: 0.25rem;
+  bottom: -4px;
+  height: 2px;
+  border-radius: 2px;
+  background-color: #092b63;
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-item-animated:hover::after,
+.nav-item-animated[data-active='true']::after {
+  transform: scaleX(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-dropdown-enter,
+  .mobile-drawer-enter {
+    animation: none;
+  }
+  .nav-item-animated::after {
+    transition: none;
+  }
+}
+

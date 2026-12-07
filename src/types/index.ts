@@ -69,6 +69,7 @@ export interface Question {
   chapter: number;
   questionKorean: string;
   questionSinhala?: string;
+  audioScriptKorean?: string; // Spoken TTS transcript used when prompt text hides transcript
   audioUrl?: string; // for listening
   imageUrl?: string;
   options: QuestionOption[];
@@ -141,6 +142,10 @@ export interface PaymentOrder {
   publisherId?: string;
   originalAmount?: number;
   discountAmount?: number;
+  payhereSignature?: string;
+  payhereSignatureVerified?: boolean;
+  payherePaymentId?: string;
+  payhereStatusCode?: number;
 }
 
 export type PublisherValueType = 'percentage' | 'fixed';
@@ -306,6 +311,7 @@ export interface PayHereNotificationRecord {
   statusCode?: number;
   statusMessage?: string;
   method?: string;
+  md5sig?: string;
   md5sigVerified: boolean;
   custom1?: string;
   custom2?: string;
@@ -437,6 +443,13 @@ export interface StudentReview {
   isVerified: boolean;
   isVisible: boolean;
   avatarUrl?: string;
+  studentId?: string;
+  studentUsername?: string;
+  packageTier?: PackageTier;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  notifiedAccepted?: boolean;
+  submittedAt?: string;
+  reviewedAt?: string;
 }
 
 export interface BannerAd {
@@ -581,3 +594,159 @@ export interface PublisherChatSession {
   updatedAt?: string;
   publisherDetails?: PublisherProfile | null;
 }
+
+// ==================== LECTURER (TEACHER) PORTAL & VIDEO MARKETPLACE ====================
+
+export type LecturerValueType = 'percentage' | 'fixed';
+export type LecturerApprovalStatus = 'pending' | 'approved' | 'rejected';
+export type LecturerWithdrawalStatus =
+  | 'requested'
+  | 'accepted'
+  | 'checking'
+  | 'pending_bank'
+  | 'completed';
+
+export interface LecturerProfile {
+  id: string;
+  fullName: string;
+  photoUrl?: string;
+  nicNumber?: string;
+  whatsapp: string;
+  email: string;
+  bio?: string;
+  bankName: string;
+  bankBranch: string;
+  bankAccountHolder: string;
+  bankAccountNumber: string;
+  commissionPercent: number; // e.g., 70 means Lecturer gets 70% of net after gateway fee
+  isActive: boolean;
+  approvalStatus: LecturerApprovalStatus;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface LecturerLessonItem {
+  id: string;
+  courseId: string;
+  lessonNumber: number;
+  title: string;
+  description?: string;
+  youtubeUrl: string;
+  price: number; // Individual lesson purchase price in LKR
+  durationText?: string;
+  payhereUrl?: string;
+  payhereCode?: string;
+  isFreePreview?: boolean;
+  isActive: boolean;
+}
+
+export interface LecturerCoursePackage {
+  id: string;
+  lecturerId: string;
+  title: string;
+  koreanTitle?: string;
+  descriptionSinhala: string;
+  thumbnailUrl?: string;
+  packagePrice: number; // Full course package price in LKR
+  youtubePlaylistUrl?: string;
+  payhereUrl?: string;
+  payhereCode?: string;
+  allowSingleLessonPurchase: boolean;
+  isActive: boolean;
+  lessons: LecturerLessonItem[];
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface LecturerSaleRecord {
+  id: string;
+  orderId: string;
+  lecturerId: string;
+  courseId: string;
+  courseTitle: string;
+  lessonId?: string;
+  lessonTitle?: string;
+  purchaseScope: 'full_package' | 'single_lesson';
+  studentUserId?: string;
+  studentName: string;
+  studentWhatsapp?: string;
+  studentEmail?: string;
+  paymentMethod: 'payhere' | 'bank' | 'qr';
+  grossAmount: number;
+  payhereFeePercent: number;
+  payhereFeeAmount: number;
+  netAfterGateway: number;
+  commissionPercent: number;
+  lecturerEarningAmount: number;
+  status: 'pending' | 'approved' | 'rejected';
+  withdrawalId?: string | null;
+  slipUrl?: string;
+  transactionId?: string;
+  purchasedAt: string;
+  approvedAt?: string;
+}
+
+export interface LecturerPayoutSettings {
+  payhereFeePercent: number; // Default 4%
+  serviceFeeType: LecturerValueType; // 'fixed' | 'percentage'
+  serviceFeeValue: number;
+  taxType: LecturerValueType; // 'fixed' | 'percentage'
+  taxValue: number;
+  updatedAt: string;
+}
+
+export interface LecturerWithdrawal {
+  id: string;
+  lecturerId: string;
+  lecturerName?: string;
+  lecturerEmail?: string;
+  lecturerWhatsapp?: string;
+  grossAmount: number;
+  serviceFeeAmount: number;
+  taxAmount: number;
+  netPayoutAmount: number;
+  salesCount: number;
+  status: LecturerWithdrawalStatus;
+  bankName: string;
+  bankBranch: string;
+  bankAccountHolder: string;
+  bankAccountNumber: string;
+  bankReference?: string | null;
+  adminNote?: string | null;
+  requestedAt: string;
+  acceptedAt?: string | null;
+  checkingAt?: string | null;
+  pendingBankAt?: string | null;
+  completedAt?: string | null;
+}
+
+export interface LecturerNotification {
+  id: string;
+  lecturerId: string;
+  withdrawalId?: string | null;
+  statusStep: string;
+  title: string;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface LecturerDashboardPayload {
+  lecturer: LecturerProfile;
+  payoutSettings: LecturerPayoutSettings;
+  balances: {
+    mainBalance: number;
+    pendingBalance: number;
+    completedTotal: number;
+    thisMonthEarned: number;
+    totalSalesCount: number;
+    projectedServiceFee: number;
+    projectedTaxFee: number;
+    projectedNetPayout: number;
+  };
+  courses: LecturerCoursePackage[];
+  sales: LecturerSaleRecord[];
+  withdrawals: LecturerWithdrawal[];
+  notifications: LecturerNotification[];
+}
+

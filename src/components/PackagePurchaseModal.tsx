@@ -8,6 +8,8 @@ import {
   Copy,
   CreditCard,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Film,
   Flame,
@@ -62,6 +64,7 @@ export const PackagePurchaseModal: React.FC = () => {
   const [accountMode, setAccountMode] = useState<'new' | 'existing'>('new');
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
@@ -517,7 +520,7 @@ export const PackagePurchaseModal: React.FC = () => {
     e.preventDefault();
     setLoginError('');
     if (!loginIdentifier.trim() || !loginPassword) {
-      setLoginError('කරුණාකර Username (හෝ NIC/WhatsApp) සහ Password ඇතුළත් කරන්න.');
+      setLoginError('කරුණාකර Username සහ Password ඇතුළත් කරන්න.');
       return;
     }
 
@@ -985,23 +988,23 @@ export const PackagePurchaseModal: React.FC = () => {
                     className="w-full py-3.5 px-4 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:opacity-65 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
                   >
                     <CreditCard className="w-4 h-4 text-amber-300" />
-                    <span>
-                      {isPreparingPayHere
-                        ? 'PayHere වෙත සම්බන්ධ වෙමින්...'
-                        : 'PayHere හරහා දැන් ගෙවන්න (Pay Now & Auto-Activate)'}
-                    </span>
-                    <ExternalLink className="w-3.5 h-3.5 opacity-85" />
-                  </button>
-                </div>
-              ))}
+                      <span>
+                        {isPreparingPayHere
+                          ? 'PayHere වෙත සම්බන්ධ වෙමින්...'
+                          : 'PayHere හරහා දැන් ගෙවන්න (Pay Now)'}
+                      </span>
+                      <ExternalLink className="w-3.5 h-3.5 opacity-85" />
+                    </button>
+                  </div>
+                ))}
 
-              <div className="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3.5 text-[11px] text-emerald-950 leading-relaxed space-y-1">
-                <p className="font-extrabold flex items-center gap-1.5 text-emerald-900">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                  <span>PayHere ස්වයංක්‍රීය ගිණුම් සක්‍රිය කිරීම (PayHere Only):</span>
+              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 text-[11px] text-slate-800 leading-relaxed space-y-1">
+                <p className="font-extrabold flex items-center gap-1.5 text-[#092B63]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
+                  <span>PayHere ආරක්ෂිත ගෙවීම් සහ Admin අනුමැතිය:</span>
                 </p>
                 <p>
-                  ඉහත <strong>&ldquo;PayHere හරහා දැන් ගෙවන්න&rdquo;</strong> ක්ලික් කර ගෙවීම සම්පූර්ණ කළ වහාම Admin අනුමැතියකින් තොරව ඔබගේ නව ගිණුම හා පැකේජය ස්වයංක්‍රීයව සක්‍රිය වී Thank You පිටුවේ රිසීට්පත, Username සහ Password දිස්වේ.
+                  ඉහත <strong>&ldquo;PayHere හරහා දැන් ගෙවන්න&rdquo;</strong> ක්ලික් කර ගෙවීම සම්පූර්ණ කළ පසු PayHere පද්ධතියෙන් ලැබෙන නිල ගෙවීම් තහවුරු කිරීම (Webhook Signature) Admin වෙත යොමු කෙරේ. Admin විසින් එය පරීක්ෂා කර අනුමත කළ වහාම ඔබගේ පැකේජය සක්‍රිය වනු ඇත.
                 </p>
               </div>
             </div>
@@ -1430,7 +1433,7 @@ export const PackagePurchaseModal: React.FC = () => {
                     <div className="space-y-3 text-xs">
                       <div>
                         <label htmlFor="pkg-login-identifier" className="block font-bold text-slate-700 mb-1">
-                          Username / NIC අංකය හෝ WhatsApp අංකය *
+                          Username *
                         </label>
                         <input
                           id="pkg-login-identifier"
@@ -1442,23 +1445,34 @@ export const PackagePurchaseModal: React.FC = () => {
                           required
                           value={loginIdentifier}
                           onChange={(e) => setLoginIdentifier(e.target.value)}
-                          placeholder="උදා: 199812345678 (NIC / Username)"
+                          placeholder="Username"
                           className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                         />
                       </div>
                       <div>
                         <label htmlFor="pkg-login-password" className="block font-bold text-slate-700 mb-1">Password *</label>
-                        <input
-                          id="pkg-login-password"
-                          name="password"
-                          type="password"
-                          autoComplete="current-password"
-                          required
-                          value={loginPassword}
-                          onChange={(e) => setLoginPassword(e.target.value)}
-                          placeholder="••••••••"
-                          className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                        />
+                        <div className="relative">
+                          <input
+                            id="pkg-login-password"
+                            name="password"
+                            type={showLoginPassword ? 'text' : 'password'}
+                            autoComplete="current-password"
+                            required
+                            value={loginPassword}
+                            onChange={(e) => setLoginPassword(e.target.value)}
+                            placeholder="Password"
+                            className="w-full px-3.5 py-2.5 pr-10 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowLoginPassword((prev) => !prev)}
+                            aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer"
+                            tabIndex={-1}
+                          >
+                            {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
                       </div>
                     </div>
 

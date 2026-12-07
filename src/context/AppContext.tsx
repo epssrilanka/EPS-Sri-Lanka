@@ -28,6 +28,14 @@ import {
   StudyResource,
   VideoPackage,
   SupportTicket,
+  LecturerCoursePackage,
+  LecturerDashboardPayload,
+  LecturerNotification,
+  LecturerPayoutSettings,
+  LecturerProfile,
+  LecturerSaleRecord,
+  LecturerWithdrawal,
+  LecturerWithdrawalStatus,
 } from '../types';
 import {
   extractPayIdFromUrl,
@@ -41,11 +49,24 @@ import {
   INITIAL_PACKAGES,
   PDF_CURRICULUM_QUESTIONS,
 } from '../data/mockData';
+import { COMPLEX_UBT_EXAMS } from '../data/complexUbtExams';
 import {
   PDF_DICTIONARY_CATEGORIES,
   PDF_DICTIONARY_WORDS,
 } from '../data/pdfDictionaryWords';
 import { supabase } from '../lib/supabase';
+import {
+  computeLecturerSaleBreakdown,
+  computeLecturerWithdrawalFees,
+  DEFAULT_LECTURER_PAYOUT_SETTINGS,
+  EMPTY_LECTURER_STORE,
+  LECTURER_LOCAL_STORAGE_KEY,
+  LECTURER_SESSION_STORAGE_KEY,
+  LECTURER_STORE_RECORD_ID,
+  LecturerPortalStoreSnapshot,
+  roundLkr,
+  STUDENT_LECTURER_UNLOCKS_KEY,
+} from '../utils/lecturerUtils';
 import { getColomboDateKey, getOrCreateDeviceId } from '../utils/deviceId';
 import {
   classifyDictionaryCategory,
@@ -279,6 +300,70 @@ interface AppContextType {
     adminNote?: string
   ) => Promise<{ ok: boolean; error?: string }>;
 
+  // Lecturer (Teacher) Portal & Course Marketplace
+  lecturers: LecturerProfile[];
+  lecturerCourses: LecturerCoursePackage[];
+  lecturerSales: LecturerSaleRecord[];
+  lecturerWithdrawals: LecturerWithdrawal[];
+  lecturerNotifications: LecturerNotification[];
+  lecturerPayoutSettings: LecturerPayoutSettings;
+  loggedInLecturerId: string | null;
+  isLecturerLoggedIn: boolean;
+  loginLecturer: (email: string, nic: string) => Promise<{ success: boolean; error?: string }>;
+  logoutLecturer: () => void;
+  registerLecturer: (payload: {
+    fullName: string;
+    nicNumber: string;
+    whatsapp: string;
+    email: string;
+    photoUrl?: string;
+    bio?: string;
+    bankName: string;
+    bankBranch: string;
+    bankAccountHolder: string;
+    bankAccountNumber: string;
+  }) => Promise<{ success: boolean; error?: string; id?: string }>;
+  fetchLecturerDashboard: (lecturerId?: string) => LecturerDashboardPayload | null;
+  saveAdminLecturer: (
+    payload: Omit<LecturerProfile, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => Promise<{ ok: boolean; lecturer?: LecturerProfile; error?: string }>;
+  deleteAdminLecturer: (id: string) => Promise<boolean>;
+  saveAdminLecturerCourse: (
+    payload: Omit<LecturerCoursePackage, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+  ) => Promise<{ ok: boolean; course?: LecturerCoursePackage; error?: string }>;
+  deleteAdminLecturerCourse: (id: string) => Promise<boolean>;
+  saveAdminLecturerPayoutSettings: (
+    settings: Omit<LecturerPayoutSettings, 'updatedAt'>
+  ) => Promise<boolean>;
+  requestLecturerWithdrawal: () => Promise<{
+    success: boolean;
+    error?: string;
+    withdrawalId?: string;
+    netPayoutAmount?: number;
+  }>;
+  advanceAdminLecturerWithdrawal: (
+    withdrawalId: string,
+    status: LecturerWithdrawalStatus,
+    bankReference?: string,
+    adminNote?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  markLecturerNotificationsRead: (lecturerId?: string) => Promise<void>;
+  submitLecturerCourseOrder: (payload: {
+    courseId: string;
+    lessonId?: string;
+    purchaseScope: 'full_package' | 'single_lesson';
+    studentName: string;
+    studentWhatsapp: string;
+    studentEmail: string;
+    paymentMethod: 'payhere' | 'bank' | 'qr';
+    transactionId: string;
+    slipUrl?: string;
+    slipRawFile?: File | null;
+  }) => Promise<{ success: boolean; sale?: LecturerSaleRecord; error?: string }>;
+  approveLecturerSaleOrder: (saleId: string) => Promise<boolean>;
+  rejectLecturerSaleOrder: (saleId: string) => Promise<boolean>;
+  hasLecturerItemAccess: (courseId: string, lessonId?: string) => boolean;
+
   // Package Configuration & Limits
   packages: PackageConfig[];
   updatePackageConfig: (tier: PackageTier, updates: Partial<PackageConfig>) => void;
@@ -288,6 +373,15 @@ interface AppContextType {
 
   reviews: StudentReview[];
   addReview: (rev: Omit<StudentReview, 'id' | 'date'>) => void;
+  submitStudentReview: (payload: {
+    rating: number;
+    description: string;
+    district?: string;
+    koreanStatus?: string;
+  }) => Promise<{ ok: boolean; error?: string; review?: StudentReview }>;
+  approveStudentReview: (id: string) => Promise<void>;
+  rejectStudentReview: (id: string) => Promise<void>;
+  acknowledgeApprovedReviewNotification: (reviewIds: string[]) => Promise<void>;
   updateReview: (id: string, updates: Partial<StudentReview>) => void;
   deleteReview: (id: string) => void;
   toggleReviewVisibility: (id: string) => void;
@@ -345,6 +439,8 @@ interface AppContextType {
     | 'publisher_register'
     | 'publisher_terms'
     | 'publisher_privacy'
+    | 'lecturer'
+    | 'lecturer_register'
     | 'terms'
     | 'privacy'
     | 'refund';
@@ -366,6 +462,8 @@ interface AppContextType {
       | 'publisher_register'
       | 'publisher_terms'
       | 'publisher_privacy'
+      | 'lecturer'
+      | 'lecturer_register'
       | 'terms'
       | 'privacy'
       | 'refund'
@@ -619,6 +717,7 @@ const mapPayHereNotifFromDb = (row: any): PayHereNotificationRecord => ({
     row.status_code !== null && row.status_code !== undefined ? Number(row.status_code) : undefined,
   statusMessage: row.status_message || undefined,
   method: row.method || undefined,
+  md5sig: row.md5sig || row.raw_payload?.md5sig || undefined,
   md5sigVerified: Boolean(row.md5sig_verified),
   custom1: row.custom_1 || undefined,
   custom2: row.custom_2 || undefined,
@@ -677,6 +776,13 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
       ? Number(noteDiscMatch[1])
       : undefined;
 
+  const noteSigMatch =
+    typeof rawNotes === 'string' ? rawNotes.match(/\[PH_SIG:([A-Za-z0-9]+)\]/i) : null;
+  const notePidMatch =
+    typeof rawNotes === 'string' ? rawNotes.match(/\[PH_PID:([^\]]+)\]/i) : null;
+  const noteScMatch =
+    typeof rawNotes === 'string' ? rawNotes.match(/\[PH_SC:(-?\d+)\]/i) : null;
+
   return {
     id: row.id,
     fullName: row.full_name,
@@ -707,6 +813,20 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
     publisherId: row.publisher_id || undefined,
     originalAmount: resolvedOrig,
     discountAmount: resolvedDisc,
+    payhereSignature: row.payhere_signature || noteSigMatch?.[1] || undefined,
+    payhereSignatureVerified:
+      row.payhere_signature_verified !== undefined && row.payhere_signature_verified !== null
+        ? Boolean(row.payhere_signature_verified)
+        : typeof rawNotes === 'string' && rawNotes.includes('[PH_VERIFIED:true]')
+        ? true
+        : undefined,
+    payherePaymentId: row.payhere_payment_id || notePidMatch?.[1] || undefined,
+    payhereStatusCode:
+      row.payhere_status_code !== undefined && row.payhere_status_code !== null
+        ? Number(row.payhere_status_code)
+        : noteScMatch?.[1]
+        ? Number(noteScMatch[1])
+        : undefined,
     adminNotes: rawNotes,
   };
 };
@@ -923,6 +1043,40 @@ const mapDictToDb = (w: DictionaryWord) => ({
   date_added: w.dateAdded,
 });
 
+const STUDENT_REVIEWS_META_RECORD_ID = 'eps_student_reviews_meta';
+
+interface StudentReviewMeta {
+  studentId?: string;
+  studentUsername?: string;
+  packageTier?: PackageTier;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  notifiedAccepted?: boolean;
+  submittedAt?: string;
+  reviewedAt?: string;
+}
+
+const applyReviewMeta = (
+  rev: StudentReview,
+  metaMap: Record<string, StudentReviewMeta>
+): StudentReview => {
+  const m = metaMap[rev.id];
+  const resolvedApproval =
+    rev.approvalStatus ||
+    m?.approvalStatus ||
+    (rev.isVisible ? 'approved' : undefined);
+  return {
+    ...rev,
+    studentId: rev.studentId || m?.studentId,
+    studentUsername: rev.studentUsername || m?.studentUsername,
+    packageTier: rev.packageTier || m?.packageTier,
+    approvalStatus: resolvedApproval,
+    notifiedAccepted:
+      rev.notifiedAccepted !== undefined ? rev.notifiedAccepted : m?.notifiedAccepted,
+    submittedAt: rev.submittedAt || m?.submittedAt,
+    reviewedAt: rev.reviewedAt || m?.reviewedAt,
+  };
+};
+
 const mapReviewFromDb = (row: any): StudentReview => ({
   id: row.id,
   studentName: row.student_name,
@@ -934,6 +1088,21 @@ const mapReviewFromDb = (row: any): StudentReview => ({
   isVerified: Boolean(row.is_verified),
   isVisible: Boolean(row.is_visible),
   avatarUrl: row.avatar_url || undefined,
+  studentId: row.student_id || undefined,
+  studentUsername: row.student_username || undefined,
+  packageTier: (row.package_tier as PackageTier) || undefined,
+  approvalStatus:
+    row.approval_status === 'pending' ||
+    row.approval_status === 'approved' ||
+    row.approval_status === 'rejected'
+      ? row.approval_status
+      : undefined,
+  notifiedAccepted:
+    row.notified_accepted !== undefined && row.notified_accepted !== null
+      ? Boolean(row.notified_accepted)
+      : undefined,
+  submittedAt: row.submitted_at || undefined,
+  reviewedAt: row.reviewed_at || undefined,
 });
 
 const mapReviewToDb = (r: StudentReview) => ({
@@ -1245,8 +1414,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const dismissedUbtKeysRef = useRef<Set<string>>(new Set());
   const getDismissedUbtKeys = (): Set<string> => dismissedUbtKeysRef.current;
+  const deletedExamIdsRef = useRef<Set<string>>(new Set());
 
-  const [exams, setExams] = useState<UBTExam[]>([]);
+  const mergeBuiltInComplexExams = useCallback((remoteList: UBTExam[]): UBTExam[] => {
+    const existingIds = new Set(remoteList.map((e) => e.id));
+    const additions = COMPLEX_UBT_EXAMS.filter(
+      (builtIn) => !existingIds.has(builtIn.id) && !deletedExamIdsRef.current.has(builtIn.id)
+    );
+    return additions.length > 0 ? [...remoteList, ...additions] : remoteList;
+  }, []);
+
+  const [exams, setExams] = useState<UBTExam[]>(() => [...COMPLEX_UBT_EXAMS]);
   const [questions, setQuestions] = useState<Question[]>([]);
 
   const examsRef = useRef<UBTExam[]>(exams);
@@ -1449,6 +1627,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   dictionaryCategoriesRef.current = dictionaryCategories;
   const [liveMembersCount, setLiveMembersCount] = useState<number>(438);
   const [reviews, setReviews] = useState<StudentReview[]>([]);
+  const reviewMetaMapRef = useRef<Record<string, StudentReviewMeta>>({});
   const [bannerAds, setBannerAds] = useState<BannerAd[]>([]);
   const [popupAds, setPopupAds] = useState<PopupAd[]>([]);
   const [notificationAds, setNotificationAds] = useState<NotificationAd[]>([]);
@@ -1474,6 +1653,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [packages, setPackages] = useState<PackageConfig[]>(INITIAL_PACKAGES);
 
+  const readInitialLecturerStore = (): LecturerPortalStoreSnapshot => {
+    try {
+      const raw = localStorage.getItem(LECTURER_LOCAL_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<LecturerPortalStoreSnapshot>;
+        if (parsed && Array.isArray(parsed.lecturers)) {
+          return {
+            lecturers: parsed.lecturers || [],
+            courses: Array.isArray(parsed.courses) ? parsed.courses : [],
+            sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+            withdrawals: Array.isArray(parsed.withdrawals) ? parsed.withdrawals : [],
+            notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+            payoutSettings: parsed.payoutSettings || DEFAULT_LECTURER_PAYOUT_SETTINGS,
+            updatedAt: parsed.updatedAt || new Date().toISOString(),
+          };
+        }
+      }
+    } catch {}
+    return EMPTY_LECTURER_STORE;
+  };
+
+  const [lecturerStore, setLecturerStore] = useState<LecturerPortalStoreSnapshot>(readInitialLecturerStore);
+  const lecturerStoreRef = useRef<LecturerPortalStoreSnapshot>(lecturerStore);
+  lecturerStoreRef.current = lecturerStore;
+  const hasDedicatedLecturerTablesRef = useRef<boolean>(false);
+
+  const [loggedInLecturerId, setLoggedInLecturerId] = useState<string | null>(() => {
+    try {
+      const raw = localStorage.getItem(LECTURER_SESSION_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        return typeof parsed?.lecturerId === 'string' ? parsed.lecturerId : null;
+      }
+    } catch {}
+    return null;
+  });
+
+  const [studentLecturerUnlocks, setStudentLecturerUnlocks] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STUDENT_LECTURER_UNLOCKS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  });
+
   type AppViewType =
     | 'home'
     | 'beginner'
@@ -1491,6 +1717,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'publisher_register'
     | 'publisher_terms'
     | 'publisher_privacy'
+    | 'lecturer'
+    | 'lecturer_register'
     | 'terms'
     | 'privacy'
     | 'refund';
@@ -1501,10 +1729,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'refund'
     | 'support'
     | 'thankyou'
+    | 'videos'
     | 'publisher'
     | 'publisher_register'
     | 'publisher_terms'
     | 'publisher_privacy'
+    | 'lecturer'
+    | 'lecturer_register'
     | null => {
     try {
       const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
@@ -1512,11 +1743,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (normalized === '/privacy') return 'privacy';
       if (normalized === '/refund') return 'refund';
       if (normalized === '/support') return 'support';
+      if (normalized === '/videos') return 'videos';
       if (normalized === '/thankyou' || normalized === '/payhere-return') return 'thankyou';
       if (normalized === '/publisher/register') return 'publisher_register';
       if (normalized === '/publisher/terms') return 'publisher_terms';
       if (normalized === '/publisher/privacy') return 'publisher_privacy';
       if (normalized === '/publisher' || normalized.startsWith('/publisher/')) return 'publisher';
+      if (normalized === '/lecturer/register') return 'lecturer_register';
+      if (normalized === '/lecturer' || normalized.startsWith('/lecturer/')) return 'lecturer';
     } catch {}
     return null;
   };
@@ -1539,11 +1773,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nextView === 'privacy' ||
         nextView === 'refund' ||
         nextView === 'support' ||
+        nextView === 'videos' ||
         nextView === 'thankyou' ||
         nextView === 'publisher' ||
         nextView === 'publisher_register' ||
         nextView === 'publisher_terms' ||
-        nextView === 'publisher_privacy'
+        nextView === 'publisher_privacy' ||
+        nextView === 'lecturer' ||
+        nextView === 'lecturer_register'
       ) {
         const targetPath =
           nextView === 'publisher_register'
@@ -1552,6 +1789,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? '/publisher/terms'
             : nextView === 'publisher_privacy'
             ? '/publisher/privacy'
+            : nextView === 'lecturer_register'
+            ? '/lecturer/register'
             : `/${nextView}`;
         if (window.location.pathname !== targetPath) {
           window.history.pushState({}, '', targetPath);
@@ -1576,11 +1815,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             prev === 'privacy' ||
             prev === 'refund' ||
             prev === 'support' ||
+            prev === 'videos' ||
             prev === 'thankyou' ||
             prev === 'publisher' ||
             prev === 'publisher_register' ||
             prev === 'publisher_terms' ||
-            prev === 'publisher_privacy'
+            prev === 'publisher_privacy' ||
+            prev === 'lecturer' ||
+            prev === 'lecturer_register'
           ) {
             if (currentUser?.role === 'admin') return 'admin';
             if (currentUser?.role === 'student') return 'dashboard';
@@ -1842,7 +2084,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         applyStudentsList(studentsRes);
         if (!bankRes.error && bankRes.data) setBankSettings(mapBankFromDb(bankRes.data));
         if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
-          setExams(examsRes.data.map(mapExamFromDb));
+          const merged = mergeBuiltInComplexExams(examsRes.data.map(mapExamFromDb));
+          setExams(merged);
         }
         hasDedicatedPayHereTableRef.current = !payhereLinksTableRes.error;
         setPayhereSecurityActive(!payhereLinksTableRes.error);
@@ -1943,7 +2186,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ]);
         applyPackages(pkgRes);
         if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
-          setExams(examsRes.data.map(mapExamFromDb));
+          const merged = mergeBuiltInComplexExams(examsRes.data.map(mapExamFromDb));
+          setExams(merged);
         }
         if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
           setBannerAds(bannersRes.data.map(mapBannerFromDb));
@@ -1984,10 +2228,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setPopupAds(popupsRes.data.map(mapPopupFromDb));
         }
         if (!reviewsRes.error && reviewsRes.data && reviewsRes.data.length > 0) {
-          setReviews(reviewsRes.data.map(mapReviewFromDb));
+          setReviews(
+            reviewsRes.data
+              .map(mapReviewFromDb)
+              .map((r: StudentReview) => applyReviewMeta(r, reviewMetaMapRef.current))
+          );
         }
         if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
-          setExams(examsRes.data.map(mapExamFromDb));
+          const merged = mergeBuiltInComplexExams(examsRes.data.map(mapExamFromDb));
+          setExams(merged);
         }
       }
 
@@ -2115,12 +2364,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!ordersRes) applyOrders(bgOrdersRes);
       if (!studentsRes) applyStudentsList(bgStudentsRes);
 
-      const resolvedExamsForMerge =
+      const resolvedExamsForMerge = mergeBuiltInComplexExams(
         !examsRes && !bgExamsRes.error && bgExamsRes.data && bgExamsRes.data.length > 0
           ? bgExamsRes.data.map(mapExamFromDb)
           : !examsRes?.error && examsRes?.data && examsRes.data.length > 0
           ? examsRes.data.map(mapExamFromDb)
-          : examsRef.current;
+          : examsRef.current
+      );
+
+      // Persist missing built-in Complex UBT Exams into ubt_exams cleanly in the background
+      const remoteExamIdSet = new Set(
+        (!examsRes && !bgExamsRes.error && Array.isArray(bgExamsRes.data)
+          ? bgExamsRes.data
+          : !examsRes?.error && Array.isArray(examsRes?.data)
+          ? examsRes.data
+          : []
+        ).map((row: any) => row.id)
+      );
+      const missingComplexExams = COMPLEX_UBT_EXAMS.filter(
+        (ex) => !remoteExamIdSet.has(ex.id) && !deletedExamIdsRef.current.has(ex.id)
+      );
+      if (missingComplexExams.length > 0) {
+        void supabase
+          .from('ubt_exams')
+          .upsert(missingComplexExams.map(mapExamToDb), { onConflict: 'id' })
+          .then(() => {});
+      }
 
       if (!questionsRes.error && Array.isArray(questionsRes.data)) {
         const dbQuestions = questionsRes.data.map(mapQuestionFromDb);
@@ -2208,8 +2477,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       setDictionaryCategories(mergedCategories);
 
+      let parsedReviewMetaFromDb: Record<string, StudentReviewMeta> = {
+        ...reviewMetaMapRef.current,
+      };
+      if (!notifsRes.error && Array.isArray(notifsRes.data)) {
+        const metaRow = notifsRes.data.find((r: any) => r.id === STUDENT_REVIEWS_META_RECORD_ID);
+        if (metaRow && typeof metaRow.message === 'string') {
+          try {
+            const parsed = JSON.parse(metaRow.message) as Record<string, StudentReviewMeta>;
+            if (parsed && typeof parsed === 'object') {
+              parsedReviewMetaFromDb = { ...parsedReviewMetaFromDb, ...parsed };
+              reviewMetaMapRef.current = parsedReviewMetaFromDb;
+            }
+          } catch {}
+        }
+      }
+
       if (!reviewsRes && !bgReviewsRes.error && bgReviewsRes.data && bgReviewsRes.data.length > 0) {
-        setReviews(bgReviewsRes.data.map(mapReviewFromDb));
+        setReviews(
+          bgReviewsRes.data
+            .map(mapReviewFromDb)
+            .map((r: StudentReview) => applyReviewMeta(r, parsedReviewMetaFromDb))
+        );
+      } else if (Object.keys(parsedReviewMetaFromDb).length > 0) {
+        setReviews((prev) => prev.map((r) => applyReviewMeta(r, parsedReviewMetaFromDb)));
       }
 
       if (!bannersRes && !bgBannersRes.error && bgBannersRes.data && bgBannersRes.data.length > 0) {
@@ -2301,6 +2592,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
+        const lecturerStoreRow = notifsRes.data.find((r: any) => r.id === LECTURER_STORE_RECORD_ID);
+        if (lecturerStoreRow && typeof lecturerStoreRow.message === 'string') {
+          try {
+            const parsed = JSON.parse(lecturerStoreRow.message) as Partial<LecturerPortalStoreSnapshot>;
+            if (parsed && Array.isArray(parsed.lecturers)) {
+              const hydrated: LecturerPortalStoreSnapshot = {
+                lecturers: parsed.lecturers || [],
+                courses: Array.isArray(parsed.courses) ? parsed.courses : [],
+                sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+                withdrawals: Array.isArray(parsed.withdrawals) ? parsed.withdrawals : [],
+                notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+                payoutSettings: parsed.payoutSettings || DEFAULT_LECTURER_PAYOUT_SETTINGS,
+                updatedAt: parsed.updatedAt || new Date().toISOString(),
+              };
+              setLecturerStore(hydrated);
+              try {
+                localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(hydrated));
+              } catch {}
+            }
+          } catch {}
+        }
+
         const adRows = notifsRes.data.filter(
           (r: any) =>
             !(
@@ -2313,6 +2626,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 r.id === 'eps_payment_qr_store' ||
                 r.id === 'eps_payhere_links_store' ||
                 r.id === 'eps_legal_policies_store' ||
+                r.id === STUDENT_REVIEWS_META_RECORD_ID ||
+                r.id === LECTURER_STORE_RECORD_ID ||
                 r.id === 'eps_dict_device_usage')
             )
         );
@@ -2321,6 +2636,177 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setNotificationAds(adRows.map(mapNotifFromDb));
         }
       }
+
+      // Sync dedicated Lecturer Portal tables if provisioned via SQL
+      try {
+        const [lecRowsRes, lecCoursesRes, lecLessonsRes, lecPayoutRes, lecSalesRes, lecWithdrawRes, lecNotifsRes] =
+          await Promise.all([
+            supabase.from('lecturers').select('*').order('created_at', { ascending: false }),
+            supabase.from('lecturer_courses').select('*').order('created_at', { ascending: false }),
+            supabase.from('lecturer_course_lessons').select('*').order('lesson_number', { ascending: true }),
+            supabase.from('lecturer_payout_settings').select('*').eq('id', 'default').maybeSingle(),
+            supabase.from('lecturer_sales').select('*').order('purchased_at', { ascending: false }),
+            supabase.from('lecturer_withdrawals').select('*').order('requested_at', { ascending: false }),
+            supabase.from('lecturer_notifications').select('*').order('created_at', { ascending: false }),
+          ]);
+
+        if (!lecRowsRes.error && !lecCoursesRes.error && !lecLessonsRes.error) {
+          hasDedicatedLecturerTablesRef.current = true;
+          const dbLecturers: LecturerProfile[] = (lecRowsRes.data || []).map((r: any) => ({
+            id: String(r.id),
+            fullName: String(r.full_name || ''),
+            photoUrl: r.photo_url || undefined,
+            nicNumber: r.nic_number || undefined,
+            whatsapp: String(r.whatsapp || ''),
+            email: String(r.email || ''),
+            bio: r.bio || undefined,
+            bankName: String(r.bank_name || ''),
+            bankBranch: String(r.bank_branch || ''),
+            bankAccountHolder: String(r.bank_account_holder || ''),
+            bankAccountNumber: String(r.bank_account_number || ''),
+            commissionPercent: Number(r.commission_percent ?? 70),
+            isActive: Boolean(r.is_active),
+            approvalStatus: (r.approval_status as any) || 'approved',
+            createdAt: String(r.created_at || new Date().toISOString()),
+            updatedAt: r.updated_at || undefined,
+          }));
+          const dbLessonsByCourse = new Map<string, any[]>();
+          for (const l of lecLessonsRes.data || []) {
+            const cid = String(l.course_id);
+            const list = dbLessonsByCourse.get(cid) || [];
+            list.push({
+              id: String(l.id),
+              courseId: cid,
+              lessonNumber: Number(l.lesson_number ?? 1),
+              title: String(l.title || ''),
+              description: l.description || undefined,
+              youtubeUrl: String(l.youtube_url || ''),
+              price: Number(l.price ?? 0),
+              durationText: l.duration_text || undefined,
+              payhereUrl: l.payhere_url || undefined,
+              payhereCode: l.payhere_code || undefined,
+              isFreePreview: Boolean(l.is_free_preview),
+              isActive: Boolean(l.is_active),
+            });
+            dbLessonsByCourse.set(cid, list);
+          }
+          const dbCourses: LecturerCoursePackage[] = (lecCoursesRes.data || []).map((c: any) => ({
+            id: String(c.id),
+            lecturerId: String(c.lecturer_id),
+            title: String(c.title || ''),
+            koreanTitle: c.korean_title || undefined,
+            descriptionSinhala: String(c.description_sinhala || ''),
+            thumbnailUrl: c.thumbnail_url || undefined,
+            packagePrice: Number(c.package_price ?? 0),
+            youtubePlaylistUrl: c.youtube_playlist_url || undefined,
+            payhereUrl: c.payhere_url || undefined,
+            payhereCode: c.payhere_code || undefined,
+            allowSingleLessonPurchase: Boolean(c.allow_single_lesson_purchase ?? true),
+            isActive: Boolean(c.is_active ?? true),
+            lessons: dbLessonsByCourse.get(String(c.id)) || [],
+            createdAt: String(c.created_at || new Date().toISOString()),
+            updatedAt: c.updated_at || undefined,
+          }));
+          const dbSettings: LecturerPayoutSettings = lecPayoutRes.data
+            ? {
+                payhereFeePercent: Number(lecPayoutRes.data.payhere_fee_percent ?? 4),
+                serviceFeeType: lecPayoutRes.data.service_fee_type === 'percentage' ? 'percentage' : 'fixed',
+                serviceFeeValue: Number(lecPayoutRes.data.service_fee_value ?? 70),
+                taxType: lecPayoutRes.data.tax_type === 'percentage' ? 'percentage' : 'fixed',
+                taxValue: Number(lecPayoutRes.data.tax_value ?? 35),
+                updatedAt: String(lecPayoutRes.data.updated_at || new Date().toISOString()),
+              }
+            : lecturerStoreRef.current.payoutSettings;
+          const dbSales: LecturerSaleRecord[] = !lecSalesRes.error && Array.isArray(lecSalesRes.data)
+            ? lecSalesRes.data.map((s: any) => ({
+                id: String(s.id),
+                orderId: String(s.order_id || ''),
+                lecturerId: String(s.lecturer_id),
+                courseId: String(s.course_id),
+                courseTitle: String(s.course_title || ''),
+                lessonId: s.lesson_id || undefined,
+                lessonTitle: s.lesson_title || undefined,
+                purchaseScope: s.purchase_scope === 'single_lesson' ? 'single_lesson' : 'full_package',
+                studentUserId: s.student_user_id || undefined,
+                studentName: String(s.student_name || 'Student'),
+                studentWhatsapp: s.student_whatsapp || undefined,
+                studentEmail: s.student_email || undefined,
+                paymentMethod: (s.payment_method as any) || 'payhere',
+                grossAmount: Number(s.gross_amount ?? 0),
+                payhereFeePercent: Number(s.payhere_fee_percent ?? 0),
+                payhereFeeAmount: Number(s.payhere_fee_amount ?? 0),
+                netAfterGateway: Number(s.net_after_gateway ?? 0),
+                commissionPercent: Number(s.commission_percent ?? 0),
+                lecturerEarningAmount: Number(s.lecturer_earning_amount ?? 0),
+                status: (s.status as any) || 'pending',
+                withdrawalId: s.withdrawal_id || null,
+                slipUrl: s.slip_url || undefined,
+                transactionId: s.transaction_id || undefined,
+                purchasedAt: String(s.purchased_at || new Date().toISOString()),
+                approvedAt: s.approved_at || undefined,
+              }))
+            : lecturerStoreRef.current.sales;
+          const dbWithdrawals: LecturerWithdrawal[] = !lecWithdrawRes.error && Array.isArray(lecWithdrawRes.data)
+            ? lecWithdrawRes.data.map((w: any) => ({
+                id: String(w.id),
+                lecturerId: String(w.lecturer_id),
+                lecturerName: w.lecturer_name || undefined,
+                lecturerEmail: w.lecturer_email || undefined,
+                lecturerWhatsapp: w.lecturer_whatsapp || undefined,
+                grossAmount: Number(w.gross_amount ?? 0),
+                serviceFeeAmount: Number(w.service_fee_amount ?? 0),
+                taxAmount: Number(w.tax_amount ?? 0),
+                netPayoutAmount: Number(w.net_payout_amount ?? 0),
+                salesCount: Number(w.sales_count ?? 0),
+                status: (w.status as LecturerWithdrawalStatus) || 'requested',
+                bankName: String(w.bank_name || ''),
+                bankBranch: String(w.bank_branch || ''),
+                bankAccountHolder: String(w.bank_account_holder || ''),
+                bankAccountNumber: String(w.bank_account_number || ''),
+                bankReference: w.bank_reference || null,
+                adminNote: w.admin_note || null,
+                requestedAt: String(w.requested_at || new Date().toISOString()),
+                acceptedAt: w.accepted_at || null,
+                checkingAt: w.checking_at || null,
+                pendingBankAt: w.pending_bank_at || null,
+                completedAt: w.completed_at || null,
+              }))
+            : lecturerStoreRef.current.withdrawals;
+          const dbNotifs: LecturerNotification[] = !lecNotifsRes.error && Array.isArray(lecNotifsRes.data)
+            ? lecNotifsRes.data.map((n: any) => ({
+                id: String(n.id),
+                lecturerId: String(n.lecturer_id),
+                withdrawalId: n.withdrawal_id || null,
+                statusStep: String(n.status_step || ''),
+                title: String(n.title || ''),
+                message: String(n.message || ''),
+                isRead: Boolean(n.is_read),
+                createdAt: String(n.created_at || new Date().toISOString()),
+              }))
+            : lecturerStoreRef.current.notifications;
+
+          if (
+            dbLecturers.length > 0 ||
+            dbCourses.length > 0 ||
+            dbSales.length > 0 ||
+            dbWithdrawals.length > 0
+          ) {
+            const mergedSnap: LecturerPortalStoreSnapshot = {
+              lecturers: dbLecturers,
+              courses: dbCourses,
+              sales: dbSales,
+              withdrawals: dbWithdrawals,
+              notifications: dbNotifs,
+              payoutSettings: dbSettings,
+              updatedAt: new Date().toISOString(),
+            };
+            setLecturerStore(mergedSnap);
+            try {
+              localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(mergedSnap));
+            } catch {}
+          }
+        }
+      } catch {}
 
       // Sync Support Tickets from dedicated `support_tickets` table + `notification_ads` fallback (`ticket_*`)
       {
@@ -2542,6 +3028,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       .on('postgres_changes', { event: '*', schema: 'public', table: 'payhere_payment_links' }, triggerDebouncedRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'bank_accounts' }, triggerDebouncedRefresh)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_qr_methods' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturers' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_courses' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_course_lessons' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_sales' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_withdrawals' }, triggerDebouncedRefresh)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_payout_settings' }, triggerDebouncedRefresh)
+      .on('broadcast', { event: 'lecturer_sync' }, ({ payload }: any) => {
+        if (payload?.snapshot) {
+          setLecturerStore(payload.snapshot as LecturerPortalStoreSnapshot);
+          try {
+            localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(payload.snapshot));
+          } catch {}
+        }
+      })
       .subscribe();
 
     return () => {
@@ -2838,7 +3338,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanPassword = sanitizeMobileAuthInput(password);
 
     if (!cleanIdentifier || !cleanPassword) {
-      return { success: false, error: 'කරුණාකර Username (හෝ NIC/Email) සහ Password ඇතුළත් කරන්න.' };
+      return { success: false, error: 'කරුණාකර Username සහ Password ඇතුළත් කරන්න.' };
     }
 
     try {
@@ -2977,7 +3477,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!adminErr && !lastStudentErr) {
         return {
           success: false,
-          error: 'ඇතුළත් කළ Username/NIC හෝ Password (WhatsApp අංකය) වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
+          error: 'ඇතුළත් කළ Username හෝ Password වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
         };
       }
 
@@ -3935,6 +4435,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const deleteExam = (id: string) => {
+    deletedExamIdsRef.current.add(id);
     setExams((prev) => prev.filter((e) => e.id !== id));
     supabase
       .from('ubt_exams')
@@ -4472,6 +4973,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
+  useEffect(() => {
+    if (currentUser?.role === 'admin' && payhereSecurityActive && !needsAdminPaymentUnlock) {
+      void refreshPayHereNotifications();
+    }
+  }, [currentUser?.role, payhereSecurityActive, needsAdminPaymentUnlock, refreshPayHereNotifications]);
+
   const registerPayHereCheckoutIntent = useCallback(
     async (payload: {
       intentToken: string;
@@ -4614,7 +5121,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!cleanEmail || passCandidates.length === 0) {
         return {
           success: false,
-          error: 'Please enter both your Email address and NIC password.',
+          error: 'Please enter both your Username and Password.',
         };
       }
 
@@ -4640,7 +5147,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             error:
               lastErrMsg && !lastErrMsg.includes('හෝ')
                 ? lastErrMsg
-                : 'Invalid Email or NIC password. Please check your credentials and try again.',
+                : 'Invalid Username or Password. Please check your credentials and try again.',
           };
         }
 
@@ -5183,6 +5690,931 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [broadcastPublisherLiveEvent]
   );
 
+  // ==================== LECTURER (TEACHER) PORTAL & VIDEO MARKETPLACE ACTIONS ====================
+  const persistLecturerStore = useCallback(async (nextSnap: LecturerPortalStoreSnapshot) => {
+    const stamped: LecturerPortalStoreSnapshot = {
+      ...nextSnap,
+      updatedAt: new Date().toISOString(),
+    };
+    setLecturerStore(stamped);
+    lecturerStoreRef.current = stamped;
+    try {
+      localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(stamped));
+    } catch {}
+
+    try {
+      await supabase.from('notification_ads').upsert({
+        id: LECTURER_STORE_RECORD_ID,
+        title: 'EPS Lecturer Portal Store',
+        message: JSON.stringify(stamped),
+        image_url: null,
+        action_text: 'Lecturer Portal',
+        action_url: '/lecturer',
+        target_placement: 'all',
+        type: 'info',
+        is_active: false,
+      });
+    } catch {}
+
+    try {
+      const ch = supabase.channel('eps-live-db-sync');
+      void ch.send({
+        type: 'broadcast',
+        event: 'lecturer_sync',
+        payload: { snapshot: stamped },
+      });
+    } catch {}
+  }, []);
+
+  const loginLecturer = useCallback(
+    async (email: string, nic: string): Promise<{ success: boolean; error?: string }> => {
+      const cleanEmail = sanitizeMobileAuthInput(email).replace(/\s+/g, '').toLowerCase();
+      const rawPass = sanitizeMobileAuthInput(nic);
+      const noSpacePass = rawPass.replace(/\s+/g, '').toUpperCase();
+      if (!cleanEmail || !noSpacePass) {
+        return { success: false, error: 'Please enter both your Username and Password.' };
+      }
+
+      const localMatch = lecturerStoreRef.current.lecturers.find(
+        (l) => l.email.trim().toLowerCase() === cleanEmail
+      );
+
+      let matchedLecturer: LecturerProfile | undefined = undefined;
+      if (localMatch) {
+        const storedNic = (localMatch.nicNumber || '').replace(/\s+/g, '').toUpperCase();
+        if (storedNic === noSpacePass || (localMatch.nicNumber || '').trim() === rawPass.trim()) {
+          matchedLecturer = localMatch;
+        }
+      }
+
+      if (!matchedLecturer) {
+        try {
+          const { data } = await supabase.rpc('verify_lecturer_login', {
+            p_email: cleanEmail,
+            p_password: noSpacePass,
+          });
+          if (data?.success && data?.lecturer?.id) {
+            const lec = data.lecturer;
+            matchedLecturer = {
+              id: String(lec.id),
+              fullName: String(lec.fullName || ''),
+              photoUrl: lec.photoUrl || undefined,
+              whatsapp: String(lec.whatsapp || ''),
+              email: String(lec.email || cleanEmail),
+              bio: lec.bio || undefined,
+              bankName: String(lec.bankName || ''),
+              bankBranch: String(lec.bankBranch || ''),
+              bankAccountHolder: String(lec.bankAccountHolder || ''),
+              bankAccountNumber: String(lec.bankAccountNumber || ''),
+              commissionPercent: Number(lec.commissionPercent ?? 70),
+              isActive: Boolean(lec.isActive),
+              approvalStatus: (lec.approvalStatus as any) || 'approved',
+              createdAt: String(lec.createdAt || new Date().toISOString()),
+            };
+          }
+        } catch {}
+      }
+
+      if (!matchedLecturer) {
+        return {
+          success: false,
+          error: 'Invalid Username or Password. Please check your credentials and try again.',
+        };
+      }
+      if (matchedLecturer.approvalStatus === 'pending') {
+        return {
+          success: false,
+          error: 'Your lecturer account is currently pending Admin approval.',
+        };
+      }
+      if (matchedLecturer.approvalStatus === 'rejected' || !matchedLecturer.isActive) {
+        return {
+          success: false,
+          error: 'This lecturer account has been deactivated. Please contact the Administrator.',
+        };
+      }
+
+      setLoggedInLecturerId(matchedLecturer.id);
+      try {
+        localStorage.setItem(
+          LECTURER_SESSION_STORAGE_KEY,
+          JSON.stringify({ lecturerId: matchedLecturer.id, email: matchedLecturer.email })
+        );
+      } catch {}
+      setNotification(`Welcome back, ${matchedLecturer.fullName}!`);
+      return { success: true };
+    },
+    []
+  );
+
+  const logoutLecturer = useCallback(() => {
+    setLoggedInLecturerId(null);
+    try {
+      localStorage.removeItem(LECTURER_SESSION_STORAGE_KEY);
+    } catch {}
+    setNotification('Signed out from the Lecturer Portal.');
+  }, []);
+
+  const registerLecturer = useCallback(
+    async (payload: {
+      fullName: string;
+      nicNumber: string;
+      whatsapp: string;
+      email: string;
+      photoUrl?: string;
+      bio?: string;
+      bankName: string;
+      bankBranch: string;
+      bankAccountHolder: string;
+      bankAccountNumber: string;
+    }): Promise<{ success: boolean; error?: string; id?: string }> => {
+      const cleanEmail = sanitizeMobileAuthInput(payload.email).replace(/\s+/g, '').toLowerCase();
+      const cleanNic = sanitizeMobileAuthInput(payload.nicNumber).replace(/\s+/g, '').toUpperCase();
+      if (!cleanEmail || !cleanNic || !payload.fullName.trim()) {
+        return { success: false, error: 'Full Name, Email, and NIC Number are required.' };
+      }
+      const dup = lecturerStoreRef.current.lecturers.some(
+        (l) => l.email.trim().toLowerCase() === cleanEmail
+      );
+      if (dup) {
+        return { success: false, error: 'A lecturer account is already registered with this email address.' };
+      }
+
+      const newLec: LecturerProfile = {
+        id: `lec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fullName: payload.fullName.trim(),
+        photoUrl: payload.photoUrl?.trim() || undefined,
+        nicNumber: cleanNic,
+        whatsapp: payload.whatsapp.trim(),
+        email: cleanEmail,
+        bio: payload.bio?.trim() || undefined,
+        bankName: payload.bankName.trim(),
+        bankBranch: payload.bankBranch.trim(),
+        bankAccountHolder: payload.bankAccountHolder.trim(),
+        bankAccountNumber: payload.bankAccountNumber.trim(),
+        commissionPercent: 70,
+        isActive: false,
+        approvalStatus: 'pending',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextSnap: LecturerPortalStoreSnapshot = {
+        ...lecturerStoreRef.current,
+        lecturers: [newLec, ...lecturerStoreRef.current.lecturers],
+      };
+      await persistLecturerStore(nextSnap);
+
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturers').upsert({
+          id: newLec.id,
+          full_name: newLec.fullName,
+          photo_url: newLec.photoUrl || null,
+          nic_number: newLec.nicNumber || '',
+          whatsapp: newLec.whatsapp,
+          email: newLec.email,
+          bio: newLec.bio || null,
+          bank_name: newLec.bankName,
+          bank_branch: newLec.bankBranch,
+          bank_account_holder: newLec.bankAccountHolder,
+          bank_account_number: newLec.bankAccountNumber,
+          commission_percent: newLec.commissionPercent,
+          is_active: newLec.isActive,
+          approval_status: newLec.approvalStatus,
+        });
+      }
+
+      setNotification('Lecturer registration request submitted for Admin review.');
+      return { success: true, id: newLec.id };
+    },
+    [persistLecturerStore]
+  );
+
+  const fetchLecturerDashboard = useCallback(
+    (explicitId?: string): LecturerDashboardPayload | null => {
+      const targetId = explicitId || loggedInLecturerId;
+      if (!targetId) return null;
+      const snap = lecturerStore;
+      const lec = snap.lecturers.find((l) => l.id === targetId);
+      if (!lec) return null;
+
+      const courses = snap.courses.filter((c) => c.lecturerId === lec.id);
+      const sales = snap.sales
+        .filter((s) => s.lecturerId === lec.id)
+        .sort((a, b) => new Date(b.purchasedAt).getTime() - new Date(a.purchasedAt).getTime());
+      const withdrawals = snap.withdrawals
+        .filter((w) => w.lecturerId === lec.id)
+        .sort((a, b) => new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime());
+      const notifications = snap.notifications
+        .filter((n) => n.lecturerId === lec.id)
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+      const approvedSales = sales.filter((s) => s.status === 'approved');
+      const unwithdrawnApproved = approvedSales.filter((s) => !s.withdrawalId);
+      const mainBalance = roundLkr(
+        unwithdrawnApproved.reduce((acc, s) => acc + Number(s.lecturerEarningAmount || 0), 0)
+      );
+      const pendingBalance = roundLkr(
+        withdrawals
+          .filter((w) => w.status !== 'completed')
+          .reduce((acc, w) => acc + Number(w.grossAmount || 0), 0)
+      );
+      const completedTotal = roundLkr(
+        withdrawals
+          .filter((w) => w.status === 'completed')
+          .reduce((acc, w) => acc + Number(w.netPayoutAmount || 0), 0)
+      );
+
+      const now = new Date();
+      const thisMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const thisMonthEarned = roundLkr(
+        approvedSales
+          .filter((s) => (s.purchasedAt || '').startsWith(thisMonthPrefix))
+          .reduce((acc, s) => acc + Number(s.lecturerEarningAmount || 0), 0)
+      );
+
+      const projected = computeLecturerWithdrawalFees(mainBalance, snap.payoutSettings);
+
+      return {
+        lecturer: lec,
+        payoutSettings: snap.payoutSettings,
+        balances: {
+          mainBalance,
+          pendingBalance,
+          completedTotal,
+          thisMonthEarned,
+          totalSalesCount: approvedSales.length,
+          projectedServiceFee: projected.serviceFeeAmount,
+          projectedTaxFee: projected.taxAmount,
+          projectedNetPayout: projected.netPayoutAmount,
+        },
+        courses,
+        sales,
+        withdrawals,
+        notifications,
+      };
+    },
+    [lecturerStore, loggedInLecturerId]
+  );
+
+  const saveAdminLecturer = useCallback(
+    async (
+      payload: Omit<LecturerProfile, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    ): Promise<{ ok: boolean; lecturer?: LecturerProfile; error?: string }> => {
+      const cleanEmail = sanitizeMobileAuthInput(payload.email).replace(/\s+/g, '').toLowerCase();
+      if (!cleanEmail || !payload.fullName.trim()) {
+        return { ok: false, error: 'ගුරුවරයාගේ සම්පූර්ණ නම සහ Email අනිවාර්ය වේ.' };
+      }
+
+      const existing = payload.id
+        ? lecturerStoreRef.current.lecturers.find((l) => l.id === payload.id)
+        : undefined;
+
+      const duplicate = lecturerStoreRef.current.lecturers.find(
+        (l) => l.email.trim().toLowerCase() === cleanEmail && l.id !== payload.id
+      );
+      if (duplicate) {
+        return { ok: false, error: 'මෙම Email ලිපිනය වෙනත් ගුරුවරයෙකු භාවිතා කරයි.' };
+      }
+
+      const cleanNic = payload.nicNumber
+        ? sanitizeMobileAuthInput(payload.nicNumber).replace(/\s+/g, '').toUpperCase()
+        : existing?.nicNumber || '';
+
+      const saved: LecturerProfile = {
+        id: existing?.id || `lec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        fullName: payload.fullName.trim(),
+        photoUrl: payload.photoUrl?.trim() || undefined,
+        nicNumber: cleanNic,
+        whatsapp: payload.whatsapp.trim(),
+        email: cleanEmail,
+        bio: payload.bio?.trim() || undefined,
+        bankName: payload.bankName.trim(),
+        bankBranch: payload.bankBranch.trim(),
+        bankAccountHolder: payload.bankAccountHolder.trim(),
+        bankAccountNumber: payload.bankAccountNumber.trim(),
+        commissionPercent: Math.max(1, Math.min(100, Number(payload.commissionPercent ?? 70))),
+        isActive: Boolean(payload.isActive),
+        approvalStatus: payload.approvalStatus || 'approved',
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextLecturers = existing
+        ? lecturerStoreRef.current.lecturers.map((l) => (l.id === saved.id ? saved : l))
+        : [saved, ...lecturerStoreRef.current.lecturers];
+
+      await persistLecturerStore({
+        ...lecturerStoreRef.current,
+        lecturers: nextLecturers,
+      });
+
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturers').upsert({
+          id: saved.id,
+          full_name: saved.fullName,
+          photo_url: saved.photoUrl || null,
+          nic_number: saved.nicNumber || '',
+          whatsapp: saved.whatsapp,
+          email: saved.email,
+          bio: saved.bio || null,
+          bank_name: saved.bankName,
+          bank_branch: saved.bankBranch,
+          bank_account_holder: saved.bankAccountHolder,
+          bank_account_number: saved.bankAccountNumber,
+          commission_percent: saved.commissionPercent,
+          is_active: saved.isActive,
+          approval_status: saved.approvalStatus,
+        });
+      }
+
+      setNotification(
+        existing
+          ? `${saved.fullName} ගුරුවරයාගේ තොරතුරු සජීවීව යාවත්කාලීන කරන ලදී!`
+          : `නව ගුරුවරයා (${saved.fullName}) සාර්ථකව එක් කරන ලදී!`
+      );
+      return { ok: true, lecturer: saved };
+    },
+    [persistLecturerStore]
+  );
+
+  const deleteAdminLecturer = useCallback(
+    async (id: string): Promise<boolean> => {
+      const nextSnap: LecturerPortalStoreSnapshot = {
+        ...lecturerStoreRef.current,
+        lecturers: lecturerStoreRef.current.lecturers.filter((l) => l.id !== id),
+        courses: lecturerStoreRef.current.courses.filter((c) => c.lecturerId !== id),
+      };
+      await persistLecturerStore(nextSnap);
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturers').delete().eq('id', id);
+      }
+      setNotification('ගුරුවරයා ඉවත් කරන ලදී.');
+      return true;
+    },
+    [persistLecturerStore]
+  );
+
+  const saveAdminLecturerCourse = useCallback(
+    async (
+      payload: Omit<LecturerCoursePackage, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
+    ): Promise<{ ok: boolean; course?: LecturerCoursePackage; error?: string }> => {
+      if (!payload.lecturerId || !payload.title.trim()) {
+        return { ok: false, error: 'කරුණාකර ගුරුවරයෙකු සහ පාඨමාලා නාමය තෝරන්න.' };
+      }
+
+      const existing = payload.id
+        ? lecturerStoreRef.current.courses.find((c) => c.id === payload.id)
+        : undefined;
+      const courseId = existing?.id || `lc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+      const normalizedLessons = (payload.lessons || [])
+        .map((l, idx) => ({
+          ...l,
+          id: l.id || `ll_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          courseId,
+          lessonNumber: Number(l.lessonNumber ?? idx + 1),
+          title: l.title.trim(),
+          youtubeUrl: l.youtubeUrl.trim(),
+          price: Math.max(0, Number(l.price ?? 0)),
+          isActive: l.isActive !== false,
+        }))
+        .sort((a, b) => a.lessonNumber - b.lessonNumber);
+
+      const savedCourse: LecturerCoursePackage = {
+        id: courseId,
+        lecturerId: payload.lecturerId,
+        title: payload.title.trim(),
+        koreanTitle: payload.koreanTitle?.trim() || undefined,
+        descriptionSinhala: payload.descriptionSinhala.trim(),
+        thumbnailUrl: payload.thumbnailUrl?.trim() || undefined,
+        packagePrice: Math.max(0, Number(payload.packagePrice ?? 0)),
+        youtubePlaylistUrl: payload.youtubePlaylistUrl?.trim() || undefined,
+        payhereUrl: payload.payhereUrl?.trim() || undefined,
+        payhereCode: payload.payhereCode?.trim() || undefined,
+        allowSingleLessonPurchase: Boolean(payload.allowSingleLessonPurchase),
+        isActive: Boolean(payload.isActive),
+        lessons: normalizedLessons,
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const nextCourses = existing
+        ? lecturerStoreRef.current.courses.map((c) => (c.id === savedCourse.id ? savedCourse : c))
+        : [savedCourse, ...lecturerStoreRef.current.courses];
+
+      await persistLecturerStore({
+        ...lecturerStoreRef.current,
+        courses: nextCourses,
+      });
+
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturer_courses').upsert({
+          id: savedCourse.id,
+          lecturer_id: savedCourse.lecturerId,
+          title: savedCourse.title,
+          korean_title: savedCourse.koreanTitle || null,
+          description_sinhala: savedCourse.descriptionSinhala,
+          thumbnail_url: savedCourse.thumbnailUrl || null,
+          package_price: savedCourse.packagePrice,
+          youtube_playlist_url: savedCourse.youtubePlaylistUrl || null,
+          payhere_url: savedCourse.payhereUrl || null,
+          payhere_code: savedCourse.payhereCode || null,
+          allow_single_lesson_purchase: savedCourse.allowSingleLessonPurchase,
+          is_active: savedCourse.isActive,
+        });
+        void supabase.from('lecturer_course_lessons').delete().eq('course_id', savedCourse.id).then(() => {
+          if (savedCourse.lessons.length > 0) {
+            void supabase.from('lecturer_course_lessons').insert(
+              savedCourse.lessons.map((l) => ({
+                id: l.id,
+                course_id: savedCourse.id,
+                lesson_number: l.lessonNumber,
+                title: l.title,
+                description: l.description || null,
+                youtube_url: l.youtubeUrl,
+                price: l.price,
+                duration_text: l.durationText || null,
+                payhere_url: l.payhereUrl || null,
+                payhere_code: l.payhereCode || null,
+                is_free_preview: Boolean(l.isFreePreview),
+                is_active: l.isActive,
+              }))
+            );
+          }
+        });
+      }
+
+      setNotification('ගුරුවරයාගේ වීඩියෝ පාඨමාලාව සහ පාඩම් සජීවීව සුරකින ලදී!');
+      return { ok: true, course: savedCourse };
+    },
+    [persistLecturerStore]
+  );
+
+  const deleteAdminLecturerCourse = useCallback(
+    async (id: string): Promise<boolean> => {
+      await persistLecturerStore({
+        ...lecturerStoreRef.current,
+        courses: lecturerStoreRef.current.courses.filter((c) => c.id !== id),
+      });
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturer_courses').delete().eq('id', id);
+      }
+      setNotification('ගුරුවරයාගේ පාඨමාලාව ඉවත් කරන ලදී.');
+      return true;
+    },
+    [persistLecturerStore]
+  );
+
+  const saveAdminLecturerPayoutSettings = useCallback(
+    async (settings: Omit<LecturerPayoutSettings, 'updatedAt'>): Promise<boolean> => {
+      const nextSettings: LecturerPayoutSettings = {
+        payhereFeePercent: Math.max(0, Math.min(25, Number(settings.payhereFeePercent ?? 4))),
+        serviceFeeType: settings.serviceFeeType === 'percentage' ? 'percentage' : 'fixed',
+        serviceFeeValue: Math.max(0, Number(settings.serviceFeeValue ?? 0)),
+        taxType: settings.taxType === 'percentage' ? 'percentage' : 'fixed',
+        taxValue: Math.max(0, Number(settings.taxValue ?? 0)),
+        updatedAt: new Date().toISOString(),
+      };
+      await persistLecturerStore({
+        ...lecturerStoreRef.current,
+        payoutSettings: nextSettings,
+      });
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturer_payout_settings').upsert({
+          id: 'default',
+          payhere_fee_percent: nextSettings.payhereFeePercent,
+          service_fee_type: nextSettings.serviceFeeType,
+          service_fee_value: nextSettings.serviceFeeValue,
+          tax_type: nextSettings.taxType,
+          tax_value: nextSettings.taxValue,
+          updated_at: nextSettings.updatedAt,
+        });
+      }
+      setNotification('ගුරු සේවා ගාස්තු, PayHere 4% හා බදු සැකසුම් සුරකින ලදී!');
+      return true;
+    },
+    [persistLecturerStore]
+  );
+
+  const requestLecturerWithdrawal = useCallback(async (): Promise<{
+    success: boolean;
+    error?: string;
+    withdrawalId?: string;
+    netPayoutAmount?: number;
+  }> => {
+    const lecturerId = loggedInLecturerId;
+    if (!lecturerId) {
+      return { success: false, error: 'Please sign in to the Lecturer Portal first.' };
+    }
+    const snap = lecturerStoreRef.current;
+    const lec = snap.lecturers.find((l) => l.id === lecturerId);
+    if (!lec) {
+      return { success: false, error: 'Lecturer account not found.' };
+    }
+
+    const eligibleSales = snap.sales.filter(
+      (s) => s.lecturerId === lecturerId && s.status === 'approved' && !s.withdrawalId
+    );
+    const grossAmount = roundLkr(
+      eligibleSales.reduce((acc, s) => acc + Number(s.lecturerEarningAmount || 0), 0)
+    );
+    if (grossAmount <= 0 || eligibleSales.length === 0) {
+      return { success: false, error: 'No available Main Balance to withdraw.' };
+    }
+
+    const fees = computeLecturerWithdrawalFees(grossAmount, snap.payoutSettings);
+    const withdrawalId = `lw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+
+    const newWithdrawal: LecturerWithdrawal = {
+      id: withdrawalId,
+      lecturerId: lec.id,
+      lecturerName: lec.fullName,
+      lecturerEmail: lec.email,
+      lecturerWhatsapp: lec.whatsapp,
+      grossAmount: fees.grossAmount,
+      serviceFeeAmount: fees.serviceFeeAmount,
+      taxAmount: fees.taxAmount,
+      netPayoutAmount: fees.netPayoutAmount,
+      salesCount: eligibleSales.length,
+      status: 'requested',
+      bankName: lec.bankName,
+      bankBranch: lec.bankBranch,
+      bankAccountHolder: lec.bankAccountHolder,
+      bankAccountNumber: lec.bankAccountNumber,
+      requestedAt: nowIso,
+    };
+
+    const eligibleIds = new Set(eligibleSales.map((s) => s.id));
+    const nextSales = snap.sales.map((s) =>
+      eligibleIds.has(s.id) ? { ...s, withdrawalId } : s
+    );
+    const notif: LecturerNotification = {
+      id: `ln_${Date.now()}`,
+      lecturerId: lec.id,
+      withdrawalId,
+      statusStep: 'requested',
+      title: 'Withdrawal Request Submitted',
+      message: `Your withdrawal request for net LKR ${fees.netPayoutAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} (Gross LKR ${fees.grossAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} - Service LKR ${fees.serviceFeeAmount.toFixed(2)} - Tax LKR ${fees.taxAmount.toFixed(2)}) has been submitted to Admin.`,
+      isRead: false,
+      createdAt: nowIso,
+    };
+
+    await persistLecturerStore({
+      ...snap,
+      sales: nextSales,
+      withdrawals: [newWithdrawal, ...snap.withdrawals],
+      notifications: [notif, ...snap.notifications],
+    });
+
+    if (hasDedicatedLecturerTablesRef.current) {
+      void supabase.from('lecturer_withdrawals').insert({
+        id: newWithdrawal.id,
+        lecturer_id: newWithdrawal.lecturerId,
+        lecturer_name: newWithdrawal.lecturerName,
+        lecturer_email: newWithdrawal.lecturerEmail,
+        lecturer_whatsapp: newWithdrawal.lecturerWhatsapp,
+        gross_amount: newWithdrawal.grossAmount,
+        service_fee_amount: newWithdrawal.serviceFeeAmount,
+        tax_amount: newWithdrawal.taxAmount,
+        net_payout_amount: newWithdrawal.netPayoutAmount,
+        sales_count: newWithdrawal.salesCount,
+        status: newWithdrawal.status,
+        bank_name: newWithdrawal.bankName,
+        bank_branch: newWithdrawal.bankBranch,
+        bank_account_holder: newWithdrawal.bankAccountHolder,
+        bank_account_number: newWithdrawal.bankAccountNumber,
+        requested_at: newWithdrawal.requestedAt,
+      });
+      void supabase
+        .from('lecturer_sales')
+        .update({ withdrawal_id: withdrawalId })
+        .in('id', Array.from(eligibleIds));
+    }
+
+    setNotification('Withdrawal request submitted to Admin!');
+    return { success: true, withdrawalId, netPayoutAmount: fees.netPayoutAmount };
+  }, [loggedInLecturerId, persistLecturerStore]);
+
+  const advanceAdminLecturerWithdrawal = useCallback(
+    async (
+      withdrawalId: string,
+      status: LecturerWithdrawalStatus,
+      bankReference?: string,
+      adminNote?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const snap = lecturerStoreRef.current;
+      const target = snap.withdrawals.find((w) => w.id === withdrawalId);
+      if (!target) return { ok: false, error: 'Withdrawal record not found' };
+
+      const nowIso = new Date().toISOString();
+      const updated: LecturerWithdrawal = {
+        ...target,
+        status,
+        bankReference: bankReference !== undefined ? bankReference : target.bankReference,
+        adminNote: adminNote !== undefined ? adminNote : target.adminNote,
+        acceptedAt: status === 'accepted' ? target.acceptedAt || nowIso : target.acceptedAt,
+        checkingAt: status === 'checking' ? target.checkingAt || nowIso : target.checkingAt,
+        pendingBankAt: status === 'pending_bank' ? target.pendingBankAt || nowIso : target.pendingBankAt,
+        completedAt: status === 'completed' ? nowIso : target.completedAt,
+      };
+
+      const statusMessages: Record<LecturerWithdrawalStatus, { title: string; msg: string }> = {
+        requested: { title: 'Withdrawal Requested', msg: 'Your withdrawal request has been received.' },
+        accepted: { title: 'Request Accepted by Admin', msg: 'Admin has accepted your withdrawal request.' },
+        checking: { title: 'Verifying Sales & Ledger', msg: 'Your sales records and ledger balances are currently being verified.' },
+        pending_bank: { title: 'Queued for Bank Transfer', msg: 'Your payout has been queued for bank transfer.' },
+        completed: {
+          title: 'Payout Completed',
+          msg: `LKR ${updated.netPayoutAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} has been transferred to your bank account.${updated.bankReference ? ` (Ref: ${updated.bankReference})` : ''}`,
+        },
+      };
+
+      const notif: LecturerNotification = {
+        id: `ln_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        lecturerId: updated.lecturerId,
+        withdrawalId: updated.id,
+        statusStep: status,
+        title: statusMessages[status].title,
+        message: statusMessages[status].msg,
+        isRead: false,
+        createdAt: nowIso,
+      };
+
+      await persistLecturerStore({
+        ...snap,
+        withdrawals: snap.withdrawals.map((w) => (w.id === withdrawalId ? updated : w)),
+        notifications: [notif, ...snap.notifications],
+      });
+
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase
+          .from('lecturer_withdrawals')
+          .update({
+            status: updated.status,
+            bank_reference: updated.bankReference || null,
+            admin_note: updated.adminNote || null,
+            accepted_at: updated.acceptedAt || null,
+            checking_at: updated.checkingAt || null,
+            pending_bank_at: updated.pendingBankAt || null,
+            completed_at: updated.completedAt || null,
+          })
+          .eq('id', updated.id);
+      }
+
+      setNotification(`Lecturer withdrawal status updated to "${status}".`);
+      return { ok: true };
+    },
+    [persistLecturerStore]
+  );
+
+  const markLecturerNotificationsRead = useCallback(
+    async (explicitId?: string) => {
+      const targetId = explicitId || loggedInLecturerId;
+      if (!targetId) return;
+      const snap = lecturerStoreRef.current;
+      const hasUnread = snap.notifications.some((n) => n.lecturerId === targetId && !n.isRead);
+      if (!hasUnread) return;
+      await persistLecturerStore({
+        ...snap,
+        notifications: snap.notifications.map((n) =>
+          n.lecturerId === targetId ? { ...n, isRead: true } : n
+        ),
+      });
+    },
+    [loggedInLecturerId, persistLecturerStore]
+  );
+
+  const grantLocalStudentCourseAccess = useCallback((courseId: string, lessonId?: string) => {
+    const key = lessonId ? `${courseId}::${lessonId}` : `${courseId}::ALL`;
+    setStudentLecturerUnlocks((prev) => {
+      if (prev.includes(key)) return prev;
+      const next = [...prev, key];
+      try {
+        localStorage.setItem(STUDENT_LECTURER_UNLOCKS_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const hasLecturerItemAccess = useCallback(
+    (courseId: string, lessonId?: string): boolean => {
+      if (currentUser?.role === 'admin') return true;
+      const allKey = `${courseId}::ALL`;
+      const lessonKey = lessonId ? `${courseId}::${lessonId}` : '';
+      if (studentLecturerUnlocks.includes(allKey)) return true;
+      if (lessonKey && studentLecturerUnlocks.includes(lessonKey)) return true;
+
+      const userId = currentUser?.id;
+      const userEmail = currentUser?.email?.trim().toLowerCase();
+      if (!userId && !userEmail) return false;
+
+      return lecturerStore.sales.some((s) => {
+        if (s.status !== 'approved' || s.courseId !== courseId) return false;
+        const ownerMatch =
+          (userId && s.studentUserId === userId) ||
+          (userEmail && (s.studentEmail || '').trim().toLowerCase() === userEmail);
+        if (!ownerMatch) return false;
+        if (s.purchaseScope === 'full_package') return true;
+        return Boolean(lessonId && s.lessonId === lessonId);
+      });
+    },
+    [currentUser?.email, currentUser?.id, currentUser?.role, lecturerStore.sales, studentLecturerUnlocks]
+  );
+
+  const submitLecturerCourseOrder = useCallback(
+    async (payload: {
+      courseId: string;
+      lessonId?: string;
+      purchaseScope: 'full_package' | 'single_lesson';
+      studentName: string;
+      studentWhatsapp: string;
+      studentEmail: string;
+      paymentMethod: 'payhere' | 'bank' | 'qr';
+      transactionId: string;
+      slipUrl?: string;
+      slipRawFile?: File | null;
+    }): Promise<{ success: boolean; sale?: LecturerSaleRecord; error?: string }> => {
+      const snap = lecturerStoreRef.current;
+      const course = snap.courses.find((c) => c.id === payload.courseId);
+      if (!course) {
+        return { success: false, error: 'තෝරාගත් පාඨමාලාව හමු නොවීය.' };
+      }
+      const lecturer = snap.lecturers.find((l) => l.id === course.lecturerId);
+      if (!lecturer) {
+        return { success: false, error: 'පාඨමාලා ගුරුවරයා හමු නොවීය.' };
+      }
+
+      const lesson =
+        payload.purchaseScope === 'single_lesson' && payload.lessonId
+          ? course.lessons.find((l) => l.id === payload.lessonId)
+          : undefined;
+
+      if (payload.purchaseScope === 'single_lesson' && !lesson) {
+        return { success: false, error: 'තෝරාගත් පාඩම හමු නොවීය.' };
+      }
+
+      const grossAmount =
+        payload.purchaseScope === 'single_lesson' && lesson
+          ? Number(lesson.price || 0)
+          : Number(course.packagePrice || 0);
+
+      const breakdown = computeLecturerSaleBreakdown({
+        grossAmount,
+        paymentMethod: payload.paymentMethod,
+        payhereFeePercent: snap.payoutSettings.payhereFeePercent,
+        commissionPercent: lecturer.commissionPercent,
+      });
+
+      const saleId = `ls_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const orderId = `LCO-${Date.now().toString().slice(-6)}`;
+
+      let uploadedSlipUrl = payload.slipUrl;
+      if (payload.slipRawFile) {
+        try {
+          const ext = payload.slipRawFile.name.split('.').pop() || 'png';
+          const path = `lecturer-slips/${saleId}.${ext}`;
+          const { error: upErr } = await supabase.storage
+            .from('payment-slips')
+            .upload(path, payload.slipRawFile, { upsert: true });
+          if (!upErr) {
+            const { data: pubData } = supabase.storage.from('payment-slips').getPublicUrl(path);
+            if (pubData?.publicUrl) uploadedSlipUrl = pubData.publicUrl;
+          }
+        } catch {}
+      }
+
+      const nowIso = new Date().toISOString();
+
+      const newSale: LecturerSaleRecord = {
+        id: saleId,
+        orderId,
+        lecturerId: lecturer.id,
+        courseId: course.id,
+        courseTitle: course.title,
+        lessonId: lesson?.id,
+        lessonTitle: lesson ? `#${String(lesson.lessonNumber).padStart(2, '0')} ${lesson.title}` : undefined,
+        purchaseScope: payload.purchaseScope,
+        studentUserId: currentUserRef.current?.id,
+        studentName: payload.studentName.trim(),
+        studentWhatsapp: payload.studentWhatsapp.trim(),
+        studentEmail: payload.studentEmail.trim(),
+        paymentMethod: payload.paymentMethod,
+        grossAmount: breakdown.grossAmount,
+        payhereFeePercent: breakdown.payhereFeePercent,
+        payhereFeeAmount: breakdown.payhereFeeAmount,
+        netAfterGateway: breakdown.netAfterGateway,
+        commissionPercent: breakdown.commissionPercent,
+        lecturerEarningAmount: breakdown.lecturerEarningAmount,
+        status: 'pending',
+        slipUrl: uploadedSlipUrl,
+        transactionId: payload.transactionId.trim() || orderId,
+        purchasedAt: nowIso,
+        approvedAt: undefined,
+      };
+
+      await persistLecturerStore({
+        ...snap,
+        sales: [newSale, ...snap.sales],
+      });
+
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturer_sales').insert({
+          id: newSale.id,
+          order_id: newSale.orderId,
+          lecturer_id: newSale.lecturerId,
+          course_id: newSale.courseId,
+          course_title: newSale.courseTitle,
+          lesson_id: newSale.lessonId || null,
+          lesson_title: newSale.lessonTitle || null,
+          purchase_scope: newSale.purchaseScope,
+          student_user_id: newSale.studentUserId || null,
+          student_name: newSale.studentName,
+          student_whatsapp: newSale.studentWhatsapp || null,
+          student_email: newSale.studentEmail || null,
+          payment_method: newSale.paymentMethod,
+          gross_amount: newSale.grossAmount,
+          payhere_fee_percent: newSale.payhereFeePercent,
+          payhere_fee_amount: newSale.payhereFeeAmount,
+          net_after_gateway: newSale.netAfterGateway,
+          commission_percent: newSale.commissionPercent,
+          lecturer_earning_amount: newSale.lecturerEarningAmount,
+          status: newSale.status,
+          slip_url: newSale.slipUrl || null,
+          transaction_id: newSale.transactionId || null,
+          purchased_at: newSale.purchasedAt,
+          approved_at: null,
+        });
+      }
+
+      setNotification(
+        payload.paymentMethod === 'payhere'
+          ? 'Your PayHere payment reference has been submitted for admin verification. Access will unlock once approved.'
+          : 'ඔබගේ බැංකු / QR ගෙවීම් විස්තර Admin පරීක්ෂාවට යොමු කෙරුණි!'
+      );
+      return { success: true, sale: newSale };
+    },
+    [persistLecturerStore]
+  );
+
+  const approveLecturerSaleOrder = useCallback(
+    async (saleId: string): Promise<boolean> => {
+      const snap = lecturerStoreRef.current;
+      const target = snap.sales.find((s) => s.id === saleId);
+      if (!target || target.status === 'approved') return false;
+
+      const nowIso = new Date().toISOString();
+      const updated: LecturerSaleRecord = {
+        ...target,
+        status: 'approved',
+        approvedAt: nowIso,
+      };
+      const notif: LecturerNotification = {
+        id: `ln_${Date.now()}_appr`,
+        lecturerId: target.lecturerId,
+        statusStep: 'sale_credited',
+        title: 'Course Order Approved & Credited',
+        message: `Order for "${target.lessonTitle || target.courseTitle}" by ${target.studentName} has been approved. Net LKR ${target.lecturerEarningAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} has been credited to your Main Balance.`,
+        isRead: false,
+        createdAt: nowIso,
+      };
+
+      await persistLecturerStore({
+        ...snap,
+        sales: snap.sales.map((s) => (s.id === saleId ? updated : s)),
+        notifications: [notif, ...snap.notifications],
+      });
+
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase
+          .from('lecturer_sales')
+          .update({ status: 'approved', approved_at: nowIso })
+          .eq('id', saleId);
+      }
+
+      setNotification('Lecturer course order approved and earnings credited to Main Balance!');
+      return true;
+    },
+    [persistLecturerStore]
+  );
+
+  const rejectLecturerSaleOrder = useCallback(
+    async (saleId: string): Promise<boolean> => {
+      const snap = lecturerStoreRef.current;
+      await persistLecturerStore({
+        ...snap,
+        sales: snap.sales.map((s) => (s.id === saleId ? { ...s, status: 'rejected' } : s)),
+      });
+      if (hasDedicatedLecturerTablesRef.current) {
+        void supabase.from('lecturer_sales').update({ status: 'rejected' }).eq('id', saleId);
+      }
+      setNotification('ගුරු වීඩියෝ ඇණවුම ප්‍රතික්ෂේප කරන ලදී.');
+      return true;
+    },
+    [persistLecturerStore]
+  );
+
   const invokeAdminPayHereApi = useCallback(
     async (
       payload: Record<string, unknown>
@@ -5571,6 +7003,252 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return next;
     });
+  };
+
+  const persistReviewMetaMap = useCallback(async (nextMap: Record<string, StudentReviewMeta>) => {
+    reviewMetaMapRef.current = nextMap;
+    try {
+      await supabase.from('notification_ads').upsert({
+        id: STUDENT_REVIEWS_META_RECORD_ID,
+        title: 'EPS Student Reviews Meta',
+        message: JSON.stringify(nextMap),
+        image_url: null,
+        action_text: null,
+        action_url: null,
+        target_placement: 'all',
+        type: 'info',
+        is_active: false,
+      });
+    } catch {}
+  }, []);
+
+  const submitStudentReview = async (payload: {
+    rating: number;
+    description: string;
+    district?: string;
+    koreanStatus?: string;
+  }): Promise<{ ok: boolean; error?: string; review?: StudentReview }> => {
+    const user = currentUserRef.current;
+    if (!user || (user.role !== 'student' && user.role !== 'admin')) {
+      return { ok: false, error: 'කරුණාකර පළමුව ඔබගේ ශිෂ්‍ය ගිණුමට පිවිසෙන්න.' };
+    }
+    const isPaidStudent =
+      user.role === 'admin' ||
+      (user.packageTier !== 'free' &&
+        user.packageValidUntil !== 'expired' &&
+        user.packageValidUntil !== 'pending') ||
+      Boolean(user.videoPackageActive) ||
+      orders.some(
+        (o) =>
+          o.status === 'approved' &&
+          ((user.whatsapp && o.whatsapp.replace(/\D/g, '').slice(-9) === user.whatsapp.replace(/\D/g, '').slice(-9)) ||
+            (user.email && o.email.toLowerCase() === user.email.toLowerCase()) ||
+            (user.username && o.assignedUsername?.toLowerCase() === user.username.toLowerCase()))
+      );
+
+    if (!isPaidStudent) {
+      return {
+        ok: false,
+        error: 'වෙබ් අඩවිය ඇගයීමේ පහසුකම පැකේජයක් මිලදී ගත් සිසුන් සඳහා පමණක් වේ.',
+      };
+    }
+
+    const cleanDesc = payload.description.trim();
+    if (cleanDesc.length < 5) {
+      return { ok: false, error: 'කරුණාකර ඔබගේ අදහස පැහැදිලිව ඇතුළත් කරන්න.' };
+    }
+
+    const ratingVal = Math.max(1, Math.min(5, Math.round(Number(payload.rating) || 5)));
+    const nowIso = new Date().toISOString();
+    const newRev: StudentReview = {
+      id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      studentName: user.name,
+      district: payload.district?.trim() || undefined,
+      koreanStatus:
+        payload.koreanStatus?.trim() ||
+        `${user.packageTier.toUpperCase()} Plan Member`,
+      rating: ratingVal,
+      description: cleanDesc,
+      date: nowIso.split('T')[0],
+      isVerified: false,
+      isVisible: false,
+      studentId: user.id,
+      studentUsername: user.username || user.whatsapp,
+      packageTier: user.packageTier,
+      approvalStatus: 'pending',
+      notifiedAccepted: false,
+      submittedAt: nowIso,
+    };
+
+    const nextMetaMap: Record<string, StudentReviewMeta> = {
+      ...reviewMetaMapRef.current,
+      [newRev.id]: {
+        studentId: newRev.studentId,
+        studentUsername: newRev.studentUsername,
+        packageTier: newRev.packageTier,
+        approvalStatus: 'pending',
+        notifiedAccepted: false,
+        submittedAt: nowIso,
+      },
+    };
+
+    setReviews((prev) => [newRev, ...prev]);
+
+    try {
+      const { error: baseErr } = await supabase
+        .from('student_reviews')
+        .insert(mapReviewToDb(newRev));
+      if (baseErr) {
+        console.error('[Supabase] submitStudentReview error:', baseErr);
+      } else {
+        await supabase
+          .from('student_reviews')
+          .update({
+            student_id: newRev.studentId || null,
+            student_username: newRev.studentUsername || null,
+            package_tier: newRev.packageTier || null,
+            approval_status: 'pending',
+            notified_accepted: false,
+            submitted_at: nowIso,
+          })
+          .eq('id', newRev.id)
+          .then(() => {});
+      }
+    } catch {}
+
+    await persistReviewMetaMap(nextMetaMap);
+    setNotification('ඔබගේ ඇගයීම Admin අනුමැතිය සඳහා යොමු කරන ලදී. අනුමත වූ පසු වෙබ් අඩවියේ දිස්වනු ඇත!');
+    return { ok: true, review: newRev };
+  };
+
+  const approveStudentReview = async (id: string) => {
+    const nowIso = new Date().toISOString();
+    const target = reviews.find((r) => r.id === id);
+    const updatedMeta: StudentReviewMeta = {
+      ...(reviewMetaMapRef.current[id] || {}),
+      studentId: target?.studentId,
+      studentUsername: target?.studentUsername,
+      packageTier: target?.packageTier,
+      submittedAt: target?.submittedAt,
+      approvalStatus: 'approved',
+      notifiedAccepted: false,
+      reviewedAt: nowIso,
+    };
+
+    setReviews((prev) =>
+      prev.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              isVerified: true,
+              isVisible: true,
+              approvalStatus: 'approved',
+              notifiedAccepted: false,
+              reviewedAt: nowIso,
+            }
+          : r
+      )
+    );
+
+    await supabase
+      .from('student_reviews')
+      .update({ is_verified: true, is_visible: true })
+      .eq('id', id);
+
+    await supabase
+      .from('student_reviews')
+      .update({
+        approval_status: 'approved',
+        notified_accepted: false,
+        reviewed_at: nowIso,
+      })
+      .eq('id', id)
+      .then(() => {});
+
+    await persistReviewMetaMap({
+      ...reviewMetaMapRef.current,
+      [id]: updatedMeta,
+    });
+
+    setNotification('සිසු ඇගයීම අනුමත කර මුල් පිටුවට එක් කරන ලදී.');
+  };
+
+  const rejectStudentReview = async (id: string) => {
+    const nowIso = new Date().toISOString();
+    const target = reviews.find((r) => r.id === id);
+    const updatedMeta: StudentReviewMeta = {
+      ...(reviewMetaMapRef.current[id] || {}),
+      studentId: target?.studentId,
+      studentUsername: target?.studentUsername,
+      packageTier: target?.packageTier,
+      submittedAt: target?.submittedAt,
+      approvalStatus: 'rejected',
+      notifiedAccepted: true,
+      reviewedAt: nowIso,
+    };
+
+    setReviews((prev) =>
+      prev.map((r) =>
+        r.id === id
+          ? {
+              ...r,
+              isVerified: false,
+              isVisible: false,
+              approvalStatus: 'rejected',
+              notifiedAccepted: true,
+              reviewedAt: nowIso,
+            }
+          : r
+      )
+    );
+
+    await supabase
+      .from('student_reviews')
+      .update({ is_verified: false, is_visible: false })
+      .eq('id', id);
+
+    await supabase
+      .from('student_reviews')
+      .update({
+        approval_status: 'rejected',
+        notified_accepted: true,
+        reviewed_at: nowIso,
+      })
+      .eq('id', id)
+      .then(() => {});
+
+    await persistReviewMetaMap({
+      ...reviewMetaMapRef.current,
+      [id]: updatedMeta,
+    });
+
+    setNotification('ඇගයීම ප්‍රතික්ෂේප කරන ලදී (සිසුවාට දැනුම්දීමක් නොයැවේ).');
+  };
+
+  const acknowledgeApprovedReviewNotification = async (reviewIds: string[]) => {
+    if (!Array.isArray(reviewIds) || reviewIds.length === 0) return;
+    const idSet = new Set(reviewIds);
+
+    setReviews((prev) =>
+      prev.map((r) => (idSet.has(r.id) ? { ...r, notifiedAccepted: true } : r))
+    );
+
+    const nextMap = { ...reviewMetaMapRef.current };
+    for (const rid of reviewIds) {
+      nextMap[rid] = {
+        ...(nextMap[rid] || {}),
+        approvalStatus: nextMap[rid]?.approvalStatus || 'approved',
+        notifiedAccepted: true,
+      };
+    }
+
+    await persistReviewMetaMap(nextMap);
+
+    await supabase
+      .from('student_reviews')
+      .update({ notified_accepted: true })
+      .in('id', reviewIds)
+      .then(() => {});
   };
 
   // ==================== BANNER ADS HANDLERS ====================
@@ -6119,11 +7797,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         rejectPendingPublisher,
         deleteAdminPublisher,
         updateAdminWithdrawalStatus,
+        lecturers: lecturerStore.lecturers,
+        lecturerCourses: lecturerStore.courses,
+        lecturerSales: lecturerStore.sales,
+        lecturerWithdrawals: lecturerStore.withdrawals,
+        lecturerNotifications: lecturerStore.notifications,
+        lecturerPayoutSettings: lecturerStore.payoutSettings,
+        loggedInLecturerId,
+        isLecturerLoggedIn: Boolean(loggedInLecturerId),
+        loginLecturer,
+        logoutLecturer,
+        registerLecturer,
+        fetchLecturerDashboard,
+        saveAdminLecturer,
+        deleteAdminLecturer,
+        saveAdminLecturerCourse,
+        deleteAdminLecturerCourse,
+        saveAdminLecturerPayoutSettings,
+        requestLecturerWithdrawal,
+        advanceAdminLecturerWithdrawal,
+        markLecturerNotificationsRead,
+        submitLecturerCourseOrder,
+        approveLecturerSaleOrder,
+        rejectLecturerSaleOrder,
+        hasLecturerItemAccess,
         packages,
         updatePackageConfig,
         liveMembersCount,
         reviews,
         addReview,
+        submitStudentReview,
+        approveStudentReview,
+        rejectStudentReview,
+        acknowledgeApprovedReviewNotification,
         updateReview,
         deleteReview,
         toggleReviewVisibility,

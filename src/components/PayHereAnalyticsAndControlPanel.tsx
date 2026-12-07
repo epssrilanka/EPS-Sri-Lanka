@@ -406,9 +406,13 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
     setRetrieveLoading(false);
     setRetrieveOutput(res);
     if (res.ok) {
-      const act = res.autoActivationResult as Record<string, unknown> | undefined;
-      if (act?.activated) {
-        setNotification(`Order ${retrieveOrderId.trim()} තහවුරු වී ගිණුම ස්වයංක්‍රීයව සක්‍රිය කරන ලදී!`);
+      const pendingRec = res.pendingRecordResult as Record<string, unknown> | undefined;
+      if (pendingRec?.ok) {
+        setNotification(
+          pendingRec.alreadyApproved
+            ? `Order ${retrieveOrderId.trim()} දැනටමත් Admin විසින් අනුමත කර ඇත.`
+            : `Order ${retrieveOrderId.trim()} PayHere සර්වරයෙන් තහවුරු වී Pending Orders ලැයිස්තුවට එක් කරන ලදී!`
+        );
       } else {
         setNotification('PayHere Payment Retrieval API දත්ත සාර්ථකව ලබාගන්නා ලදී.');
       }
@@ -503,7 +507,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
               <span>PayHere & මූල්‍ය ආදායම් වාර්තා (Revenue Analytics & Reports)</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              දින, සති, මාස, අවුරුදු හෝ ඔබට අවශ්‍ය දින පරාසය අනුව මුළු ආදායම් එකතුව සහ PayHere ස්වයංක්‍රිය ගිණුම් වෙනම බලන්න.
+              දින, සති, මාස, අවුරුදු හෝ ඔබට අවශ්‍ය දින පරාසය අනුව මුළු ආදායම් එකතුව සහ PayHere හරහා අනුමත කළ ගිණුම් වෙනම බලන්න.
             </p>
           </div>
 
@@ -619,13 +623,13 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
           <div className="rounded-2xl border-2 border-indigo-200 bg-gradient-to-br from-indigo-50 via-white to-white p-4 space-y-1.5">
             <div className="text-[11px] font-extrabold text-indigo-800 uppercase tracking-wider flex items-center gap-1">
               <Zap className="w-3.5 h-3.5 text-amber-500" />
-              <span>PayHere ආදායම (Auto Only)</span>
+              <span>PayHere ආදායම (Approved Only)</span>
             </div>
             <div className="text-2xl font-black text-indigo-950 tabular-nums">
               රු. {kpis.payhereRevenue.toLocaleString()}
             </div>
-            <div className="text-xs font-bold text-indigo-700">
-              ගිණුම් {kpis.payhereCount} ක් (ස්වයංක්‍රීය: {kpis.payhereAutoCount})
+            <div className="text-xs font-bold text-indigo-700 tabular-nums">
+              අනුමත ගිණුම් {kpis.payhereCount} ක්
             </div>
           </div>
 
@@ -739,7 +743,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
               <span>ප්‍රවේශය ලබා දුන් ගිණුම් (Separate Access-Granted Accounts View)</span>
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              PayHere හරහා ස්වයංක්‍රීයව සක්‍රිය කළ ගිණුම් සහ අනුමත කළ සියලුම සිසුන්ගේ ගිණුම් වෙනම පරීක්ෂා කරන්න. (Bank / LankaQR ස්වයංක්‍රීයව සක්‍රිය නොවේ.)
+              PayHere md5sig පරීක්ෂා කර Admin විසින් අනුමත කළ ගිණුම් සහ අනෙකුත් අනුමත සිසු ගිණුම් වෙනම පරීක්ෂා කරන්න.
             </p>
           </div>
 
@@ -814,6 +818,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                     <th className="py-2.5 px-3">Amount</th>
                     <th className="py-2.5 px-3">Method</th>
                     <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3">Webhook md5sig</th>
                     <th className="py-2.5 px-3">Signature</th>
                     <th className="py-2.5 px-3">Received</th>
                   </tr>
@@ -831,7 +836,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                       <td className="py-2.5 px-3">{log.method || '—'}</td>
                       <td className="py-2.5 px-3">
                         <span
-                          className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold ${
                             log.statusCode === 2
                               ? 'bg-emerald-100 text-emerald-800'
                               : log.statusCode === 0
@@ -843,6 +848,9 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                             ? 'Success (2)'
                             : log.statusMessage || `Code ${log.statusCode ?? '?'}`}
                         </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-[10px] text-indigo-900 max-w-[180px] truncate" title={log.md5sig || ''}>
+                        {log.md5sig || '—'}
                       </td>
                       <td className="py-2.5 px-3 font-bold text-[11px]">
                         {log.md5sigVerified ? (
@@ -909,7 +917,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                       <td className="py-3 px-3">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
                               ord.paymentMethod === 'payhere'
                                 ? 'bg-indigo-100 text-indigo-800'
                                 : ord.paymentMethod === 'qr'
@@ -919,16 +927,9 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                           >
                             {ord.paymentMethod.toUpperCase()}
                           </span>
-                          {ord.paymentMethod === 'payhere' && ord.autoActivated ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black">
-                              <Sparkles className="w-3 h-3" />
-                              Auto-Activated
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
-                              Admin Approved
-                            </span>
-                          )}
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
+                            Admin Approved
+                          </span>
                         </div>
                       </td>
                       <td className="py-3 px-3 font-black text-slate-900 tabular-nums">
@@ -1065,10 +1066,10 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
             <form onSubmit={handleRetrievePayment} className="bg-indigo-50/40 border border-indigo-200 rounded-2xl p-4 sm:p-5 space-y-4">
               <div>
                 <h4 className="font-black text-sm text-indigo-950">
-                  PayHere Payment Retrieval & Auto-Activate
+                  PayHere Payment Retrieval &amp; Verification
                 </h4>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  ඕනෑම Order ID එකක් PayHere සර්වරයෙන් සජීවීව පරීක්ෂා කර ගෙවීම සාර්ථක (<code>RECEIVED</code>) නම් ශිෂ්‍ය ගිණුම ස්වයංක්‍රීයව සක්‍රිය කරන්න.
+                  ඕනෑම Order ID එකක් PayHere සර්වරයෙන් සජීවීව පරීක්ෂා කර ගෙවීම සාර්ථක (<code>RECEIVED</code>) නම් Pending Orders ලැයිස්තුවට එක් කර Admin අනුමැතිය සඳහා යොමු කරන්න.
                 </p>
               </div>
 
@@ -1090,7 +1091,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                   className="px-5 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   {retrieveLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-                  <span>{retrieveLoading ? 'පරීක්ෂා වෙමින්...' : 'පරීක්ෂා කර සක්‍රිය කරන්න'}</span>
+                  <span>{retrieveLoading ? 'පරීක්ෂා වෙමින්...' : 'පරීක්ෂා කර Pending වෙත එක් කරන්න'}</span>
                 </button>
               </div>
 
@@ -1101,7 +1102,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                   onChange={(e) => setRetrieveAutoActivate(e.target.checked)}
                   className="rounded border-slate-300 text-indigo-700"
                 />
-                <span>PayHere Status &ldquo;RECEIVED&rdquo; නම් ශිෂ්‍ය ගිණුම ස්වයංක්‍රීයව Auto-Activate කරන්න</span>
+                <span>PayHere Status &ldquo;RECEIVED&rdquo; නම් Pending Orders ලැයිස්තුවට ස්වයංක්‍රීයව වාර්තා කරන්න (Manual Admin Approval Required)</span>
               </label>
 
               {pendingPayHereOrders.length > 0 && (

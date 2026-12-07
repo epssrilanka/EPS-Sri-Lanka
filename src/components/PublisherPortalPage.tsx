@@ -21,16 +21,18 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   KeyRound,
   LayoutDashboard,
   Loader2,
   LogIn,
   LogOut,
-  Mail,
   RefreshCw,
   Scale,
   ShieldCheck,
   Tag,
+  UserCheck,
   Users,
   Wallet,
   X,
@@ -155,6 +157,7 @@ export const PublisherPortalPage: React.FC = () => {
   // Login Form
   const [emailInput, setEmailInput] = useState('');
   const [nicInput, setNicInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
 
@@ -368,7 +371,7 @@ export const PublisherPortalPage: React.FC = () => {
     e.preventDefault();
     setLoginError('');
     if (!emailInput.trim() || !nicInput.trim()) {
-      setLoginError('Please enter both your Email address and NIC password.');
+      setLoginError('Please enter both your Username and Password.');
       return;
     }
     setIsLoggingIn(true);
@@ -458,20 +461,21 @@ export const PublisherPortalPage: React.FC = () => {
 
               <div>
                 <label htmlFor="pub-email" className="block font-bold text-slate-700 mb-1.5">
-                  Email Address (Username) *
+                  Username *
                 </label>
                 <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <UserCheck className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     id="pub-email"
-                    type="email"
+                    name="username"
+                    type="text"
                     required
                     autoComplete="username"
                     autoCapitalize="none"
                     autoCorrect="off"
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="creator@gmail.com"
+                    placeholder="Username"
                     className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                   />
                 </div>
@@ -479,22 +483,32 @@ export const PublisherPortalPage: React.FC = () => {
 
               <div>
                 <label htmlFor="pub-nic" className="block font-bold text-slate-700 mb-1.5">
-                  NIC Number (Password) *
+                  Password *
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
                     id="pub-nic"
-                    type="password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
                     required
                     autoComplete="current-password"
                     autoCapitalize="none"
                     autoCorrect="off"
                     value={nicInput}
                     onChange={(e) => setNicInput(e.target.value)}
-                    placeholder="Enter your registered NIC number"
-                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                    placeholder="Password"
+                    className="w-full pl-9 pr-10 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
               </div>
 

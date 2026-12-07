@@ -1,23 +1,30 @@
 import React, { useMemo, useState } from 'react';
 import {
   KOREAN_NUMBERS_1_TO_12,
+  KOREAN_NUMBERS_13_TO_20,
+  NATIVE_COUNTERS,
   NATIVE_TENS,
+  SINO_COUNTERS,
+  SINO_LARGE_NUMBERS,
   SINO_TENS,
+  SINO_ZERO_TO_NINE,
   TIME_ASSIGNMENTS,
   TIME_DIALOGUES,
   TIME_PERIOD_WORDS,
   buildKoreanTimePhrase,
+  buildNativeKoreanNumber,
+  buildSinoKoreanNumber,
 } from '../../data/beginnerCourse/timeNumbersData';
 import { BeginnerAssignmentRunner } from './BeginnerAssignmentRunner';
 import { useKoreanAudio } from './useKoreanAudio';
-import { CheckCircle2, Clock, Hash, MessageCircle, Volume2 } from 'lucide-react';
+import { CheckCircle2, Clock, Hash, Layers, MessageCircle, Volume2 } from 'lucide-react';
 
 interface TimeNumbersLabProps {
   bestAssignmentScore?: number;
   onSaveAssignmentScore: (score: number, total: number) => void;
 }
 
-type TimeTab = 'clock' | 'numbers' | 'dialogues' | 'assignments';
+type TimeTab = 'clock' | 'numbers' | 'counters' | 'dialogues' | 'assignments';
 
 export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
   bestAssignmentScore,
@@ -27,12 +34,21 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
   const [hour12, setHour12] = useState<number>(11);
   const [minute, setMinute] = useState<number>(30);
   const [period, setPeriod] = useState<'AM' | 'PM' | 'NIGHT'>('AM');
+  const [practiceSinoInput, setPracticeSinoInput] = useState<number>(2560);
+  const [practiceNativeInput, setPracticeNativeInput] = useState<number>(24);
+  const [counterViewMode, setCounterViewMode] = useState<'both' | 'sino' | 'native'>('both');
 
   const { playingKey, playKorean } = useKoreanAudio();
 
   const builtTime = useMemo(
     () => buildKoreanTimePhrase(hour12, minute, period),
     [hour12, minute, period]
+  );
+
+  const builtSino = useMemo(() => buildSinoKoreanNumber(practiceSinoInput), [practiceSinoInput]);
+  const builtNative = useMemo(
+    () => buildNativeKoreanNumber(practiceNativeInput),
+    [practiceNativeInput]
   );
 
   const hourAngle = ((hour12 % 12) + minute / 60) * 30;
@@ -45,9 +61,10 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
         {(
           [
             { id: 'clock', label: '1. සජීවී ඔරලෝසු පුහුණුව (시 / 분)', icon: Clock },
-            { id: 'numbers', label: '2. මූලික හා සයිනෝ සංඛ්‍යා වගු', icon: Hash },
-            { id: 'dialogues', label: '3. වේලාව විමසන ප්‍රශ්න හා පිළිතුරු', icon: MessageCircle },
-            { id: 'assignments', label: `4. PDF පැවරුම් (${TIME_ASSIGNMENTS.length})`, icon: CheckCircle2 },
+            { id: 'numbers', label: '2. සම්පූර්ණ සංඛ්‍යා වගු (සයිනෝ & මූලික)', icon: Hash },
+            { id: 'counters', label: '3. සියලුම ගණන් කිරීමේ ඒකක (Counters)', icon: Layers },
+            { id: 'dialogues', label: '4. දෙබස් හා වාක්‍ය උදාහරණ', icon: MessageCircle },
+            { id: 'assignments', label: `5. පැවරුම් (${TIME_ASSIGNMENTS.length})`, icon: CheckCircle2 },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -251,7 +268,7 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
             {/* Golden Time Rule Box */}
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2.5">
               <div className="text-sm font-black text-slate-900">
-                වේලාව කීමේ ප්‍රධාන නීතිය (PDF සාරාංශය)
+                වේලාව කීමේ ප්‍රධාන නීතිය
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                 <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-1">
@@ -272,9 +289,93 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
         </div>
       )}
 
-      {/* TAB 2: COMPLETE NUMBER TABLES */}
+      {/* TAB 2: COMPLETE SINO & NATIVE NUMBER SYSTEMS + LIVE CONVERTER */}
       {activeTab === 'numbers' && (
         <div className="space-y-5">
+          {/* Interactive Live Number Pronunciation Converter */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#C51D3A]">
+                    Sino-Korean Generator (0 – 9,999)
+                  </span>
+                  <h3 className="text-sm font-black text-slate-900">
+                    සයිනෝ (චීන) සංඛ්‍යා සජීවී පරිවර්තකය
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => playKorean(builtSino.ko.split(' ')[0], 'gen_sino')}
+                  className="px-3 py-2 rounded-xl bg-[#C51D3A] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>උච්චාරණය</span>
+                </button>
+              </div>
+              <input
+                type="number"
+                min={0}
+                max={9999}
+                value={practiceSinoInput}
+                onChange={(e) => setPracticeSinoInput(Math.max(0, Math.min(9999, Number(e.target.value) || 0)))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black text-slate-900 focus:outline-none focus:border-[#C51D3A] tabular-nums"
+              />
+              <div className="p-3.5 rounded-xl bg-rose-50/70 border border-rose-200 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-xl font-black text-[#C51D3A]">{builtSino.ko}</div>
+                  <div className="text-xs font-bold text-slate-700 mt-0.5">
+                    උච්චාරණය: {builtSino.si}
+                  </div>
+                </div>
+                <span className="text-xs font-bold text-slate-500 tabular-nums">
+                  {practiceSinoInput.toLocaleString()}
+                </span>
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#092B63]">
+                    Native Korean Generator (1 – 99)
+                  </span>
+                  <h3 className="text-sm font-black text-slate-900">
+                    මූලික කොරියානු සංඛ්‍යා සජීවී පරිවර්තකය
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => playKorean(builtNative.counterKo, 'gen_native')}
+                  className="px-3 py-2 rounded-xl bg-[#092B63] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                  <span>උච්චාරණය</span>
+                </button>
+              </div>
+              <input
+                type="number"
+                min={1}
+                max={99}
+                value={practiceNativeInput}
+                onChange={(e) => setPracticeNativeInput(Math.max(1, Math.min(99, Number(e.target.value) || 1)))}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-black text-slate-900 focus:outline-none focus:border-[#092B63] tabular-nums"
+              />
+              <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 grid grid-cols-2 gap-3">
+                <div>
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">සාමාන්‍ය ගණන් කිරීම</div>
+                  <div className="text-base font-black text-[#092B63]">{builtNative.baseKo}</div>
+                  <div className="text-[11px] font-semibold text-slate-700">{builtNative.baseSi}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-bold text-slate-500 uppercase">ඒකක (시/개/살) සමඟ</div>
+                  <div className="text-base font-black text-emerald-700">{builtNative.counterKo} ~</div>
+                  <div className="text-[11px] font-semibold text-slate-700">{builtNative.counterSi}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {TIME_PERIOD_WORDS.map((item) => (
               <div key={item.ko} className="bg-white border border-slate-200 rounded-xl p-4 space-y-1.5">
@@ -294,13 +395,35 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
             ))}
           </div>
 
+          {/* 0-9 Sino Basics */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <h3 className="text-sm font-black text-slate-900">
+              චීන (සයිනෝ) මූලික ඉලක්කම් 0 – 9 (Sino-Korean Digits)
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              {SINO_ZERO_TO_NINE.map((d) => (
+                <button
+                  key={d.num}
+                  type="button"
+                  onClick={() => playKorean(d.ko.split(' ')[0], `sz_${d.num}`)}
+                  className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 hover:border-[#C51D3A] text-left cursor-pointer"
+                >
+                  <div className="text-xs font-bold text-slate-500 tabular-nums">{d.num}</div>
+                  <div className="text-base font-black text-[#C51D3A]">{d.ko}</div>
+                  <div className="text-[11px] text-slate-700">{d.si}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Full 1-20 Side-by-side Table */}
           <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100">
               <h3 className="text-sm font-black text-slate-900">
-                අංක 1 සිට 12 දක්වා — මූලික කොරියානු vs සයිනෝ කොරියානු සංඛ්‍යා
+                අංක 1 සිට 20 දක්වා — මූලික කොරියානු vs සයිනෝ (චීන) කොරියානු සංඛ්‍යා
               </h3>
               <p className="text-xs text-slate-500">
-                ඕනෑම අංකයක් මත ක්ලික් කර උච්චාරණය අසන්න.
+                ඕනෑම අංකයක් මත ක්ලික් කර නිවැරදි උච්චාරණය අසන්න.
               </p>
             </div>
             <div className="overflow-x-auto">
@@ -308,13 +431,13 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
                 <thead className="bg-slate-50 text-slate-700 font-bold border-b border-slate-200">
                   <tr>
                     <th className="p-3">අංකය</th>
-                    <th className="p-3">මූලික සංඛ්‍යා (Native)</th>
-                    <th className="p-3">පැය (시) සමඟ</th>
-                    <th className="p-3">සයිනෝ සංඛ්‍යා (Sino - 분/초)</th>
+                    <th className="p-3">මූලික සංඛ්‍යා (Native Korean)</th>
+                    <th className="p-3">ඒකක (시 / 개) සමඟ</th>
+                    <th className="p-3">සයිනෝ සංඛ්‍යා (Sino-Korean)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {KOREAN_NUMBERS_1_TO_12.map((row) => (
+                  {[...KOREAN_NUMBERS_1_TO_12, ...KOREAN_NUMBERS_13_TO_20].map((row) => (
                     <tr key={row.num} className="hover:bg-slate-50">
                       <td className="p-3 font-black text-slate-900 tabular-nums">{row.num}</td>
                       <td className="p-3">
@@ -356,47 +479,264 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
             </div>
           </div>
 
+          {/* All Tens 10-90 + Large Sino Numbers 100 - 100,000,000 */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-              <h4 className="text-sm font-black text-slate-900">දහයේ ගුණාකාර — සයිනෝ ක්‍රමය (මිනිත්තු සඳහා)</h4>
-              <div className="grid grid-cols-3 gap-2">
+              <h4 className="text-sm font-black text-slate-900">
+                දහයේ ගුණාකාර (10 – 100) — සයිනෝ / චීන ක්‍රමය
+              </h4>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {SINO_TENS.map((t) => (
                   <button
                     key={t.num}
                     type="button"
                     onClick={() => playKorean(t.ko, `st_${t.num}`)}
-                    className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 hover:border-[#092B63] text-left cursor-pointer"
+                    className="p-2.5 rounded-xl bg-rose-50/50 border border-rose-200 hover:border-[#C51D3A] text-left cursor-pointer"
                   >
                     <div className="text-xs font-bold text-slate-500 tabular-nums">{t.num}</div>
-                    <div className="text-sm font-black text-[#092B63]">{t.ko}</div>
-                    <div className="text-[11px] text-slate-600">{t.si}</div>
+                    <div className="text-sm font-black text-[#C51D3A]">{t.ko}</div>
+                    <div className="text-[11px] text-slate-700">{t.si}</div>
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
-              <h4 className="text-sm font-black text-slate-900">දහයේ ගුණාකාර — මූලික කොරියානු (වයස/ගණන් කිරීම)</h4>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <h4 className="text-sm font-black text-slate-900">
+                දහයේ ගුණාකාර (10 – 90) — මූලික කොරියානු ක්‍රමය
+              </h4>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {NATIVE_TENS.map((t) => (
                   <button
                     key={t.num}
                     type="button"
-                    onClick={() => playKorean(t.ko, `nt_${t.num}`)}
-                    className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 hover:border-[#092B63] text-left cursor-pointer"
+                    onClick={() => playKorean(t.ko.split(' ')[0], `nt_${t.num}`)}
+                    className="p-2.5 rounded-xl bg-blue-50/50 border border-blue-200 hover:border-[#092B63] text-left cursor-pointer"
                   >
                     <div className="text-xs font-bold text-slate-500 tabular-nums">{t.num}</div>
                     <div className="text-sm font-black text-[#092B63]">{t.ko}</div>
-                    <div className="text-[11px] text-slate-600">{t.si}</div>
+                    <div className="text-[11px] text-slate-700">{t.si}</div>
                   </button>
                 ))}
               </div>
             </div>
           </div>
+
+          <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+            <h4 className="text-sm font-black text-slate-900">
+              විශාල චීන (සයිනෝ) සංඛ්‍යා — සියය සිට කෝටි දක්වා (100 – 100,000,000)
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {SINO_LARGE_NUMBERS.map((item) => (
+                <button
+                  key={item.numLabel}
+                  type="button"
+                  onClick={() => playKorean(item.exampleKo, `lg_${item.numericValue}`)}
+                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 hover:border-[#092B63] text-left space-y-1 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black text-slate-500 tabular-nums">{item.numLabel}</span>
+                    <Volume2 className="w-3.5 h-3.5 text-[#092B63]" />
+                  </div>
+                  <div className="text-base font-black text-[#092B63]">
+                    {item.ko} <span className="text-xs font-semibold text-slate-600">({item.si})</span>
+                  </div>
+                  <div className="text-[11px] font-bold text-emerald-700">{item.exampleKo}</div>
+                  <div className="text-[11px] text-slate-600">{item.exampleSi}</div>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* TAB 3: DIALOGUES FROM PDF */}
+      {/* TAB 3: COMPLETE SINO vs NATIVE COUNTERS WITH PRONUNCIATIONS & EXAMPLES */}
+      {activeTab === 'counters' && (
+        <div className="space-y-5">
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-black text-slate-900">
+                චීන (සයිනෝ) සහ කොරියානු (මූලික) සංඛ්‍යා වලින් ගණනය කරන සියලුම දේවල්
+              </h3>
+              <p className="text-xs text-slate-500">
+                සෑම ඒකකයකම නිවැරදි සිංහල උච්චාරණය සහ උදාහරණ වල හඬ මත ක්ලික් කර සවන් දෙන්න.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+              {(
+                [
+                  { id: 'both', label: 'දෙකම පෙන්වන්න' },
+                  { id: 'sino', label: `චීන / සයිනෝ (${SINO_COUNTERS.length})` },
+                  { id: 'native', label: `මූලික කොරියානු (${NATIVE_COUNTERS.length})` },
+                ] as const
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
+                  onClick={() => setCounterViewMode(mode.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    counterViewMode === mode.id
+                      ? 'bg-white text-[#092B63] shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {(counterViewMode === 'both' || counterViewMode === 'sino') && (
+            <div className="space-y-3">
+              <div className="bg-rose-50 border border-rose-200 rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-black text-[#C51D3A]">
+                    A. චීන (සයිනෝ) සංඛ්‍යා වලින් ගණනය කරන දේවල් (일, 이, 삼, 사, 오...)
+                  </h4>
+                  <p className="text-xs text-rose-900">
+                    දිනය, මාසය, වර්ෂය, සතිය, මාස ගණන, මිනිත්තු, තත්පර, අංක, මහල්, ආහාර කොටස්, බර, දිග, පරිමාව, මුදල් සහ උමං දුම්රිය අංක.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-xs font-black text-[#C51D3A]">
+                  ඒකක {SINO_COUNTERS.length}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {SINO_COUNTERS.map((counter) => (
+                  <div
+                    key={counter.id}
+                    className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col justify-between space-y-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-lg font-black text-[#C51D3A]">
+                            {counter.unitKo}{' '}
+                            <span className="text-xs font-bold text-slate-600">
+                              [{counter.unitPronunciationSi}]
+                            </span>
+                          </div>
+                          <div className="text-xs font-extrabold text-slate-900 mt-0.5">
+                            {counter.categorySi}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => playKorean(counter.unitKo, `su_${counter.id}`)}
+                          className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#C51D3A] cursor-pointer shrink-0"
+                          title="උච්චාරණය අසන්න"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">{counter.ruleSi}</p>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                      {counter.examples.map((ex, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => playKorean(ex.ko, `sex_${counter.id}_${i}`)}
+                          className="w-full p-2.5 rounded-xl bg-slate-50 hover:bg-rose-50/70 border border-slate-200 flex items-center justify-between gap-2 text-left cursor-pointer"
+                        >
+                          <div>
+                            <div className="text-xs font-black text-slate-900">
+                              {ex.ko}{' '}
+                              <span className="font-semibold text-[#C51D3A]">
+                                ({ex.pronunciationSi})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600">{ex.meaningSi}</div>
+                          </div>
+                          <Volume2 className="w-3.5 h-3.5 text-[#C51D3A] shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(counterViewMode === 'both' || counterViewMode === 'native') && (
+            <div className="space-y-3">
+              <div className="bg-blue-50 border border-blue-200 rounded-2xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-black text-[#092B63]">
+                    B. මූලික කොරියානු සංඛ්‍යා වලින් ගණනය කරන දේවල් (하나→한, 둘→두, 셋→세, 넷→네, 스물→스무)
+                  </h4>
+                  <p className="text-xs text-blue-950">
+                    පැය, පැය ගණන, භාණ්ඩ, වාහන, බෝතල්, කෝප්ප, කොළ, පොත්, යුගල, සතුන්, පුද්ගලයන්, වයස, වාර ගණන සහ නිවාස.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-blue-200 text-xs font-black text-[#092B63]">
+                  ඒකක {NATIVE_COUNTERS.length}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {NATIVE_COUNTERS.map((counter) => (
+                  <div
+                    key={counter.id}
+                    className="bg-white border border-slate-200 rounded-2xl p-4 flex flex-col justify-between space-y-3"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="text-lg font-black text-[#092B63]">
+                            {counter.unitKo}{' '}
+                            <span className="text-xs font-bold text-slate-600">
+                              [{counter.unitPronunciationSi}]
+                            </span>
+                          </div>
+                          <div className="text-xs font-extrabold text-slate-900 mt-0.5">
+                            {counter.categorySi}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => playKorean(counter.unitKo, `nu_${counter.id}`)}
+                          className="p-2 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#092B63] cursor-pointer shrink-0"
+                          title="උච්චාරණය අසන්න"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">{counter.ruleSi}</p>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                      {counter.examples.map((ex, i) => (
+                        <button
+                          key={i}
+                          type="button"
+                          onClick={() => playKorean(ex.ko, `nex_${counter.id}_${i}`)}
+                          className="w-full p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50/70 border border-slate-200 flex items-center justify-between gap-2 text-left cursor-pointer"
+                        >
+                          <div>
+                            <div className="text-xs font-black text-slate-900">
+                              {ex.ko}{' '}
+                              <span className="font-semibold text-[#092B63]">
+                                ({ex.pronunciationSi})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600">{ex.meaningSi}</div>
+                          </div>
+                          <Volume2 className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 4: DIALOGUES */}
       {activeTab === 'dialogues' && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {TIME_DIALOGUES.map((dlg, idx) => (
@@ -434,11 +774,11 @@ export const TimeNumbersLab: React.FC<TimeNumbersLabProps> = ({
         </div>
       )}
 
-      {/* TAB 4: WORKSHEET & TIME ASSIGNMENTS */}
+      {/* TAB 5: WORKSHEET & NUMBER/COUNTER ASSIGNMENTS */}
       {activeTab === 'assignments' && (
         <BeginnerAssignmentRunner
-          titleSi="සංඛ්‍යා සහ වේලාව ගණනය කිරීමේ පැවරුම"
-          subtitleSi="PDF පැවරුම් 12 ඇතුළුව වේලාව කියවීම හා සංඛ්‍යා භාවිතය පිළිබඳ ප්‍රශ්න 14ක්."
+          titleSi="සංඛ්‍යා, ගණන් කිරීමේ ඒකක සහ වේලාව පිළිබඳ පැවරුම"
+          subtitleSi="වේලාව කියවීම, චීන (සයිනෝ) සංඛ්‍යා ඒකක සහ මූලික කොරියානු ඒකක පිළිබඳ ප්‍රශ්න 28ක්."
           questions={TIME_ASSIGNMENTS}
           bestScore={bestAssignmentScore}
           totalQuestionsCount={TIME_ASSIGNMENTS.length}

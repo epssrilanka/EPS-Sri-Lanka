@@ -30,7 +30,13 @@ const BG_GRADIENTS = [
 export const LiveStatsAndReviewsSection: React.FC = () => {
   const { liveMembersCount, reviews } = useApp();
 
-  const visibleReviews = useMemo(() => reviews.filter((r) => r.isVisible), [reviews]);
+  const visibleReviews = useMemo(
+    () =>
+      reviews.filter(
+        (r) => r.isVisible && r.approvalStatus !== 'pending' && r.approvalStatus !== 'rejected'
+      ),
+    [reviews]
+  );
 
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [cardsPerView, setCardsPerView] = useState(3);

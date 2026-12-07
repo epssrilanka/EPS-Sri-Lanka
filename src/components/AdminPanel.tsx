@@ -40,6 +40,7 @@ import {
   Edit,
   ExternalLink,
   Eye,
+  EyeOff,
   FileQuestion,
   FileText,
   Film,
@@ -102,6 +103,7 @@ import { AdminSupportTicketsPanel } from './AdminSupportTicketsPanel';
 import { AdminLegalPoliciesEditor } from './AdminLegalPoliciesEditor';
 import { PayHereAnalyticsAndControlPanel } from './PayHereAnalyticsAndControlPanel';
 import { AdminPublisherSection } from './AdminPublisherSection';
+import { AdminLecturerSection } from './AdminLecturerSection';
 import { PaymentSlipPreviewModal } from './PaymentSlipPreviewModal';
 
 export type AdminMainCategory = 'finance' | 'curriculum' | 'students' | 'marketing';
@@ -111,6 +113,7 @@ export type AdminTab =
   | 'bank'
   | 'payhere_reports'
   | 'publishers'
+  | 'lecturers'
   | 'questions'
   | 'exams'
   | 'dictionary'
@@ -180,6 +183,8 @@ export const AdminPanel: React.FC = () => {
     updateReview,
     deleteReview,
     toggleReviewVisibility,
+    approveStudentReview,
+    rejectStudentReview,
     bannerAds,
     addBannerAd,
     updateBannerAd,
@@ -234,7 +239,7 @@ export const AdminPanel: React.FC = () => {
   const handleSelectMainCategory = (cat: AdminMainCategory) => {
     setMainCategory(cat);
     if (cat === 'finance') {
-      if (!['orders', 'packages', 'bank', 'payhere_reports', 'publishers'].includes(activeTab)) {
+      if (!['orders', 'packages', 'bank', 'payhere_reports', 'publishers', 'lecturers'].includes(activeTab)) {
         setActiveTab('orders');
       }
     } else if (cat === 'curriculum') {
@@ -254,7 +259,7 @@ export const AdminPanel: React.FC = () => {
 
   const handleSelectSubTab = (tab: AdminTab) => {
     setActiveTab(tab);
-    if (['orders', 'packages', 'bank', 'payhere_reports', 'publishers'].includes(tab)) {
+    if (['orders', 'packages', 'bank', 'payhere_reports', 'publishers', 'lecturers'].includes(tab)) {
       setMainCategory('finance');
     } else if (['questions', 'exams', 'dictionary', 'resources', 'videos'].includes(tab)) {
       setMainCategory('curriculum');
@@ -264,6 +269,12 @@ export const AdminPanel: React.FC = () => {
       setMainCategory('marketing');
     }
   };
+
+  useEffect(() => {
+    if (activeTab === 'orders' || activeTab === 'payhere_reports') {
+      void refreshPayHereNotifications();
+    }
+  }, [activeTab, refreshPayHereNotifications]);
 
   // ==================== PACKAGE MANAGEMENT STATE ====================
   const [packageModalOpen, setPackageModalOpen] = useState(false);
@@ -1158,6 +1169,7 @@ export const AdminPanel: React.FC = () => {
 
   // Admin DB Payment Security Unlock Modal state
   const [unlockPassword, setUnlockPassword] = useState('');
+  const [showUnlockPassword, setShowUnlockPassword] = useState(false);
   const [unlockBusy, setUnlockBusy] = useState(false);
   const [unlockError, setUnlockError] = useState('');
 
@@ -1400,6 +1412,7 @@ export const AdminPanel: React.FC = () => {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinModalTitle, setPinModalTitle] = useState('');
   const [pinInput, setPinInput] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [pinError, setPinError] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
   const pendingPinActionRef = useRef<(() => unknown | Promise<unknown>) | null>(null);
@@ -2224,6 +2237,19 @@ export const AdminPanel: React.FC = () => {
                   <Sparkles className="w-4 h-4 text-amber-600" />
                   <span>පබ්ලිෂර් &amp; Promo Codes</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('lecturers')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'lecturers'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                  }`}
+                >
+                  <GraduationCap className="w-4 h-4 text-emerald-600" />
+                  <span>ගුරුවරු &amp; වීඩියෝ පාඨමාලා</span>
+                </button>
               </>
             )}
 
@@ -2401,13 +2427,13 @@ export const AdminPanel: React.FC = () => {
                 <div>
                   <h3 className="text-base sm:text-lg font-black text-slate-900 flex flex-wrap items-center gap-2">
                     <CreditCard className="w-5 h-5 text-blue-700" />
-                    <span>පේන්ඩින් ගෙවීම් සහ ස්ලිප් පත් (Pending Slips)</span>
-                    <span className="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full font-bold">
+                    <span>පේන්ඩින් ගෙවීම් සහ ස්ලිප් පත් (Pending Slips &amp; PayHere)</span>
+                    <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-md font-bold tabular-nums">
                       {pendingOrders.length} Pending
                     </span>
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">
-                    ස්ලිප් පත පරීක්ෂා කර "Approve & Activate" ක්ලික් කළ විට සිසුවාගේ ගිණුමට අදාල පැකේජය, වලංගු කාලසීමාව සහ දෛනික සීමාවන් ස්වයංක්‍රීයව හිමිවේ.
+                    බැංකු ස්ලිප් පත හෝ PayHere Payment ID / Webhook Signature (md5sig) පරීක්ෂා කර "Approve &amp; Activate" ක්ලික් කළ විට පමණක් සිසුවාගේ ගිණුම සක්‍රිය කෙරේ.
                   </p>
                 </div>
               </div>
@@ -2429,6 +2455,21 @@ export const AdminPanel: React.FC = () => {
                         ? 'Lifetime'
                         : `දින ${durationDays}`;
                     const isBusy = processingOrderId === ord.id;
+                    const matchedPayHereNotif =
+                      ord.paymentMethod === 'payhere'
+                        ? payhereNotifications.find(
+                            (n) =>
+                              n.orderId === ord.id ||
+                              n.orderId === ord.transactionId ||
+                              (n.paymentId && n.paymentId === ord.transactionId) ||
+                              (ord.payherePaymentId && n.paymentId === ord.payherePaymentId)
+                          )
+                        : undefined;
+                    const effectivePayHerePid = ord.payherePaymentId || matchedPayHereNotif?.paymentId;
+                    const effectivePayHereSig = ord.payhereSignature || matchedPayHereNotif?.md5sig;
+                    const isPayHereSigVerified = Boolean(
+                      ord.payhereSignatureVerified || matchedPayHereNotif?.md5sigVerified
+                    );
 
                     return (
                       <div
@@ -2438,13 +2479,13 @@ export const AdminPanel: React.FC = () => {
                         <div className="space-y-2 flex-1 min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-extrabold text-slate-900 text-sm">{ord.fullName}</span>
-                            <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded">
+                            <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded-md tabular-nums">
                               {ord.packageTier === 'video_course'
                                 ? 'පාඩම් 60 වීඩියෝ (Life Time)'
                                 : `${ord.packageTier} Plan`}{' '}
                               (රු. {ord.amount.toLocaleString()} · {durationLabel})
                             </span>
-                            <span className="text-xs font-mono text-slate-500">
+                            <span className="text-xs font-mono text-slate-600 tabular-nums">
                               ID: {ord.transactionId}
                             </span>
                           </div>
@@ -2463,6 +2504,32 @@ export const AdminPanel: React.FC = () => {
                                 : 'LankaQR'}
                             </span>
                           </div>
+
+                          {ord.paymentMethod === 'payhere' && (
+                            <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-2.5 space-y-1 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`font-bold px-2 py-0.5 rounded-md border ${
+                                    isPayHereSigVerified
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                                  }`}
+                                >
+                                  {isPayHereSigVerified ? 'Signature Verified ✓' : 'Awaiting Webhook Signature'}
+                                </span>
+                                {effectivePayHerePid && (
+                                  <span className="font-mono text-slate-800">
+                                    PayHere Payment ID: <strong>{effectivePayHerePid}</strong>
+                                  </span>
+                                )}
+                              </div>
+                              {effectivePayHereSig && (
+                                <div className="font-mono text-slate-700 break-all">
+                                  Webhook md5sig: <span className="font-bold text-indigo-900">{effectivePayHereSig}</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
 
                           <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-3">
                             <span>දිනය: {new Date(ord.submittedAt).toLocaleString()}</span>
@@ -2529,30 +2596,30 @@ export const AdminPanel: React.FC = () => {
               )}
             </div>
 
-            {/* PayHere Auto-Activated Accounts — WhatsApp Credential Dispatch (Live DB Split Sections) */}
+            {/* PayHere Approved Accounts — WhatsApp Credential Dispatch (Live DB Split Sections) */}
             <div className="bg-white rounded-3xl border border-indigo-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 pb-4">
                 <div>
                   <h3 className="text-base sm:text-lg font-black text-slate-900 flex flex-wrap items-center gap-2">
                     <Zap className="w-5 h-5 text-indigo-600" />
-                    <span>PayHere ස්වයංක්‍රීයව සක්‍රිය වූ ගිණුම් — WhatsApp Login තොරතුරු</span>
-                    <span className="text-[11px] bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-full font-extrabold">
-                      PayHere Auto-Activated
+                    <span>අනුමත කළ PayHere ගිණුම් — WhatsApp Login තොරතුරු</span>
+                    <span className="text-[11px] bg-indigo-100 text-indigo-800 px-2.5 py-0.5 rounded-md font-extrabold">
+                      PayHere Approved
                     </span>
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">
-                    PayHere හරහා මුදල් ගෙවා ස්වයංක්‍රීයව සක්‍රිය වූ සිසුන්ගේ Username සහ Password WhatsApp මගින් යැවීම හා යැවූ/නොයැවූ ලැයිස්තු සජීවී ඩේටාබේස් එකෙන් කළමනාකරණය කරන්න.
+                    PayHere md5sig පරීක්ෂා කර Admin විසින් අනුමත කළ සිසුන්ගේ Username සහ Password WhatsApp මගින් යැවීම හා යැවූ/නොයැවූ ලැයිස්තු සජීවී ඩේටාබේස් එකෙන් කළමනාකරණය කරන්න.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-xl">
+                  <span className="text-[11px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-xl tabular-nums">
                     යවන්න තියෙන: <strong>{allPayhereUnsentCount}</strong>
                   </span>
-                  <span className="text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl">
+                  <span className="text-[11px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl tabular-nums">
                     යවපු ලමයි: <strong>{allPayhereSentCount}</strong>
                   </span>
-                  <span className="text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-1 rounded-xl">
+                  <span className="text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2.5 py-1 rounded-xl tabular-nums">
                     නවක ගිණුම්: <strong>{allPayhereNewCount}</strong>
                   </span>
 
@@ -2592,7 +2659,7 @@ export const AdminPanel: React.FC = () => {
                       1. Username &amp; Password යවන්න තියෙන ලමයි
                     </h4>
                   </div>
-                  <span className="text-xs font-extrabold bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-full">
+                  <span className="text-xs font-extrabold bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-md tabular-nums">
                     {payhereUnsentOrders.length} දෙනෙක්
                   </span>
                 </div>
@@ -2621,16 +2688,16 @@ export const AdminPanel: React.FC = () => {
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-black text-slate-900 text-sm">{ord.fullName}</span>
                               {ord.isNewAccount ? (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full">
+                                <span className="inline-flex items-center gap-1 text-[10px] font-black uppercase bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-md">
                                   <UserPlus className="w-3 h-3" />
                                   නවක සිසුවෙක් (New Account)
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-full">
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-md">
                                   පවතින ගිණුමක් (Upgrade)
                                 </span>
                               )}
-                              <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded">
+                              <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded-md tabular-nums">
                                 {ord.packageTier === 'video_course'
                                   ? 'පාඩම් 60 වීඩියෝ'
                                   : `${ord.packageTier} Plan`}{' '}
@@ -2759,7 +2826,7 @@ export const AdminPanel: React.FC = () => {
                       2. Username &amp; Password යවපු ලමයි (Already Sent via WhatsApp)
                     </h4>
                   </div>
-                  <span className="text-xs font-extrabold bg-emerald-200 text-emerald-950 px-2.5 py-0.5 rounded-full">
+                  <span className="text-xs font-extrabold bg-emerald-200 text-emerald-950 px-2.5 py-0.5 rounded-md tabular-nums">
                     {payhereSentOrders.length} දෙනෙක්
                   </span>
                 </div>
@@ -5277,6 +5344,9 @@ export const AdminPanel: React.FC = () => {
         {/* TAB 3C: CONTENT CREATORS, PROMO CODES & PUBLISHER WITHDRAWALS */}
         {activeTab === 'publishers' && <AdminPublisherSection />}
 
+        {/* TAB 3D: LECTURERS, COURSES, PAYHERE 4%, TAX & WITHDRAWALS */}
+        {activeTab === 'lecturers' && <AdminLecturerSection />}
+
         {/* TAB 7: REVIEWS & RATINGS MANAGEMENT */}
         {activeTab === 'reviews' && (
           <div className="space-y-6">
@@ -5335,6 +5405,95 @@ export const AdminPanel: React.FC = () => {
                 </div>
               </div>
 
+              {/* Pending Student Reviews Approval Queue */}
+              {(() => {
+                const pendingStudentReviews = reviews.filter((r) => r.approvalStatus === 'pending');
+                return (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-4 sm:p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-sm font-black text-amber-950 flex items-center gap-2">
+                          <Clock className="w-4 h-4 text-amber-700" />
+                          <span>Pending Student Reviews ({pendingStudentReviews.length})</span>
+                        </h4>
+                        <p className="text-[11px] text-amber-900/80 mt-0.5">
+                          පැකේජ මිලදී ගත් සිසුන් එවූ නව ඇගයීම් Accept කළ පසු Homepage එකේ පළ වන අතර එම සිසුවාට දැනුම්දීමක් ලැබේ. Reject කළහොත් කිසිදු දැනුම්දීමක් නොයයි.
+                        </p>
+                      </div>
+                    </div>
+
+                    {pendingStudentReviews.length === 0 ? (
+                      <div className="text-center py-4 text-xs text-slate-500 bg-white/80 rounded-xl border border-dashed border-amber-200">
+                        අනුමැතිය බලාපොරොත්තුවෙන් සිටින නව සිසු ඇගයීම් නොමැත.
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {pendingStudentReviews.map((rev) => (
+                          <div
+                            key={`pending-rev-${rev.id}`}
+                            className="p-4 rounded-xl bg-white border border-amber-200 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                          >
+                            <div className="space-y-1.5 flex-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-black text-slate-900 text-sm">{rev.studentName}</span>
+                                {rev.packageTier && (
+                                  <span className="text-[10px] font-bold uppercase bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 rounded-md">
+                                    {rev.packageTier}
+                                  </span>
+                                )}
+                                <div className="flex items-center gap-0.5 text-amber-500">
+                                  {Array.from({ length: 5 }).map((_, i) => (
+                                    <Star
+                                      key={i}
+                                      className={`w-3.5 h-3.5 ${
+                                        i < rev.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-200'
+                                      }`}
+                                    />
+                                  ))}
+                                  <span className="ml-1 text-xs font-bold text-slate-800 tabular-nums">
+                                    {rev.rating}/5
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="text-[11px] text-slate-500 flex flex-wrap gap-3">
+                                {rev.studentUsername && (
+                                  <span>
+                                    Username: <strong className="font-mono text-slate-700">{rev.studentUsername}</strong>
+                                  </span>
+                                )}
+                                {rev.district && <span>දිස්ත්‍රික්කය: {rev.district}</span>}
+                                {rev.koreanStatus && <span>තත්ත්වය: {rev.koreanStatus}</span>}
+                              </div>
+                              <p className="text-xs text-slate-700 italic leading-relaxed">
+                                &ldquo;{rev.description}&rdquo;
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void approveStudentReview(rev.id)}
+                                className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 transition-colors cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Accept (Publish)</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void rejectStudentReview(rev.id)}
+                                className="px-3.5 py-2 rounded-xl text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 transition-colors cursor-pointer"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Reviews Table */}
               <div className="overflow-x-auto rounded-2xl border border-slate-200">
                 <table className="w-full text-left text-xs text-slate-700">
@@ -5353,7 +5512,7 @@ export const AdminPanel: React.FC = () => {
                       <tr key={rev.id} className="hover:bg-slate-50 transition-colors">
                         <td className="p-3 font-bold text-slate-900">
                           <div className="flex items-center gap-2">
-                            <div className="w-7 h-7 rounded-full bg-[#092B63] text-amber-300 font-bold flex items-center justify-center text-xs">
+                            <div className="w-7 h-7 rounded-md bg-[#092B63] text-amber-300 font-bold flex items-center justify-center text-xs shrink-0">
                               {rev.studentName.charAt(0)}
                             </div>
                             <span>{rev.studentName}</span>
@@ -5373,36 +5532,66 @@ export const AdminPanel: React.FC = () => {
                                 }`}
                               />
                             ))}
-                            <span className="text-slate-900 ml-1 text-xs">{rev.rating}/5</span>
+                            <span className="text-slate-900 ml-1 text-xs tabular-nums">{rev.rating}/5</span>
                           </div>
                         </td>
                         <td className="p-3 text-slate-600 max-w-xs">
                           <p className="line-clamp-2 text-xs italic">"{rev.description}"</p>
                         </td>
                         <td className="p-3">
-                          <button
-                            onClick={() => toggleReviewVisibility(rev.id)}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold transition-colors ${
-                              rev.isVisible
-                                ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                                : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                            }`}
-                          >
-                            {rev.isVisible ? '✓ Visible on Home' : '✕ Hidden'}
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {rev.approvalStatus === 'pending' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                Pending Approval
+                              </span>
+                            )}
+                            {rev.approvalStatus === 'rejected' && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-800 border border-red-200">
+                                Rejected
+                              </span>
+                            )}
+                            <button
+                              onClick={() => toggleReviewVisibility(rev.id)}
+                              className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-colors cursor-pointer ${
+                                rev.isVisible
+                                  ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                                  : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                              }`}
+                            >
+                              {rev.isVisible ? '✓ Visible on Home' : '✕ Hidden'}
+                            </button>
+                          </div>
                         </td>
                         <td className="p-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">
+                            {rev.approvalStatus === 'pending' && (
+                              <>
+                                <button
+                                  onClick={() => void approveStudentReview(rev.id)}
+                                  className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded-md cursor-pointer"
+                                  title="Accept & Publish"
+                                >
+                                  <Check className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() => void rejectStudentReview(rev.id)}
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
+                                  title="Reject"
+                                >
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </>
+                            )}
                             <button
                               onClick={() => handleOpenEditReviewAdmin(rev)}
-                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-md"
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-md cursor-pointer"
                               title="සංස්කරණය කරන්න"
                             >
                               <Edit className="w-4 h-4" />
                             </button>
                             <button
                               onClick={() => deleteReview(rev.id)}
-                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-md"
+                              className="p-1.5 text-red-600 hover:bg-red-50 rounded-md cursor-pointer"
                               title="ඉවත් කරන්න"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -8114,17 +8303,28 @@ export const AdminPanel: React.FC = () => {
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Admin මුරපදය (Admin Password) *
+                  Admin Password *
                 </label>
-                <input
-                  type="password"
-                  required
-                  autoFocus
-                  value={unlockPassword}
-                  onChange={(e) => setUnlockPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                />
+                <div className="relative">
+                  <input
+                    type={showUnlockPassword ? 'text' : 'password'}
+                    required
+                    autoFocus
+                    value={unlockPassword}
+                    onChange={(e) => setUnlockPassword(e.target.value)}
+                    placeholder="Password"
+                    className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowUnlockPassword((prev) => !prev)}
+                    aria-label={showUnlockPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showUnlockPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
@@ -8190,20 +8390,31 @@ export const AdminPanel: React.FC = () => {
 
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
-                  Admin ආරක්ෂක PIN අංකය *
+                  Admin Security PIN *
                 </label>
-                <input
-                  type="password"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  autoComplete="off"
-                  required
-                  autoFocus
-                  value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
-                  placeholder="•••••"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63] tracking-widest font-mono"
-                />
+                <div className="relative">
+                  <input
+                    type={showPin ? 'text' : 'password'}
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    autoComplete="off"
+                    required
+                    autoFocus
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value)}
+                    placeholder="Password"
+                    className="w-full px-3.5 py-2.5 pr-10 rounded-xl border border-slate-300 bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63] tracking-widest font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPin((prev) => !prev)}
+                    aria-label={showPin ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1 cursor-pointer"
+                    tabIndex={-1}
+                  >
+                    {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">

@@ -15,8 +15,9 @@ import {
   StudyResource,
 } from '../types';
 import { PDF_CURRICULUM_QUESTIONS } from './pdfCurriculumQuestions';
+import { COMPLEX_UBT_EXAMS } from './complexUbtExams';
 
-export { PDF_CURRICULUM_QUESTIONS };
+export { PDF_CURRICULUM_QUESTIONS, COMPLEX_UBT_EXAMS };
 
 
 export const INITIAL_BANK_SETTINGS: BankSettings = {
@@ -514,6 +515,7 @@ export const INITIAL_EXAMS: UBTExam[] = [
     category: 'Listening Special',
     questions: LEGACY_INITIAL_QUESTIONS.filter((q) => q.type === 'listening' || q.id === 'q_1' || q.id === 'q_2'),
   },
+  ...COMPLEX_UBT_EXAMS,
 ];
 
 export const INITIAL_PAYMENT_ORDERS: PaymentOrder[] = [

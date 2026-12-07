@@ -31,7 +31,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 
-type ReturnViewState = 'verifying' | 'success' | 'pending' | 'failed';
+type ReturnViewState = 'verifying' | 'verified_pending' | 'success' | 'pending' | 'failed';
 
 interface LivePayHereStatus {
   found: boolean;
@@ -192,24 +192,24 @@ export const PayHereReturnPage: React.FC = () => {
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         if (!mountedRef.current) return;
 
-        if (data.activated === true) {
+        const isVerifiedPendingApproval =
+          data.pending_admin_approval === true || (data.verified === true && data.activated !== true);
+
+        if (isVerifiedPendingApproval || data.activated === true) {
           const tierResolved = ((data.package_tier as string) || effectiveTier) as CheckoutPackageSelection;
           const amountResolved =
             typeof data.amount === 'number' && Number.isFinite(data.amount)
               ? data.amount
               : ctx?.amount || getPackagePrice(tierResolved, ctx);
 
-          const isNewStudentAccount = Boolean(data.is_new_student);
+          const isAlreadyApproved = data.activated === true && data.pending_admin_approval !== true;
           const resolvedWhatsapp = (data.whatsapp as string) || ctx?.whatsapp || currentUser?.whatsapp || null;
-          const resolvedInitialPassword = isNewStudentAccount
-            ? ((data.initial_password as string) || resolvedWhatsapp || null)
-            : null;
 
           setReceiptData({
             orderId: String(data.order_id || targetId || intentToken || ''),
             transactionId: String(data.transaction_id || params.paymentId || targetId || ''),
             studentName: (data.student_name as string) || ctx?.fullName || currentUser?.name || null,
-            username: (data.username as string) || currentUser?.username || null,
+            username: isAlreadyApproved ? (data.username as string) || currentUser?.username || null : null,
             whatsapp: resolvedWhatsapp,
             email: (data.email as string) || ctx?.email || currentUser?.email || null,
             packageTier: tierResolved,
@@ -225,11 +225,11 @@ export const PayHereReturnPage: React.FC = () => {
                 : ctx?.discountAmount ?? null,
             promoCode: (data.promo_code as string) || ctx?.promoCode || null,
             currency: 'LKR',
-            validUntil: (data.package_valid_until as string) || null,
+            validUntil: isAlreadyApproved ? (data.package_valid_until as string) || null : null,
             paidAt: (data.paid_at as string) || new Date().toISOString(),
             method: liveStatus?.method || 'PayHere Online',
-            isNewStudent: isNewStudentAccount,
-            initialPassword: resolvedInitialPassword,
+            isNewStudent: false,
+            initialPassword: null,
           });
 
           try {
@@ -237,15 +237,15 @@ export const PayHereReturnPage: React.FC = () => {
           } catch {}
           clearPendingPayHereIntentCookie();
           try {
-            confetti({ particleCount: 95, spread: 70, origin: { y: 0.55 } });
+            confetti({ particleCount: 70, spread: 60, origin: { y: 0.55 } });
           } catch {}
           void refreshData();
-          setViewState('success');
+          setViewState(isAlreadyApproved ? 'success' : 'verified_pending');
           setIsCheckingStatus(false);
           setNotification(
-            isNewStudentAccount
-              ? 'PayHere ගෙවීම සාර්ථකයි! ඔබගේ නව ගිණුම ස්වයංක්‍රීයව සක්‍රිය කර Login තොරතුරු ලබා දෙන ලදී.'
-              : 'PayHere ගෙවීම සාර්ථකයි! ඔබගේ පැකේජ ප්‍රවේශය ස්වයංක්‍රීයව සක්‍රිය කරන ලදී.'
+            isAlreadyApproved
+              ? 'PayHere ගෙවීම Admin විසින් අනුමත කර ඔබගේ පැකේජය සක්‍රිය කර ඇත!'
+              : 'PayHere ගෙවීම තහවුරු විය! Admin පරීක්ෂාවෙන් පසු ඔබගේ ගිණුම සක්‍රිය කෙරේ.'
           );
           return;
         }
@@ -428,7 +428,7 @@ export const PayHereReturnPage: React.FC = () => {
             className={`p-6 sm:p-8 text-center space-y-4 ${
               viewState === 'failed'
                 ? 'bg-gradient-to-br from-rose-700 via-red-700 to-rose-900 text-white'
-                : viewState === 'success'
+                : viewState === 'success' || viewState === 'verified_pending'
                 ? 'bg-gradient-to-br from-emerald-700 via-emerald-800 to-teal-900 text-white'
                 : viewState === 'pending'
                 ? 'bg-gradient-to-br from-amber-600 to-orange-700 text-white'
@@ -438,7 +438,7 @@ export const PayHereReturnPage: React.FC = () => {
             <div className="w-16 h-16 rounded-2xl bg-white/15 border border-white/25 mx-auto flex items-center justify-center">
               {viewState === 'failed' ? (
                 <XCircle className="w-9 h-9 text-rose-200" />
-              ) : viewState === 'success' ? (
+              ) : viewState === 'success' || viewState === 'verified_pending' ? (
                 <CheckCircle2 className="w-9 h-9 text-emerald-300" />
               ) : viewState === 'pending' ? (
                 <Clock className="w-9 h-9 text-amber-200" />
@@ -448,7 +448,7 @@ export const PayHereReturnPage: React.FC = () => {
             </div>
 
             <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/15 text-[11px] font-bold tracking-wide uppercase">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-white/15 text-[11px] font-bold tracking-wide uppercase">
                 <CreditCard className="w-3.5 h-3.5 text-amber-300" />
                 <span>PayHere Online Payment Verification</span>
               </div>
@@ -456,8 +456,10 @@ export const PayHereReturnPage: React.FC = () => {
               <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
                 {viewState === 'verifying'
                   ? 'ඔබගේ PayHere ගෙවීම තහවුරු කරමින් පවතී...'
+                  : viewState === 'verified_pending'
+                  ? 'PayHere ගෙවීම තහවුරු විය — Admin පරීක්ෂාවෙන් පසු ගිණුම සක්‍රිය කෙරේ'
                   : viewState === 'success'
-                  ? 'PayHere ගෙවීම සාර්ථකයි — පැකේජය ස්වයංක්‍රීයව සක්‍රිය කරන ලදී!'
+                  ? 'PayHere ගෙවීම Admin විසින් අනුමත කර සක්‍රිය කරන ලදී!'
                   : viewState === 'pending'
                   ? 'PayHere ගෙවීම පරීක්ෂා වෙමින් පවතී (Pending)'
                   : 'ගෙවීම සිදු කිරීමේදී දෝෂයක් ඇතිවිය (Payment Failed)'}
@@ -465,12 +467,14 @@ export const PayHereReturnPage: React.FC = () => {
 
               <p className="text-xs sm:text-sm text-blue-100 max-w-lg mx-auto leading-relaxed">
                 {viewState === 'verifying'
-                  ? 'PayHere පද්ධතියෙන් ඔබගේ ගෙවීම ස්වයංක්‍රීයව පරීක්ෂා කරමින් සිටී. කරුණාකර තත්පර කිහිපයක් රැඳී සිටින්න.'
+                  ? 'PayHere පද්ධතියෙන් ඔබගේ ගෙවීම සහ ආරක්ෂක අත්සන (md5sig) පරීක්ෂා කරමින් සිටී. කරුණාකර තත්පර කිහිපයක් රැඳී සිටින්න.'
+                  : viewState === 'verified_pending'
+                  ? 'ඔබගේ PayHere ගෙවීම සාර්ථකව තහවුරු වී ඇත. Admin විසින් PayHere Signature පරීක්ෂා කර අනුමත කළ පසු ඔබගේ පැකේජය සක්‍රිය කෙරේ.'
                   : viewState === 'success'
-                  ? 'PayHere වෙතින් ඔබගේ ගෙවීම සාර්ථකව තහවුරු වූ බැවින් Admin අනුමැතියකින් තොරවම ක්ෂණිකව ප්‍රවේශය හිමි විය.'
+                  ? 'ඔබගේ PayHere ගෙවීම Admin විසින් තහවුරු කර අනුමත කර ඇති බැවින් දැන් ඔබට පැකේජ ප්‍රවේශය හිමිය.'
                   : viewState === 'pending'
-                  ? 'ඔබගේ ගෙවීම තවමත් PayHere වෙතින් සම්පූර්ණ ලෙස තහවුරු වී නොමැත. තහවුරු වූ වහාම පැකේජය සක්‍රිය වේ.'
-                  : 'PayHere ගෙවීම අසාර්ථක වූ හෝ තහවුරු නොවූ බැවින් පැකේජ ප්‍රවේශය සක්‍රිය නොවීය. කරුණාකර නැවත ගෙවීම සිදු කරන්න.'}
+                  ? 'ඔබගේ ගෙවීම තවමත් PayHere වෙතින් සම්පූර්ණ ලෙස තහවුරු වී නොමැත. තහවුරු වූ පසු Admin අනුමැතිය ලැබේ.'
+                  : 'PayHere ගෙවීම අසාර්ථක වූ හෝ තහවුරු නොවූ බැවින් ගෙවීම සම්පූර්ණ නොවීය. කරුණාකර නැවත ගෙවීම සිදු කරන්න.'}
               </p>
             </div>
           </div>
@@ -482,35 +486,45 @@ export const PayHereReturnPage: React.FC = () => {
                 <div className="inline-flex items-center gap-2 text-[#092B63] font-black text-sm">
                   <Loader2 className="w-5 h-5 animate-spin" />
                   <span>
-                    PayHere ස්වයංක්‍රීය සත්‍යාපනය ක්‍රියාත්මකයි
+                    PayHere ගෙවීම් සත්‍යාපනය ක්‍රියාත්මකයි
                     {pollAttempt > 0 ? ` (පරීක්ෂාව ${pollAttempt}/3)` : ''}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed max-w-md mx-auto">
-                  ගෙවීම තහවුරු වූ වහාම ඔබගේ පැකේජය ස්වයංක්‍රීයව සක්‍රිය වී නිල PDF රිසීට්පත බාගත කිරීමට දිස්වනු ඇත.
+                  ගෙවීම තහවුරු වූ වහාම ඔබගේ නිල PDF රිසීට්පත බාගත කිරීමට දිස්වන අතර Admin අනුමැතිය සඳහා යොමු කෙරේ.
                 </p>
               </div>
             )}
 
-            {/* State 2: Verified Success + PDF Receipt Download + Dedicated New Account Credentials Card */}
-            {viewState === 'success' && receiptData && (
+            {/* State 2: Verified Pending Admin Approval OR Admin Approved Receipt */}
+            {(viewState === 'verified_pending' || viewState === 'success') && receiptData && (
               <div className="space-y-5">
                 {/* Official Receipt Summary */}
                 <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl p-5 sm:p-6 space-y-4 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-emerald-950 font-black text-base">
                       <Sparkles className="w-5 h-5 text-emerald-600 shrink-0" />
-                      <span>ස්වයංක්‍රීය ප්‍රවේශය හිමිවිය (Auto-Activated Receipt)</span>
+                      <span>
+                        {viewState === 'success'
+                          ? 'ගෙවීම අනුමතයි (Admin Approved Receipt)'
+                          : 'PayHere ගෙවීම තහවුරුයි · Admin අනුමැතිය බලාපොරොත්තුවෙන්'}
+                      </span>
                     </div>
-                    <span className="px-3 py-1 rounded-full bg-emerald-600 text-white font-bold text-[11px]">
-                      VERIFIED BY PAYHERE
+                    <span className="px-3 py-1 rounded-md bg-emerald-600 text-white font-bold text-[11px]">
+                      {viewState === 'success' ? 'APPROVED' : 'PAYHERE VERIFIED · PENDING APPROVAL'}
                     </span>
                   </div>
+
+                  {viewState === 'verified_pending' && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-amber-950 leading-relaxed">
+                      <strong>සටහන:</strong> ආරක්ෂාව සඳහා Admin විසින් PayHere Webhook Signature (<code>md5sig</code>) පරීක්ෂා කර අනුමත කළ පසු ඔබගේ පැකේජය සක්‍රිය කෙරේ. කරුණාකර පහත PDF රිසීට්පත බාගත කර ළඟ තබාගන්න.
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white border border-emerald-200 rounded-xl p-4">
                     <div>
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">
-                        සක්‍රිය කළ පැකේජය
+                        තෝරාගත් පැකේජය
                       </span>
                       <span className="font-black text-slate-900 text-sm">
                         {receiptData.packageName ||
@@ -565,14 +579,16 @@ export const PayHereReturnPage: React.FC = () => {
                     )}
                     <div>
                       <span className="text-[10px] font-bold uppercase text-slate-500 block">
-                        වලංගු කාලසීමාව
+                        තත්ත්වය
                       </span>
                       <span className="font-bold text-slate-900">
-                        {receiptData.validUntil === 'unlimited'
-                          ? 'සදාකාලිකව (Lifetime)'
-                          : receiptData.validUntil
-                          ? `${receiptData.validUntil} දක්වා`
-                          : 'සක්‍රියයි (Active)'}
+                        {viewState === 'success'
+                          ? receiptData.validUntil === 'unlimited'
+                            ? 'සදාකාලිකව (Lifetime)'
+                            : receiptData.validUntil
+                            ? `${receiptData.validUntil} දක්වා`
+                            : 'සක්‍රියයි (Active)'
+                          : 'Admin අනුමැතිය බලාපොරොත්තුවෙන් (Pending Admin Approval)'}
                       </span>
                     </div>
                   </div>
@@ -597,7 +613,7 @@ export const PayHereReturnPage: React.FC = () => {
                       </span>
                     </button>
 
-                    {!currentUser && !(receiptData.isNewStudent && receiptData.username && receiptData.initialPassword) && (
+                    {!currentUser && viewState === 'success' && (
                       <button
                         type="button"
                         onClick={() => setActiveModal('login')}
@@ -610,8 +626,8 @@ export const PayHereReturnPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* SEPARATE NEW STUDENT LOGIN CREDENTIALS SECTION WITH EASY COPY */}
-                {receiptData.isNewStudent && receiptData.username && receiptData.initialPassword && (
+                {/* SEPARATE NEW STUDENT LOGIN CREDENTIALS SECTION (only if Admin already approved and returned credentials) */}
+                {viewState === 'success' && receiptData.isNewStudent && receiptData.username && receiptData.initialPassword && (
                   <div className="bg-gradient-to-br from-blue-50 via-indigo-50/70 to-white border-2 border-[#092B63]/30 rounded-2xl p-5 sm:p-6 space-y-4 text-xs shadow-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2.5">
@@ -619,9 +635,9 @@ export const PayHereReturnPage: React.FC = () => {
                           <KeyRound className="w-5 h-5" />
                         </div>
                         <div>
-                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-black text-[10px] uppercase tracking-wider mb-0.5">
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 font-black text-[10px] uppercase tracking-wider mb-0.5">
                             <UserCheck className="w-3 h-3" />
-                            <span>නව ගිණුම ස්වයංක්‍රීයව සක්‍රිය කරන ලදී</span>
+                            <span>ගිණුම අනුමත කර සක්‍රිය කරන ලදී</span>
                           </div>
                           <h2 className="text-sm sm:text-base font-black text-[#092B63]">
                             ඔබගේ වෙබ් අඩවි පිවිසුම් තොරතුරු (Username &amp; Password)

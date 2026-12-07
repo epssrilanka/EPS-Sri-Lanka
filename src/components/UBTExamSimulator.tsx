@@ -19,11 +19,43 @@ import {
 import { PackageTier, Question, UBTExam } from '../types';
 import confetti from 'canvas-confetti';
 import { ProtectedQuestionImage } from './ProtectedQuestionImage';
+import { preloadQuestionImageUrls } from '../utils/imageUtils';
 import {
   ColorBlindnessResult,
   ColorBlindnessResultCard,
   ColorBlindnessTest,
 } from './ColorBlindnessTest';
+
+const getTodayColomboDate = (): string => {
+  try {
+    return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Colombo' });
+  } catch {
+    return new Date().toISOString().split('T')[0];
+  }
+};
+
+const getDailyAttemptStorageKey = (userId?: string): string =>
+  `eps_ubt_daily_results_${getTodayColomboDate()}_${userId || 'guest'}`;
+
+const readDailyAttemptCount = (userId?: string): number => {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = window.localStorage.getItem(getDailyAttemptStorageKey(userId));
+    const parsed = Number(raw || '0');
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+};
+
+const writeDailyAttemptCount = (count: number, userId?: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getDailyAttemptStorageKey(userId), String(count));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+};
 
 const ProtectedPdfReader = lazyWithRetry(
   () => import('./ProtectedPdfReader').then((m) => ({ default: m.ProtectedPdfReader })),
@@ -44,6 +76,7 @@ export const UBTExamSimulator: React.FC = () => {
     activeExamId,
     setActiveExamId,
     currentUser,
+    examAttempts,
     recordExamAttempt,
     setActiveModal,
     setSelectedCheckoutPackage,
@@ -107,6 +140,11 @@ export const UBTExamSimulator: React.FC = () => {
     }
   }, [exams]);
 
+  const [dailyAttemptOrdinal, setDailyAttemptOrdinal] = useState<number>(() =>
+    readDailyAttemptCount(currentUser?.id)
+  );
+  const [unlockedForCurrentAttempt, setUnlockedForCurrentAttempt] = useState<boolean>(true);
+
   const userTier: PackageTier = currentUser?.packageTier || 'free';
   const isPaidMember = Boolean(
     currentUser &&
@@ -114,7 +152,27 @@ export const UBTExamSimulator: React.FC = () => {
       currentUser.packageValidUntil !== 'expired' &&
       currentUser.packageValidUntil !== 'pending'
   );
-  const canViewExamResults = currentUser?.role === 'admin' || isPaidMember;
+  const isPaidOrAdmin = currentUser?.role === 'admin' || isPaidMember;
+  const canViewExamResults = isPaidOrAdmin || unlockedForCurrentAttempt;
+
+  // Eagerly preload question & option images around the active question index for instant transitions
+  useEffect(() => {
+    if (!exam || exam.examMode === 'omr' || exam.questions.length === 0) return;
+    const urlsToPreload: (string | undefined)[] = [];
+    const startIdx = Math.max(0, currentQuestionIndex - 1);
+    const endIdx = Math.min(exam.questions.length - 1, currentQuestionIndex + 5);
+    for (let i = startIdx; i <= endIdx; i++) {
+      const q = exam.questions[i];
+      if (!q) continue;
+      if (q.imageUrl) urlsToPreload.push(q.imageUrl);
+      q.options.forEach((opt) => {
+        if (opt.imageUrl) urlsToPreload.push(opt.imageUrl);
+      });
+    }
+    if (urlsToPreload.length > 0) {
+      preloadQuestionImageUrls(urlsToPreload);
+    }
+  }, [exam, currentQuestionIndex]);
 
   const hasExamAccess = (ex: UBTExam) => {
     if (currentUser?.role === 'admin') return true;
@@ -152,6 +210,15 @@ export const UBTExamSimulator: React.FC = () => {
     if (!exam || examPhase !== 'taking') return;
     setShowSubmitConfirm(false);
     setSubmittedByTimeout(autoByTimeout);
+
+    const todayStr = getTodayColomboDate();
+    const dbTodayCount = currentUser
+      ? examAttempts.filter((a) => a.userId === currentUser.id && a.date.startsWith(todayStr)).length
+      : 0;
+    const nextOrdinal = Math.max(readDailyAttemptCount(currentUser?.id), dbTodayCount) + 1;
+    writeDailyAttemptCount(nextOrdinal, currentUser?.id);
+    setDailyAttemptOrdinal(nextOrdinal);
+    setUnlockedForCurrentAttempt(isPaidOrAdmin || nextOrdinal <= 3);
 
     const latestAnswers = userAnswersRef.current;
 
@@ -632,10 +699,10 @@ export const UBTExamSimulator: React.FC = () => {
                       ✓ OMR විභාගය ({answeredCount}/{totalQs}) හා වර්ණ අන්ධතා පරීක්ෂණය (10/10) සම්පූර්ණයි
                     </span>
                     <h3 className="text-xl sm:text-2xl font-black text-slate-900 pt-1">
-                      විභාග ලකුණු සහ වර්ණ අන්ධතා ප්‍රතිඵල බැලීමට පැකේජයක් මිලදී ගන්න
+                      අද දින නොමිලේ ප්‍රතිඵල අවස්ථා 3 සම්පූර්ණයි — 4 වන විභාගයේ සිට පැකේජයක් අවශ්‍යයි
                     </h3>
                     <p className="text-xs sm:text-sm text-slate-600 max-w-xl mx-auto leading-relaxed">
-                      විභාග ලකුණු, සමත්/අසමත් තත්ත්වය, පිළිතුරු විවරණය සහ වර්ණ අන්ධතා පරීක්ෂණ ප්‍රතිඵල විවෘත වන්නේ <strong>Silver, Gold හෝ Premium</strong> පැකේජ මිලදී ගත් සිසුන්ට පමණි.
+                      Free සිසුන් සඳහා දිනකට පළමු විභාග 3හි ලකුණු සහ ප්‍රතිඵල නොමිලේ පෙන්වන අතර, අද ඔබ සිදු කළ <strong>{dailyAttemptOrdinal} වන විභාගයේ</strong> සිට විභාග ලකුණු හා විවරණය බැලීමට <strong>Silver, Gold හෝ Premium</strong> පැකේජයක් මිලදී ගන්න.
                     </p>
                   </div>
 
@@ -1123,10 +1190,10 @@ export const UBTExamSimulator: React.FC = () => {
                     ✓ UBT විභාගය හා වර්ණ අන්ධතා පරීක්ෂණය (10/10) සාර්ථකව Submit විය
                   </span>
                   <h3 className="text-xl sm:text-2xl font-black text-slate-900 pt-1">
-                    විභාග ලකුණු සහ වර්ණ අන්ධතා ප්‍රතිඵල බැලීමට පැකේජයක් මිලදී ගන්න
+                    අද දින නොමිලේ ප්‍රතිඵල අවස්ථා 3 සම්පූර්ණයි — 4 වන විභාගයේ සිට පැකේජයක් අවශ්‍යයි
                   </h3>
                   <p className="text-xs sm:text-sm text-slate-600 max-w-xl mx-auto leading-relaxed">
-                    ඔබගේ UBT විභාග ලකුණු, සමත්/අසමත් තත්ත්වය, සවිස්තරාත්මක පිළිතුරු විවරණය සහ වර්ණ අන්ධතා පරීක්ෂණ ප්‍රතිඵල නැරඹීමට <strong>Silver, Gold හෝ Premium</strong> පැකේජයක් මිලදී ගත යුතුය. (වීඩියෝ පැකේජය පමණක් ලබාගත් හෝ Free සිසුන් සඳහා විභාග ප්‍රතිඵල විවෘත නොවේ.)
+                    Free සිසුන් සඳහා දිනකට පළමු විභාග 3හි ලකුණු හා විවරණ නොමිලේ පෙන්වයි. අද ඔබ සිදු කළ <strong>{dailyAttemptOrdinal} වන විභාගයේ</strong> සිට ලකුණු, සමත්/අසමත් තත්ත්වය, පිළිතුරු විවරණය සහ වර්ණ අන්ධතා පරීක්ෂණ ප්‍රතිඵල බැලීමට <strong>Silver, Gold හෝ Premium</strong> පැකේජයක් මිලදී ගන්න.
                   </p>
                 </div>
 
@@ -1206,7 +1273,9 @@ export const UBTExamSimulator: React.FC = () => {
                         සවිස්තරාත්මක ප්‍රශ්න හා පිළිතුරු විවරණය (Full Solutions):
                       </h4>
                       <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded">
-                        ⭐ Unlocked for {userTier.toUpperCase()} Member
+                        {isPaidOrAdmin
+                          ? `⭐ Unlocked (${userTier.toUpperCase()} Member)`
+                          : `✓ අද නොමිලේ ප්‍රතිඵල (${Math.min(3, dailyAttemptOrdinal)}/3)`}
                       </span>
                     </div>
 
@@ -1324,7 +1393,7 @@ export const UBTExamSimulator: React.FC = () => {
                       </div>
                     </div>
                     <button
-                      onClick={() => handlePlayAudio(currentQ.id, currentQ.questionKorean)}
+                      onClick={() => handlePlayAudio(currentQ.id, currentQ.audioScriptKorean || currentQ.questionKorean)}
                       disabled={(audioPlayCount[currentQ.id] || 0) >= 2}
                       className="px-4 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5"
                     >

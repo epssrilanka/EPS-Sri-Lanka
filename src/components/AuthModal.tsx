@@ -28,7 +28,7 @@ export const AuthModal: React.FC = () => {
     const cleanId = identifier.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim();
     const cleanPw = password.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
     if (!cleanId || !cleanPw) {
-      setErrorMsg('කරුණාකර Username (හෝ NIC/Email) සහ Password ඇතුළත් කරන්න.');
+      setErrorMsg('කරුණාකර Username සහ Password ඇතුළත් කරන්න.');
       return;
     }
 
@@ -94,7 +94,7 @@ export const AuthModal: React.FC = () => {
               </h3>
               <p className="text-xs text-blue-100">
                 {currentTab === 'login'
-                  ? 'ඔබගේ Username / NIC සහ මුරපදය ඇතුළත් කරන්න'
+                  ? 'ඔබගේ Username සහ Password ඇතුළත් කරන්න'
                   : 'EPS Sri Lanka නොමිලේ ගිණුම සාදන්න'}
               </p>
             </div>
@@ -159,7 +159,7 @@ export const AuthModal: React.FC = () => {
             <div className="space-y-3 text-xs">
               <div>
                 <label htmlFor="auth-login-identifier" className="block font-bold text-slate-700 mb-1">
-                  Username, NIC අංකය, Email හෝ WhatsApp අංකය *
+                  Username *
                 </label>
                 <input
                   id="auth-login-identifier"
@@ -172,7 +172,7 @@ export const AuthModal: React.FC = () => {
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="NIC අංකය, Username හෝ WhatsApp අංකය"
+                  placeholder="Username"
                   className="w-full px-3.5 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                 />
               </div>
@@ -180,7 +180,7 @@ export const AuthModal: React.FC = () => {
               <div>
                 <div className="flex justify-between items-center mb-1">
                   <label htmlFor="auth-login-password" className="block font-bold text-slate-700">
-                    මුරපදය (Password / WhatsApp අංකය) *
+                    Password *
                   </label>
                 </div>
                 <div className="relative">
@@ -192,7 +192,7 @@ export const AuthModal: React.FC = () => {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder="Password"
                     className="w-full px-3.5 py-2.5 pr-10 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
                   />
                   <button
@@ -205,9 +205,6 @@ export const AuthModal: React.FC = () => {
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
-                <span className="text-[10px] text-slate-500 mt-1 block">
-                  සිසුන් සඳහා: ඔබගේ NIC අංකය Username ලෙසත් WhatsApp අංකය Password ලෙසත් භාවිතා කළ හැක.
-                </span>
               </div>
             </div>
 

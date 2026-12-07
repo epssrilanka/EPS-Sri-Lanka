@@ -81,7 +81,11 @@ BEGIN
     ADD COLUMN IF NOT EXISTS auto_activated BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS is_new_account BOOLEAN NOT NULL DEFAULT false,
     ADD COLUMN IF NOT EXISTS credentials_sent_at TIMESTAMPTZ DEFAULT NULL,
-    ADD COLUMN IF NOT EXISTS credentials_sent_by TEXT DEFAULT NULL;
+    ADD COLUMN IF NOT EXISTS credentials_sent_by TEXT DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS payhere_signature TEXT DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS payhere_signature_verified BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN IF NOT EXISTS payhere_payment_id TEXT DEFAULT NULL,
+    ADD COLUMN IF NOT EXISTS payhere_status_code INTEGER DEFAULT NULL;
 
   FOR c_name IN
     SELECT conname
@@ -742,7 +746,9 @@ BEGIN
   SELECT COALESCE(jsonb_agg(row_to_json(t)), '[]'::jsonb) INTO v_items
   FROM (
     SELECT id, merchant_id, order_id, payment_id, payhere_amount, payhere_currency,
-           status_code, status_message, method, md5sig_verified, custom_1, custom_2, received_at
+           status_code, status_message, method, md5sig_verified,
+           NULLIF(COALESCE(raw_payload->>'md5sig', ''), '') AS md5sig,
+           custom_1, custom_2, received_at
     FROM public.payhere_notifications
     ORDER BY received_at DESC
     LIMIT LEAST(GREATEST(COALESCE(p_limit, 50), 1), 200)
@@ -830,20 +836,21 @@ $$;
 REVOKE ALL ON FUNCTION public.register_payhere_checkout_intent(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, TEXT, TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.register_payhere_checkout_intent(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, TEXT, TEXT, TEXT) TO anon, authenticated, service_role;
 
--- 10C. Strictly PayHere-Only Auto-Activation RPC (Requires Verified PayHere Notification/API or Valid Admin Token)
--- Bank Transfer ('bank') and LankaQR ('qr') orders are NEVER auto-activated here.
-CREATE OR REPLACE FUNCTION public.auto_activate_payhere_order(
+-- 10C. Record Verified PayHere Payment as PENDING Order for Manual Admin Approval (Zero Auto-Activation)
+CREATE OR REPLACE FUNCTION public.record_pending_payhere_order(
   p_order_id TEXT,
   p_payment_id TEXT DEFAULT NULL,
   p_intent_token TEXT DEFAULT NULL,
+  p_md5sig TEXT DEFAULT NULL,
+  p_md5sig_verified BOOLEAN DEFAULT false,
+  p_status_code INTEGER DEFAULT 2,
   p_full_name TEXT DEFAULT NULL,
   p_whatsapp TEXT DEFAULT NULL,
   p_email TEXT DEFAULT NULL,
   p_nic TEXT DEFAULT NULL,
   p_city TEXT DEFAULT NULL,
   p_package_tier TEXT DEFAULT NULL,
-  p_amount NUMERIC DEFAULT NULL,
-  p_admin_token TEXT DEFAULT NULL
+  p_amount NUMERIC DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -855,8 +862,6 @@ DECLARE
   v_intent public.payhere_checkout_intents%ROWTYPE;
   v_existing_order public.payment_orders%ROWTYPE;
   v_existing_student public.students%ROWTYPE;
-  v_has_verified_notif BOOLEAN := false;
-  v_has_valid_admin BOOLEAN := false;
   v_pkg_tier TEXT;
   v_full_name TEXT;
   v_whatsapp TEXT;
@@ -864,34 +869,16 @@ DECLARE
   v_nic TEXT;
   v_city TEXT;
   v_amount NUMERIC;
-  v_duration_days INTEGER;
-  v_validity TEXT;
-  v_student_id TEXT;
-  v_username TEXT;
   v_order_id TEXT;
   v_txn_id TEXT;
-  v_is_video BOOLEAN := false;
-  v_has_video_col BOOLEAN := false;
-  v_preserved_tier TEXT := 'free';
-  v_preserved_valid TEXT := 'unlimited';
-  v_clean_wa TEXT;
-  v_is_new_account BOOLEAN := false;
+  v_md5sig TEXT;
+  v_verified BOOLEAN;
+  v_meta_tags TEXT;
 BEGIN
   IF NULLIF(trim(COALESCE(p_order_id, '')), '') IS NULL AND NULLIF(trim(COALESCE(p_payment_id, '')), '') IS NULL THEN
     RETURN jsonb_build_object('success', false, 'reason', 'MISSING_REFERENCE');
   END IF;
 
-  -- Check if valid Admin token was passed
-  IF p_admin_token IS NOT NULL AND length(trim(p_admin_token)) >= 16 THEN
-    BEGIN
-      PERFORM public._assert_admin_payment_token(p_admin_token);
-      v_has_valid_admin := true;
-    EXCEPTION WHEN others THEN
-      v_has_valid_admin := false;
-    END;
-  END IF;
-
-  -- Explicitly reject failed/cancelled or pending payments (strictly NO auto-access!)
   SELECT * INTO v_notif
   FROM public.payhere_notifications
   WHERE (
@@ -900,48 +887,6 @@ BEGIN
     )
   ORDER BY received_at DESC
   LIMIT 1;
-
-  IF FOUND AND v_notif.status_code IS NOT NULL AND v_notif.status_code < 0 THEN
-    RETURN jsonb_build_object(
-      'success', false,
-      'activated', false,
-      'failed', true,
-      'status_code', v_notif.status_code,
-      'status_message', v_notif.status_message,
-      'reason', 'PAYMENT_FAILED'
-    );
-  END IF;
-
-  IF FOUND AND v_notif.status_code = 0 THEN
-    RETURN jsonb_build_object(
-      'success', false,
-      'activated', false,
-      'pending', true,
-      'status_code', 0,
-      'status_message', v_notif.status_message,
-      'reason', 'PAYMENT_PENDING'
-    );
-  END IF;
-
-  -- Look up matching PayHere webhook/API verified success notification (status_code = 2)
-  SELECT * INTO v_notif
-  FROM public.payhere_notifications
-  WHERE (
-      (NULLIF(trim(COALESCE(p_order_id, '')), '') IS NOT NULL AND order_id = trim(p_order_id))
-      OR (NULLIF(trim(COALESCE(p_payment_id, '')), '') IS NOT NULL AND (payment_id = trim(p_payment_id) OR order_id = trim(p_payment_id)))
-    )
-    AND status_code = 2
-    AND (md5sig_verified = true OR COALESCE(raw_payload->>'verified_via_api', '') = 'true')
-  ORDER BY received_at DESC
-  LIMIT 1;
-
-  IF FOUND THEN
-    v_has_verified_notif := true;
-  END IF;
-
-  IF NOT v_has_verified_notif AND NOT v_has_valid_admin THEN
-    RETURN jsonb_build_object('success', false, 'reason', 'VERIFICATION_REQUIRED');
-  END IF;
 
   v_txn_id := COALESCE(
     NULLIF(trim(COALESCE(p_payment_id, '')), ''),
@@ -949,18 +894,19 @@ BEGIN
     NULLIF(trim(COALESCE(p_order_id, '')), ''),
     v_notif.order_id
   );
+  v_md5sig := COALESCE(
+    NULLIF(trim(COALESCE(p_md5sig, '')), ''),
+    NULLIF(COALESCE(v_notif.raw_payload->>'md5sig', ''), '')
+  );
+  v_verified := COALESCE(p_md5sig_verified, false) OR COALESCE(v_notif.md5sig_verified, false);
 
-  -- Idempotency: check if an order with this transaction_id or id already exists
   SELECT * INTO v_existing_order
   FROM public.payment_orders
   WHERE transaction_id = v_txn_id
+     OR transaction_id = COALESCE(NULLIF(trim(COALESCE(p_order_id, '')), ''), v_notif.order_id)
      OR id = COALESCE(NULLIF(trim(COALESCE(p_order_id, '')), ''), v_notif.order_id)
   ORDER BY submitted_at DESC
   LIMIT 1;
-
-  IF FOUND AND v_existing_order.payment_method <> 'payhere' AND NOT (COALESCE(v_existing_order.admin_notes, '') LIKE '%[PAYHERE_METHOD]%') THEN
-    RETURN jsonb_build_object('success', false, 'reason', 'NOT_A_PAYHERE_ORDER');
-  END IF;
 
   IF FOUND AND v_existing_order.status = 'approved' THEN
     SELECT * INTO v_existing_student
@@ -970,12 +916,12 @@ BEGIN
     ORDER BY created_at DESC
     LIMIT 1;
 
-    v_is_new_account := COALESCE(v_existing_order.is_new_account, false);
-
     RETURN jsonb_build_object(
       'success', true,
-      'activated', true,
+      'already_approved', true,
       'already_activated', true,
+      'activated', true,
+      'pending_admin_approval', false,
       'order_id', v_existing_order.id,
       'transaction_id', v_existing_order.transaction_id,
       'student_name', v_existing_order.full_name,
@@ -986,12 +932,10 @@ BEGIN
       'amount', v_existing_order.amount,
       'package_valid_until', COALESCE(v_existing_student.package_valid_until, 'unlimited'),
       'paid_at', COALESCE(v_existing_order.approved_at, v_existing_order.submitted_at),
-      'is_new_student', v_is_new_account,
-      'initial_password', CASE WHEN v_is_new_account THEN v_existing_order.whatsapp ELSE NULL END
+      'is_new_student', COALESCE(v_existing_order.is_new_account, false)
     );
   END IF;
 
-  -- Resolve checkout intent if provided or via notification custom_1 / email / phone
   IF NULLIF(trim(COALESCE(p_intent_token, '')), '') IS NOT NULL THEN
     SELECT * INTO v_intent FROM public.payhere_checkout_intents WHERE intent_token = trim(p_intent_token) LIMIT 1;
   ELSIF NULLIF(COALESCE(v_notif.custom_1, ''), '') IS NOT NULL THEN
@@ -1027,13 +971,9 @@ BEGIN
       WHEN ROUND(COALESCE(p_amount, v_notif.payhere_amount, 0), 2) = 4500.00 THEN 'gold'
       WHEN ROUND(COALESCE(p_amount, v_notif.payhere_amount, 0), 2) = 6000.00 THEN 'premium'
       WHEN ROUND(COALESCE(p_amount, v_notif.payhere_amount, 0), 2) IN (5500.00, 5000.00, 4000.00, 3000.00) THEN 'video_course'
-      ELSE NULL
+      ELSE 'silver'
     END
   );
-
-  IF v_pkg_tier IS NULL OR v_pkg_tier NOT IN ('silver', 'gold', 'premium', 'video_course') THEN
-    RETURN jsonb_build_object('success', false, 'reason', 'PACKAGE_TIER_UNKNOWN');
-  END IF;
 
   v_full_name := COALESCE(
     NULLIF(trim(COALESCE(p_full_name, '')), ''),
@@ -1046,7 +986,8 @@ BEGIN
     NULLIF(trim(COALESCE(p_whatsapp, '')), ''),
     v_existing_order.whatsapp,
     v_intent.whatsapp,
-    NULLIF(trim(COALESCE(v_notif.raw_payload->>'customer_phone', '')), '')
+    NULLIF(trim(COALESCE(v_notif.raw_payload->>'customer_phone', '')), ''),
+    'N/A'
   );
   v_email := COALESCE(
     NULLIF(trim(COALESCE(p_email, '')), ''),
@@ -1073,155 +1014,43 @@ BEGIN
     0
   );
 
-  IF v_whatsapp IS NULL OR length(trim(v_whatsapp)) < 6 THEN
-    RETURN jsonb_build_object('success', false, 'reason', 'STUDENT_DETAILS_MISSING');
-  END IF;
+  v_meta_tags := '[PAYHERE_METHOD]'
+    || CASE WHEN v_md5sig IS NOT NULL THEN '[PH_SIG:' || v_md5sig || ']' ELSE '' END
+    || CASE WHEN v_txn_id IS NOT NULL THEN '[PH_PID:' || v_txn_id || ']' ELSE '' END
+    || '[PH_SC:' || COALESCE(p_status_code, v_notif.status_code, 2)::TEXT || ']'
+    || CASE WHEN v_verified THEN '[PH_VERIFIED:true]' ELSE '' END;
 
-  v_clean_wa := regexp_replace(v_whatsapp, '\D', '', 'g');
-
-  -- Find matching student record if existing
-  SELECT * INTO v_existing_student
-  FROM public.students
-  WHERE (v_clean_wa <> '' AND regexp_replace(COALESCE(whatsapp, ''), '\D', '', 'g') = v_clean_wa)
-     OR (v_nic IS NOT NULL AND lower(COALESCE(username, '')) = lower(v_nic))
-     OR (v_email IS NOT NULL AND lower(COALESCE(email, '')) = lower(v_email))
-  ORDER BY created_at DESC
-  LIMIT 1;
-
-  v_is_video := (v_pkg_tier = 'video_course');
-
-  IF v_is_video THEN
-    v_duration_days := -1;
-  ELSE
-    SELECT duration_days INTO v_duration_days
-    FROM public.package_configs
-    WHERE tier = v_pkg_tier
-    LIMIT 1;
-
-    IF v_duration_days IS NULL THEN
-      v_duration_days := CASE v_pkg_tier
-        WHEN 'silver' THEN 30
-        WHEN 'gold' THEN 180
-        ELSE -1
-      END;
-    END IF;
-  END IF;
-
-  IF v_duration_days <= 0 OR v_duration_days = -1 THEN
-    v_validity := 'unlimited';
-  ELSE
-    v_validity := to_char((NOW() AT TIME ZONE 'UTC') + (v_duration_days || ' days')::INTERVAL, 'YYYY-MM-DD');
-  END IF;
-
-  v_student_id := COALESCE(v_existing_student.id, 'user_' || replace(gen_random_uuid()::TEXT, '-', ''));
-  v_username := COALESCE(
-    NULLIF(v_existing_student.username, ''),
-    NULLIF(v_nic, ''),
-    v_whatsapp
+  v_order_id := COALESCE(
+    v_existing_order.id,
+    CASE
+      WHEN NULLIF(trim(COALESCE(p_order_id, '')), '') IS NOT NULL AND trim(p_order_id) LIKE 'ord_%' THEN trim(p_order_id)
+      ELSE 'ord_ph_' || replace(gen_random_uuid()::TEXT, '-', '')
+    END
   );
-
-  IF v_existing_student.id IS NOT NULL THEN
-    v_preserved_tier := COALESCE(NULLIF(v_existing_student.package_tier, ''), 'free');
-    IF v_existing_student.package_valid_until IS NOT NULL AND v_existing_student.package_valid_until <> 'pending' THEN
-      v_preserved_valid := v_existing_student.package_valid_until;
-    END IF;
-  END IF;
-
-  SELECT EXISTS (
-    SELECT 1 FROM information_schema.columns
-    WHERE table_schema = 'public' AND table_name = 'students' AND column_name = 'video_package_active'
-  ) INTO v_has_video_col;
-
-  IF v_has_video_col THEN
-    INSERT INTO public.students (
-      id, name, email, whatsapp, role, package_tier, package_valid_until,
-      video_package_active, username, daily_questions_solved_today, total_questions_solved, last_active_date
-    )
-    VALUES (
-      v_student_id,
-      v_full_name,
-      v_email,
-      v_whatsapp,
-      'student',
-      CASE WHEN v_is_video THEN v_preserved_tier ELSE v_pkg_tier END,
-      CASE WHEN v_is_video THEN v_preserved_valid ELSE v_validity END,
-      CASE WHEN v_is_video THEN true ELSE COALESCE(v_existing_student.video_package_active, false) END,
-      v_username,
-      COALESCE(v_existing_student.daily_questions_solved_today, 0),
-      COALESCE(v_existing_student.total_questions_solved, 0),
-      to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-    )
-    ON CONFLICT (id) DO UPDATE SET
-      name = EXCLUDED.name,
-      email = EXCLUDED.email,
-      whatsapp = EXCLUDED.whatsapp,
-      package_tier = CASE WHEN v_is_video THEN public.students.package_tier ELSE EXCLUDED.package_tier END,
-      package_valid_until = CASE WHEN v_is_video THEN public.students.package_valid_until ELSE EXCLUDED.package_valid_until END,
-      video_package_active = CASE WHEN v_is_video THEN true ELSE public.students.video_package_active END,
-      username = EXCLUDED.username;
-  ELSE
-    INSERT INTO public.students (
-      id, name, email, whatsapp, role, package_tier, package_valid_until,
-      username, daily_questions_solved_today, total_questions_solved, last_active_date
-    )
-    VALUES (
-      v_student_id,
-      v_full_name,
-      v_email,
-      v_whatsapp,
-      'student',
-      CASE WHEN v_is_video THEN v_preserved_tier ELSE v_pkg_tier END,
-      CASE WHEN v_is_video THEN v_preserved_valid ELSE v_validity END,
-      v_username,
-      COALESCE(v_existing_student.daily_questions_solved_today, 0),
-      COALESCE(v_existing_student.total_questions_solved, 0),
-      to_char(NOW() AT TIME ZONE 'UTC', 'YYYY-MM-DD')
-    )
-    ON CONFLICT (id) DO UPDATE SET
-      name = EXCLUDED.name,
-      email = EXCLUDED.email,
-      whatsapp = EXCLUDED.whatsapp,
-      package_tier = CASE WHEN v_is_video THEN public.students.package_tier ELSE EXCLUDED.package_tier END,
-      package_valid_until = CASE WHEN v_is_video THEN public.students.package_valid_until ELSE EXCLUDED.package_valid_until END,
-      username = EXCLUDED.username;
-  END IF;
-
-  v_is_new_account := (
-    v_existing_student.id IS NULL
-    OR COALESCE(v_existing_student.package_valid_until, '') = 'pending'
-  );
-
-  -- Upsert login credentials for newly provisioned accounts (safe idempotent call)
-  IF v_is_new_account THEN
-    PERFORM public.upsert_student_credentials(
-      v_student_id,
-      COALESCE(v_nic, ''),
-      v_whatsapp,
-      v_username,
-      v_whatsapp
-    );
-  END IF;
-
-  v_order_id := COALESCE(v_existing_order.id, 'ord_ph_' || replace(gen_random_uuid()::TEXT, '-', ''));
 
   IF v_existing_order.id IS NOT NULL THEN
     UPDATE public.payment_orders
     SET
-      status = 'approved',
+      status = 'pending',
       payment_method = 'payhere',
-      auto_activated = true,
-      is_new_account = COALESCE(is_new_account, false) OR v_is_new_account,
-      approved_at = NOW(),
-      reviewed_at = NOW(),
-      assigned_username = v_username,
-      admin_notes = COALESCE(admin_notes, '') || ' [PAYHERE_METHOD][PAYHERE_AUTO_ACTIVATED]'
+      auto_activated = false,
+      transaction_id = COALESCE(NULLIF(v_txn_id, ''), transaction_id),
+      payhere_signature = COALESCE(v_md5sig, payhere_signature),
+      payhere_signature_verified = COALESCE(payhere_signature_verified, false) OR v_verified,
+      payhere_payment_id = COALESCE(NULLIF(v_txn_id, ''), payhere_payment_id),
+      payhere_status_code = COALESCE(p_status_code, v_notif.status_code, payhere_status_code, 2),
+      admin_notes = CASE
+        WHEN COALESCE(admin_notes, '') LIKE '%[PH_SIG:%' THEN admin_notes
+        ELSE trim(COALESCE(admin_notes, '') || ' ' || v_meta_tags)
+      END
     WHERE id = v_existing_order.id;
   ELSE
     INSERT INTO public.payment_orders (
       id, full_name, whatsapp, email, nic, city,
       package_tier, amount, payment_method, transaction_id,
-      status, auto_activated, is_new_account, submitted_at, approved_at, reviewed_at,
-      assigned_username, admin_notes
+      status, auto_activated, is_new_account, submitted_at,
+      payhere_signature, payhere_signature_verified, payhere_payment_id, payhere_status_code,
+      admin_notes
     )
     VALUES (
       v_order_id,
@@ -1234,39 +1063,81 @@ BEGIN
       v_amount,
       'payhere',
       v_txn_id,
-      'approved',
-      true,
-      v_is_new_account,
+      'pending',
+      false,
+      false,
       NOW(),
-      NOW(),
-      NOW(),
-      v_username,
-      '[PAYHERE_METHOD][PAYHERE_AUTO_ACTIVATED] Auto-activated via verified PayHere payment'
+      v_md5sig,
+      v_verified,
+      v_txn_id,
+      COALESCE(p_status_code, v_notif.status_code, 2),
+      v_meta_tags || ' PayHere payment verified — awaiting manual Admin approval'
     );
   END IF;
 
   IF v_intent.intent_token IS NOT NULL THEN
     UPDATE public.payhere_checkout_intents
-    SET status = 'activated', activated_order_id = v_order_id
+    SET activated_order_id = v_order_id
     WHERE intent_token = v_intent.intent_token;
   END IF;
 
   RETURN jsonb_build_object(
     'success', true,
-    'activated', true,
+    'verified', v_verified,
+    'activated', false,
+    'already_approved', false,
+    'pending_admin_approval', true,
     'order_id', v_order_id,
     'transaction_id', v_txn_id,
-    'student_id', v_student_id,
     'student_name', v_full_name,
-    'username', v_username,
     'whatsapp', v_whatsapp,
     'email', v_email,
     'amount', v_amount,
     'package_tier', v_pkg_tier,
-    'package_valid_until', CASE WHEN v_is_video THEN 'unlimited' ELSE v_validity END,
     'paid_at', NOW(),
-    'is_new_student', v_is_new_account,
-    'initial_password', CASE WHEN v_is_new_account THEN v_whatsapp ELSE NULL END
+    'md5sig', v_md5sig,
+    'md5sig_verified', v_verified
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.record_pending_payhere_order(TEXT, TEXT, TEXT, TEXT, BOOLEAN, INTEGER, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.record_pending_payhere_order(TEXT, TEXT, TEXT, TEXT, BOOLEAN, INTEGER, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC) TO anon, authenticated, service_role;
+
+-- Backwards-compatible wrapper that strictly enforces manual Admin approval (never auto-activates)
+CREATE OR REPLACE FUNCTION public.auto_activate_payhere_order(
+  p_order_id TEXT,
+  p_payment_id TEXT DEFAULT NULL,
+  p_intent_token TEXT DEFAULT NULL,
+  p_full_name TEXT DEFAULT NULL,
+  p_whatsapp TEXT DEFAULT NULL,
+  p_email TEXT DEFAULT NULL,
+  p_nic TEXT DEFAULT NULL,
+  p_city TEXT DEFAULT NULL,
+  p_package_tier TEXT DEFAULT NULL,
+  p_amount NUMERIC DEFAULT NULL,
+  p_admin_token TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  RETURN public.record_pending_payhere_order(
+    p_order_id,
+    p_payment_id,
+    p_intent_token,
+    NULL,
+    true,
+    2,
+    p_full_name,
+    p_whatsapp,
+    p_email,
+    p_nic,
+    p_city,
+    p_package_tier,
+    p_amount
   );
 END;
 $$;
@@ -1274,7 +1145,7 @@ $$;
 REVOKE ALL ON FUNCTION public.auto_activate_payhere_order(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.auto_activate_payhere_order(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, NUMERIC, TEXT) TO anon, authenticated, service_role;
 
--- 10D. Verify Checkout Intent when returning to /thankyou without query parameters
+-- 10D. Verify Checkout Intent when returning to /thankyou without query parameters (Manual Admin Approval)
 CREATE OR REPLACE FUNCTION public.verify_payhere_intent_status_and_activate(
   p_intent_token TEXT,
   p_whatsapp TEXT DEFAULT NULL,
@@ -1305,8 +1176,7 @@ BEGIN
     RETURN jsonb_build_object('success', false, 'activated', false, 'reason', 'INTENT_NOT_FOUND');
   END IF;
 
-  -- 1. If already activated by PayHere Notify webhook, return full verified receipt data
-  IF v_intent.status = 'activated' AND v_intent.activated_order_id IS NOT NULL THEN
+  IF v_intent.activated_order_id IS NOT NULL THEN
     SELECT * INTO v_order FROM public.payment_orders WHERE id = v_intent.activated_order_id LIMIT 1;
     IF FOUND AND v_order.status = 'approved' THEN
       SELECT * INTO v_student
@@ -1318,8 +1188,11 @@ BEGIN
 
       RETURN jsonb_build_object(
         'success', true,
+        'verified', true,
         'activated', true,
         'already_activated', true,
+        'already_approved', true,
+        'pending_admin_approval', false,
         'order_id', v_order.id,
         'transaction_id', v_order.transaction_id,
         'student_name', v_order.full_name,
@@ -1329,14 +1202,11 @@ BEGIN
         'amount', v_order.amount,
         'package_tier', v_order.package_tier,
         'package_valid_until', COALESCE(v_student.package_valid_until, 'unlimited'),
-        'paid_at', COALESCE(v_order.approved_at, v_order.submitted_at),
-        'is_new_student', COALESCE(v_order.is_new_account, false),
-        'initial_password', CASE WHEN COALESCE(v_order.is_new_account, false) THEN v_order.whatsapp ELSE NULL END
+        'paid_at', COALESCE(v_order.approved_at, v_order.submitted_at)
       );
     END IF;
   END IF;
 
-  -- 2. Look up any PayHere notification matching custom_1 OR customer phone/email after checkout start
   v_wa_digits := regexp_replace(COALESCE(NULLIF(trim(COALESCE(p_whatsapp, '')), ''), v_intent.whatsapp, ''), '\D', '', 'g');
 
   SELECT * INTO v_notif
@@ -1380,18 +1250,20 @@ BEGIN
   END IF;
 
   IF v_notif.status_code = 2 AND (v_notif.md5sig_verified = true OR COALESCE(v_notif.raw_payload->>'verified_via_api', '') = 'true') THEN
-    RETURN public.auto_activate_payhere_order(
+    RETURN public.record_pending_payhere_order(
       v_notif.order_id,
       v_notif.payment_id,
       v_intent.intent_token,
+      NULLIF(COALESCE(v_notif.raw_payload->>'md5sig', ''), ''),
+      true,
+      2,
       v_intent.full_name,
       v_intent.whatsapp,
       v_intent.email,
       v_intent.nic,
       v_intent.city,
       v_intent.package_tier,
-      v_intent.amount,
-      NULL
+      v_intent.amount
     );
   END IF;
 
