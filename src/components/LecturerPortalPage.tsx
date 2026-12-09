@@ -8,6 +8,7 @@ import {
   getSafeYouTubeEmbedUrl,
 } from '../utils/lecturerUtils';
 import { parsePayHereLinkOrCode } from '../utils/payhereUtils';
+import { getLegalPolicyDocument, type LegalPolicyKey } from '../data/legalPoliciesData';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -19,6 +20,7 @@ import {
   Clock,
   Eye,
   EyeOff,
+  FileText,
   GraduationCap,
   LayoutDashboard,
   Lock,
@@ -27,6 +29,7 @@ import {
   PlayCircle,
   RefreshCw,
   ShieldCheck,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
@@ -55,6 +58,7 @@ export const LecturerPortalPage: React.FC = () => {
     fetchLecturerDashboard,
     requestLecturerWithdrawal,
     markLecturerNotificationsRead,
+    legalPolicies,
     refreshData,
   } = useApp();
 
@@ -73,11 +77,16 @@ export const LecturerPortalPage: React.FC = () => {
   const [regWhatsapp, setRegWhatsapp] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPhotoUrl, setRegPhotoUrl] = useState('');
+  const [regPhotoDataUrl, setRegPhotoDataUrl] = useState('');
+  const [regPhotoError, setRegPhotoError] = useState('');
   const [regBio, setRegBio] = useState('');
   const [regBankName, setRegBankName] = useState('');
   const [regBankBranch, setRegBankBranch] = useState('');
   const [regBankHolder, setRegBankHolder] = useState('');
   const [regBankAccNo, setRegBankAccNo] = useState('');
+  const [regTermsAccepted, setRegTermsAccepted] = useState(false);
+  const [regPrivacyAccepted, setRegPrivacyAccepted] = useState(false);
+  const [legalPreviewKey, setLegalPreviewKey] = useState<'lecturer_terms' | 'lecturer_privacy' | null>(null);
   const [regSuccess, setRegSuccess] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
 
@@ -122,21 +131,75 @@ export const LecturerPortalPage: React.FC = () => {
     }
   };
 
+  const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setRegPhotoError('');
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setRegPhotoError('Please choose a valid image file (JPG, PNG, or WebP).');
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxSide = 480;
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          const ratio = Math.min(maxSide / width, maxSide / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setRegPhotoError('Could not process the selected image.');
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/jpeg', 0.85);
+        setRegPhotoDataUrl(compressed);
+        setRegPhotoUrl('');
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        URL.revokeObjectURL(objectUrl);
+        setRegPhotoError('Failed to process the uploaded photo.');
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      setRegPhotoError('Unable to read the selected image file.');
+    };
+    img.src = objectUrl;
+  };
+
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    if (!regTermsAccepted || !regPrivacyAccepted) {
+      setAuthError('Please read and accept both the Lecturer Terms & Conditions and the Lecturer Privacy Policy to continue.');
+      return;
+    }
     setIsRegistering(true);
     const res = await registerLecturer({
       fullName: regName,
       nicNumber: regNic,
       whatsapp: regWhatsapp,
       email: regEmail,
-      photoUrl: regPhotoUrl,
+      photoDataUrl: regPhotoDataUrl || undefined,
+      photoUrl: regPhotoUrl || undefined,
       bio: regBio,
       bankName: regBankName,
       bankBranch: regBankBranch,
       bankAccountHolder: regBankHolder,
       bankAccountNumber: regBankAccNo,
+      termsAccepted: regTermsAccepted,
+      privacyAccepted: regPrivacyAccepted,
     });
     setIsRegistering(false);
     if (!res.success) {
@@ -160,7 +223,10 @@ export const LecturerPortalPage: React.FC = () => {
 
   // ==================== UNAUTHENTICATED VIEW (/lecturer & /lecturer/register) ====================
   if (!isLecturerLoggedIn || !dashboard || !lecturer) {
-    const safeRegPhoto = getSafeMediaImageUrl(regPhotoUrl);
+    const safeRegPhoto = getSafeMediaImageUrl(regPhotoDataUrl || regPhotoUrl);
+    const previewPolicyDoc = legalPreviewKey
+      ? getLegalPolicyDocument(legalPreviewKey as LegalPolicyKey, 'en', legalPolicies)
+      : null;
     return (
       <div className="min-h-screen bg-slate-50 py-10 px-4 sm:px-6 lg:px-8">
         <div className="max-w-xl mx-auto space-y-6">
@@ -361,28 +427,55 @@ export const LecturerPortalPage: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Lecturer Photo URL (Optional)
+                  <label className="block font-bold text-slate-700 mb-1.5">
+                    Upload Profile Photo (Optional)
                   </label>
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
                     {safeRegPhoto ? (
                       <img
                         src={safeRegPhoto}
                         alt={regName || 'Lecturer preview'}
-                        className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
+                        className="w-14 h-14 rounded-xl object-cover border border-slate-300 shrink-0"
                       />
                     ) : (
-                      <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#092B63] font-black flex items-center justify-center shrink-0">
+                      <div className="w-14 h-14 rounded-xl bg-blue-100 text-[#092B63] font-black text-base flex items-center justify-center shrink-0">
                         {getNameInitials(regName)}
                       </div>
                     )}
-                    <input
-                      type="url"
-                      value={regPhotoUrl}
-                      onChange={(e) => setRegPhotoUrl(e.target.value)}
-                      placeholder="https://..."
-                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300"
-                    />
+                    <div className="flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#092B63] hover:bg-[#164B9B] text-white font-bold cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{regPhotoDataUrl ? 'Change Photo' : 'Choose Photo'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handlePhotoFileChange}
+                            className="sr-only"
+                          />
+                        </label>
+                        {regPhotoDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRegPhotoDataUrl('');
+                              setRegPhotoError('');
+                            }}
+                            className="px-3 py-2 rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-bold cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-500">
+                        {regPhotoDataUrl
+                          ? 'Photo uploaded and ready for submission.'
+                          : 'Upload a clear portrait photo (JPG, PNG, WebP).'}
+                      </p>
+                      {regPhotoError && (
+                        <p className="text-[11px] font-bold text-rose-700">{regPhotoError}</p>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -438,6 +531,78 @@ export const LecturerPortalPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Mandatory Lecturer Legal Agreements */}
+                <div className="p-3.5 rounded-2xl bg-blue-50/70 border border-blue-200 space-y-2.5">
+                  <div className="font-extrabold text-[#092B63] flex items-center gap-1.5">
+                    <FileText className="w-4 h-4" />
+                    <span>Lecturer Legal Agreements *</span>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer text-slate-800 leading-relaxed">
+                    <input
+                      type="checkbox"
+                      checked={regTermsAccepted}
+                      onChange={(e) => setRegTermsAccepted(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300"
+                    />
+                    <span>
+                      I have read and agree to the{' '}
+                      <button
+                        type="button"
+                        onClick={() => setLegalPreviewKey('lecturer_terms')}
+                        className="font-bold text-[#092B63] underline hover:text-[#164B9B] cursor-pointer"
+                      >
+                        Lecturer Terms &amp; Conditions
+                      </button>{' '}
+                      (
+                      <a
+                        href="/lecturer/terms"
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                          e.preventDefault();
+                          setActiveView('lecturer_terms');
+                        }}
+                        className="text-[11px] font-semibold text-blue-700 hover:underline"
+                      >
+                        open page
+                      </a>
+                      ).
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer text-slate-800 leading-relaxed">
+                    <input
+                      type="checkbox"
+                      checked={regPrivacyAccepted}
+                      onChange={(e) => setRegPrivacyAccepted(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300"
+                    />
+                    <span>
+                      I have read and agree to the{' '}
+                      <button
+                        type="button"
+                        onClick={() => setLegalPreviewKey('lecturer_privacy')}
+                        className="font-bold text-[#092B63] underline hover:text-[#164B9B] cursor-pointer"
+                      >
+                        Lecturer Privacy Policy
+                      </button>{' '}
+                      (
+                      <a
+                        href="/lecturer/privacy"
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                          e.preventDefault();
+                          setActiveView('lecturer_privacy');
+                        }}
+                        className="text-[11px] font-semibold text-blue-700 hover:underline"
+                      >
+                        open page
+                      </a>
+                      ).
+                    </span>
+                  </label>
+                </div>
+
                 <button
                   type="submit"
                   disabled={isRegistering}
@@ -460,6 +625,70 @@ export const LecturerPortalPage: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Clickable Legal Policy Preview Modal */}
+        {previewPolicyDoc && legalPreviewKey && (
+          <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="w-full max-w-2xl bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+              <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-blue-200">
+                    {previewPolicyDoc.brandTitle}
+                  </div>
+                  <h3 className="text-base font-black">{previewPolicyDoc.title}</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLegalPreviewKey(null)}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+                  aria-label="Close legal policy preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 overflow-y-auto space-y-5 text-xs text-slate-700 leading-relaxed">
+                <div className="text-[11px] font-semibold text-slate-500">
+                  {previewPolicyDoc.effectiveDateLabel}
+                </div>
+                {previewPolicyDoc.sections.map((sec) => (
+                  <div key={sec.id} className="space-y-2 border-b border-slate-100 pb-4 last:border-b-0">
+                    <h4 className="text-sm font-black text-slate-900">{sec.heading}</h4>
+                    {sec.paragraphs?.map((p, idx) => (
+                      <p key={idx}>{p}</p>
+                    ))}
+                    {sec.bullets && sec.bullets.length > 0 && (
+                      <ul className="list-disc pl-5 space-y-1">
+                        {sec.bullets.map((b, bIdx) => (
+                          <li key={bIdx}>{b}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="p-4 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setLegalPreviewKey(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (legalPreviewKey === 'lecturer_terms') setRegTermsAccepted(true);
+                    if (legalPreviewKey === 'lecturer_privacy') setRegPrivacyAccepted(true);
+                    setLegalPreviewKey(null);
+                  }}
+                  className="px-5 py-2 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black cursor-pointer"
+                >
+                  Accept &amp; Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

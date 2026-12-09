@@ -22,7 +22,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { supabase } from '../lib/supabase';
+import { callGateway } from '../utils/gatewayClient';
 import type { PublisherChatMessage, PublisherChatSession, PublisherProfile } from '../types';
 import {
   formatWhatsAppDirectUrl,
@@ -67,17 +67,16 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
     async (targetSessionId?: string | null) => {
       const sid = targetSessionId !== undefined ? targetSessionId : selectedId;
       try {
-        const { data, error } = await supabase.rpc('admin_list_publisher_chats', {
-          p_admin_username: adminActor,
-          p_session_id: sid || null,
-        });
-        if (error) return;
-        const res = data as {
+        const gw = await callGateway<{
           success?: boolean;
           sessions?: PublisherChatSession[];
           messages?: PublisherChatMessage[];
           totalUnread?: number;
-        } | null;
+        }>('pub_chat_admin_list', {
+          sessionId: sid || null,
+        });
+        if (!gw.ok || !gw.data) return;
+        const res = gw.data;
 
         if (!res?.success) return;
         const nextSessions = Array.isArray(res.sessions) ? res.sessions : [];
@@ -89,12 +88,10 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
         } else if (nextSessions.length > 0) {
           const firstId = nextSessions[0].id;
           setSelectedId(firstId);
-          const { data: msgRes } = await supabase.rpc('admin_list_publisher_chats', {
-            p_admin_username: adminActor,
-            p_session_id: firstId,
+          const msgGw = await callGateway<{ messages?: PublisherChatMessage[] }>('pub_chat_admin_list', {
+            sessionId: firstId,
           });
-          const typedMsg = msgRes as { messages?: PublisherChatMessage[] } | null;
-          setMessages(Array.isArray(typedMsg?.messages) ? typedMsg!.messages! : []);
+          setMessages(Array.isArray(msgGw.data?.messages) ? msgGw.data!.messages! : []);
         } else {
           setMessages([]);
         }
@@ -102,7 +99,7 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
         setIsLoading(false);
       }
     },
-    [adminActor, onUnreadCountChange, selectedId]
+    [onUnreadCountChange, selectedId]
   );
 
   useEffect(() => {
@@ -110,34 +107,33 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
   }, [loadChats]);
 
   useEffect(() => {
-    const channel = supabase
-      .channel('eps-admin-publisher-chat-signals')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publisher_chat_signals' },
-        () => {
-          void loadChats(selectedId);
-        }
-      )
-      .subscribe();
-
     const timer = window.setInterval(() => {
       void loadChats(selectedId);
     }, 10000);
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadChats(selectedId);
+      }
+    };
+    const onFocus = () => {
+      void loadChats(selectedId);
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+
     return () => {
-      supabase.removeChannel(channel);
       window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
     };
   }, [loadChats, selectedId]);
 
   const handleSelectSession = async (s: PublisherChatSession) => {
     setSelectedId(s.id);
     if (s.unreadForAdmin > 0) {
-      await supabase.rpc('admin_mark_publisher_chat_read', {
-        p_session_id: s.id,
-        p_admin_username: adminActor,
-      });
+      await callGateway('pub_chat_admin_mark_read', { sessionId: s.id }).catch(() => {});
     }
     await loadChats(s.id);
     window.setTimeout(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
@@ -175,17 +171,16 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
         });
       }
 
-      const { data, error } = await supabase.rpc('admin_send_publisher_chat_reply', {
-        p_session_id: selectedId,
-        p_message: msg,
-        p_attachment_name: attachmentPayload?.attachmentName || null,
-        p_attachment_type: attachmentPayload?.attachmentType || null,
-        p_attachment_data: attachmentPayload?.attachmentData || null,
-        p_admin_username: adminActor,
+      const gw = await callGateway<{ success?: boolean; error?: string }>('pub_chat_admin_send', {
+        sessionId: selectedId,
+        message: msg,
+        attachmentName: attachmentPayload?.attachmentName || null,
+        attachmentType: attachmentPayload?.attachmentType || null,
+        attachmentData: attachmentPayload?.attachmentData || null,
       });
 
-      if (error || !(data as { success?: boolean })?.success) {
-        setNotification((data as { error?: string })?.error || error?.message || 'පිළිතුර යැවීම අසාර්ථකයි.');
+      if (!gw.ok || !gw.data?.success) {
+        setNotification(gw.data?.error || gw.error || 'පිළිතුර යැවීම අසාර්ථකයි.');
         return;
       }
 
@@ -199,10 +194,7 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
   };
 
   const handleEndSession = async (sid: string) => {
-    await supabase.rpc('admin_end_publisher_chat_session', {
-      p_session_id: sid,
-      p_admin_username: adminActor,
-    });
+    await callGateway('pub_chat_admin_end', { sessionId: sid }).catch(() => {});
     await loadChats(sid);
     setNotification('Partner Live Chat සැසිය අවසන් කරන ලදී.');
   };
@@ -249,7 +241,7 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
                   type="button"
                   onClick={() => void handleSelectSession(s)}
                   className={`w-full text-left p-4 transition-colors cursor-pointer space-y-1.5 ${
-                    isSelected ? 'bg-blue-50/80 border-l-4 border-l-[#092B63]' : 'hover:bg-slate-50'
+                    isSelected ? 'bg-blue-50/90 ring-1 ring-inset ring-[#092B63]/25' : 'hover:bg-slate-50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">

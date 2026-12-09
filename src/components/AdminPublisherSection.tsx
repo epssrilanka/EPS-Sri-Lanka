@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { supabase } from '../lib/supabase';
+import { callGateway } from '../utils/gatewayClient';
 import {
   CheckoutPackageSelection,
   PublisherCommissionBase,
@@ -257,33 +257,30 @@ export const AdminPublisherSection: React.FC = () => {
     void loadData();
   }, [loadData]);
 
-  // Keep Partner Live Chat unread badge updated in background
+  // Keep Partner Live Chat unread badge updated via gateway polling
   useEffect(() => {
     const refreshChatUnread = async () => {
       try {
-        const { data } = await supabase.rpc('admin_list_publisher_chats', {
-          p_admin_username: currentUser?.username || 'admin',
-          p_session_id: null,
-        });
-        const res = data as { success?: boolean; totalUnread?: number } | null;
-        if (res?.success) {
-          setChatUnreadCount(Number(res.totalUnread || 0));
+        const gw = await callGateway<{ success?: boolean; totalUnread?: number }>(
+          'pub_chat_admin_list',
+          { sessionId: null }
+        );
+        if (gw.ok && gw.data?.success) {
+          setChatUnreadCount(Number(gw.data.totalUnread || 0));
         }
       } catch {}
     };
     void refreshChatUnread();
-    const channel = supabase
-      .channel('eps-admin-pub-badge')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publisher_chat_signals' },
-        () => {
-          void refreshChatUnread();
-        }
-      )
-      .subscribe();
+    const timer = window.setInterval(() => {
+      void refreshChatUnread();
+    }, 15000);
+    const onFocus = () => {
+      void refreshChatUnread();
+    };
+    window.addEventListener('focus', onFocus);
     return () => {
-      supabase.removeChannel(channel);
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
     };
   }, [currentUser?.username]);
 

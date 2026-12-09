@@ -37,6 +37,9 @@ export interface User {
   role: UserRole;
   packageTier: PackageTier;
   packageValidUntil?: string; // ISO date or 'unlimited'
+  isActive?: boolean;
+  approvalStatus?: 'pending' | 'approved' | 'rejected';
+  activatedAt?: string;
   videoPackageActive?: boolean;
   avatar?: string;
   username?: string;
@@ -115,6 +118,7 @@ export interface ExamAttempt {
 
 export interface PaymentOrder {
   id: string;
+  studentId?: string;
   fullName: string;
   whatsapp: string;
   email: string;
@@ -621,6 +625,10 @@ export interface LecturerProfile {
   commissionPercent: number; // e.g., 70 means Lecturer gets 70% of net after gateway fee
   isActive: boolean;
   approvalStatus: LecturerApprovalStatus;
+  termsAccepted?: boolean;
+  privacyAccepted?: boolean;
+  termsAcceptedAt?: string;
+  approvalNote?: string;
   createdAt: string;
   updatedAt?: string;
 }

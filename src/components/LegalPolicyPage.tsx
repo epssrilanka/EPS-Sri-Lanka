@@ -3,6 +3,7 @@ import { ArrowLeft, Globe, Mail, MapPin, Phone, ExternalLink } from 'lucide-reac
 import { useApp } from '../context/AppContext';
 import {
   getLegalPolicyDocument,
+  LECTURER_LEGAL_POLICY_LINKS,
   LEGAL_POLICY_LINKS,
   PUBLISHER_LEGAL_POLICY_LINKS,
   type LegalLanguage,
@@ -34,7 +35,12 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
 
   const doc = getLegalPolicyDocument(policyKey, language, legalPolicies);
   const isPublisherPolicy = policyKey === 'publisher_terms' || policyKey === 'publisher_privacy';
-  const navLinks = isPublisherPolicy ? PUBLISHER_LEGAL_POLICY_LINKS : LEGAL_POLICY_LINKS;
+  const isLecturerPolicy = policyKey === 'lecturer_terms' || policyKey === 'lecturer_privacy';
+  const navLinks = isPublisherPolicy
+    ? PUBLISHER_LEGAL_POLICY_LINKS
+    : isLecturerPolicy
+    ? LECTURER_LEGAL_POLICY_LINKS
+    : LEGAL_POLICY_LINKS;
 
   useEffect(() => {
     const prevTitle = document.title;
@@ -46,6 +52,8 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
 
   const homePath = isPublisherPolicy
     ? '/publisher'
+    : isLecturerPolicy
+    ? '/lecturer/register'
     : currentUser?.role === 'student'
     ? '/dashboard'
     : '/';
@@ -53,6 +61,10 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
     e.preventDefault();
     if (isPublisherPolicy) {
       setActiveView('publisher');
+      return;
+    }
+    if (isLecturerPolicy) {
+      setActiveView('lecturer_register');
       return;
     }
     setActiveView(
@@ -114,6 +126,8 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
                   ? language === 'si'
                     ? 'පබ්ලිෂර් පුවරුවට ආපසු'
                     : 'Back to Publisher Portal'
+                  : isLecturerPolicy
+                  ? 'Back to Lecturer Registration'
                   : language === 'si'
                   ? currentUser?.role === 'student'
                     ? 'Dashboard වෙත ආපසු'

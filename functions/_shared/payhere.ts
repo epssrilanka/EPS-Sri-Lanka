@@ -16,23 +16,36 @@ export interface PayHereCfContext {
   env?: PayHereEnv;
 }
 
-const DEFAULT_SUPABASE_URL = 'https://nouuxmyguxacbovetdwf.supabase.co';
-const DEFAULT_SUPABASE_ANON_KEY =
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+function readRuntimeEnv(key: string): string {
+  if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
+    return process.env[key]!.trim();
+  }
+  return '';
+}
+
+function getPayHereEnvValue(env: PayHereEnv = {}, key: keyof PayHereEnv): string {
+  const direct = env[key];
+  if (typeof direct === 'string' && direct.trim()) {
+    return direct.trim();
+  }
+  return readRuntimeEnv(String(key));
+}
 
 function getSupabaseConfig(env: PayHereEnv = {}) {
-  const sbUrl = (env.VITE_SUPABASE_URL || env.SUPABASE_URL || DEFAULT_SUPABASE_URL).replace(/\/+$/, '');
+  const sbUrl = (
+    getPayHereEnvValue(env, 'SUPABASE_URL') ||
+    getPayHereEnvValue(env, 'VITE_SUPABASE_URL')
+  ).replace(/\/+$/, '');
   const sbKey = (
-    env.SUPABASE_SERVICE_ROLE_KEY ||
-    env.VITE_SUPABASE_ANON_KEY ||
-    env.SUPABASE_ANON_KEY ||
-    DEFAULT_SUPABASE_ANON_KEY
+    getPayHereEnvValue(env, 'SUPABASE_SERVICE_ROLE_KEY') ||
+    getPayHereEnvValue(env, 'SUPABASE_ANON_KEY') ||
+    getPayHereEnvValue(env, 'VITE_SUPABASE_ANON_KEY')
   ).trim();
   return { sbUrl, sbKey };
 }
 
 function getPayHereApiBaseUrl(env: PayHereEnv = {}): string {
-  const mode = (env.PAYHERE_ENV || '').trim().toLowerCase();
+  const mode = getPayHereEnvValue(env, 'PAYHERE_ENV').toLowerCase();
   return mode === 'sandbox' ? 'https://sandbox.payhere.lk' : 'https://www.payhere.lk';
 }
 
@@ -52,12 +65,12 @@ async function getPayHereMerchantAccessToken(env: PayHereEnv): Promise<{
   token?: string;
   error?: string;
 }> {
-  const appId = (env.PAYHERE_APP_ID || '').trim();
-  const appSecret = (env.PAYHERE_APP_SECRET || '').trim();
+  const appId = getPayHereEnvValue(env, 'PAYHERE_APP_ID');
+  const appSecret = getPayHereEnvValue(env, 'PAYHERE_APP_SECRET');
   if (!appId || !appSecret) {
     return {
       ok: false,
-      error: 'PAYHERE_APP_ID හෝ PAYHERE_APP_SECRET Cloudflare Pages Environment Variables හි සකසා නොමැත.',
+      error: 'PAYHERE_APP_ID හෝ PAYHERE_APP_SECRET server environment (.env) හි සකසා නොමැත.',
     };
   }
 
@@ -114,6 +127,9 @@ async function callSupabaseRpc(
   body: Record<string, unknown>
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
   const { sbUrl, sbKey } = getSupabaseConfig(env);
+  if (!sbUrl || !sbKey) {
+    return { ok: false, status: 503, data: null };
+  }
   try {
     const res = await fetch(`${sbUrl}/rest/v1/rpc/${rpcName}`, {
       method: 'POST',
@@ -137,6 +153,9 @@ async function supabaseRestFetch(
   init: RequestInit = {}
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
   const { sbUrl, sbKey } = getSupabaseConfig(env);
+  if (!sbUrl || !sbKey) {
+    return { ok: false, status: 503, data: null };
+  }
   try {
     const headers: Record<string, string> = {
       apikey: sbKey,
@@ -528,7 +547,7 @@ export async function processPayHereNotification(
     };
   }
 
-  const merchantSecret = (env.PAYHERE_MERCHANT_SECRET || '').trim();
+  const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET');
   let md5sigVerified = false;
 
   if (merchantSecret) {
@@ -743,7 +762,7 @@ export async function verifyPayHerePaymentAndActivate(
   let apiPaymentRecord: Record<string, unknown> | null = null;
 
   // 1. Check live PayHere Retrieval API if App ID & Secret are configured
-  if ((env.PAYHERE_APP_ID || '').trim() && (env.PAYHERE_APP_SECRET || '').trim()) {
+  if (getPayHereEnvValue(env, 'PAYHERE_APP_ID') && getPayHereEnvValue(env, 'PAYHERE_APP_SECRET')) {
     const tokenRes = await getPayHereMerchantAccessToken(env);
     if (tokenRes.ok && tokenRes.token) {
       const baseUrl = getPayHereApiBaseUrl(env);
@@ -798,7 +817,7 @@ export async function verifyPayHerePaymentAndActivate(
                 ? (matched.customer as Record<string, unknown>)
                 : {};
             await callSupabaseRpc(env, 'record_payhere_notification', {
-              p_merchant_id: env.PAYHERE_MERCHANT_ID || null,
+              p_merchant_id: getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID') || null,
               p_order_id: String(matched.order_id || lookupId),
               p_payment_id: matchedPayId || null,
               p_payhere_amount: Number.isFinite(matchedAmount) && matchedAmount > 0 ? matchedAmount : amount,
@@ -954,8 +973,8 @@ export async function createPayHereCheckoutSession(
   rawBody: Record<string, unknown>,
   env: PayHereEnv = {}
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const merchantId = (env.PAYHERE_MERCHANT_ID || '').trim();
-  const merchantSecret = (env.PAYHERE_MERCHANT_SECRET || '').trim();
+  const merchantId = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID');
+  const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET');
 
   if (!merchantId || !merchantSecret) {
     return {
@@ -1147,13 +1166,13 @@ export async function handleAdminPayHereMerchantApi(
       body: {
         ok: true,
         admin: verifyAdminData.admin_username || 'admin',
-        environment: (env.PAYHERE_ENV || 'live').toLowerCase() === 'sandbox' ? 'sandbox' : 'live',
+        environment: (getPayHereEnvValue(env, 'PAYHERE_ENV') || 'live').toLowerCase() === 'sandbox' ? 'sandbox' : 'live',
         configured: {
-          merchantId: Boolean((env.PAYHERE_MERCHANT_ID || '').trim()),
-          merchantSecret: Boolean((env.PAYHERE_MERCHANT_SECRET || '').trim()),
-          appId: Boolean((env.PAYHERE_APP_ID || '').trim()),
-          appSecret: Boolean((env.PAYHERE_APP_SECRET || '').trim()),
-          serviceRoleKey: Boolean((env.SUPABASE_SERVICE_ROLE_KEY || '').trim()),
+          merchantId: Boolean(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID')),
+          merchantSecret: Boolean(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET')),
+          appId: Boolean(getPayHereEnvValue(env, 'PAYHERE_APP_ID')),
+          appSecret: Boolean(getPayHereEnvValue(env, 'PAYHERE_APP_SECRET')),
+          serviceRoleKey: Boolean(getPayHereEnvValue(env, 'SUPABASE_SERVICE_ROLE_KEY')),
         },
         permissions: [
           'Payment Retrieval API',
@@ -1202,7 +1221,7 @@ export async function handleAdminPayHereMerchantApi(
         const matchedPayId = String(received.payment_id || '');
         const matchedAmt = Number(received.amount ?? 0);
         await callSupabaseRpc(env, 'record_payhere_notification', {
-          p_merchant_id: env.PAYHERE_MERCHANT_ID || null,
+          p_merchant_id: getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID') || null,
           p_order_id: String(received.order_id || orderId),
           p_payment_id: matchedPayId || null,
           p_payhere_amount: Number.isFinite(matchedAmt) ? matchedAmt : null,

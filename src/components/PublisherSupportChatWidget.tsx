@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { supabase } from '../lib/supabase';
+import { callGateway } from '../utils/gatewayClient';
 import type { PublisherChatMessage, PublisherChatSession } from '../types';
 import { playSupportAlertChime } from '../utils/browserNotifications';
 import {
@@ -108,10 +108,10 @@ export const PublisherSupportChatWidget: React.FC = () => {
       const pubToken = isPublisherLoggedIn ? getPublisherAuthToken() : null;
       if (!sid || (!pubToken && !cTok)) return;
       try {
-        await supabase.rpc('mark_publisher_chat_read', {
-          p_session_id: sid,
-          p_publisher_token: pubToken || null,
-          p_chat_token: cTok || null,
+        await callGateway('pub_chat_mark_read', {
+          sessionId: sid,
+          publisherToken: pubToken || null,
+          chatToken: cTok || null,
         });
       } catch {}
     },
@@ -138,47 +138,47 @@ export const PublisherSupportChatWidget: React.FC = () => {
         setIsOpening(true);
         setChatError('');
         try {
-          const { data, error } = await supabase.rpc('open_publisher_chat_session', {
-            p_publisher_token: pubToken || null,
-            p_name: '',
-            p_email: '',
-            p_whatsapp: '',
-            p_existing_chat_token: pubToken ? null : existingTok || null,
-          });
-
-          if (error) {
-            setChatError(error.message || 'Unable to connect to Partner Support.');
-            return null;
-          }
-
-          const res = data as {
+          const gw = await callGateway<{
             success?: boolean;
             error?: string;
             chatToken?: string;
             session?: PublisherChatSession;
             messages?: PublisherChatMessage[];
-          } | null;
+          }>('pub_chat_open_session', {
+            publisherToken: pubToken || null,
+            name: '',
+            email: '',
+            whatsapp: '',
+            chatToken: pubToken ? null : existingTok || null,
+          });
+
+          if (!gw.ok) {
+            setChatError(gw.error || 'Unable to connect to Partner Support.');
+            return null;
+          }
+
+          const res = gw.data;
 
           if (!res?.success || !res.session) {
             // If a stale existing chat token failed, retry cleanly once as a fresh direct session
             if (existingTok && !opts?.forceNew) {
               clearPersistedPublisherChat();
               setChatToken('');
-              const retry = await supabase.rpc('open_publisher_chat_session', {
-                p_publisher_token: pubToken || null,
-                p_name: '',
-                p_email: '',
-                p_whatsapp: '',
-                p_existing_chat_token: null,
-              });
-              const retryRes = retry.data as {
+              const retry = await callGateway<{
                 success?: boolean;
                 error?: string;
                 chatToken?: string;
                 session?: PublisherChatSession;
                 messages?: PublisherChatMessage[];
-              } | null;
-              if (!retry.error && retryRes?.success && retryRes.session) {
+              }>('pub_chat_open_session', {
+                publisherToken: pubToken || null,
+                name: '',
+                email: '',
+                whatsapp: '',
+                chatToken: null,
+              });
+              const retryRes = retry.data;
+              if (retry.ok && retryRes?.success && retryRes.session) {
                 const freshTok = retryRes.chatToken || '';
                 setSession(retryRes.session);
                 setMessages(Array.isArray(retryRes.messages) ? retryRes.messages : []);
@@ -234,17 +234,17 @@ export const PublisherSupportChatWidget: React.FC = () => {
       if (!pubToken && !tok) return;
 
       try {
-        const { data, error } = await supabase.rpc('get_publisher_chat_snapshot', {
-          p_session_id: sid,
-          p_publisher_token: pubToken || null,
-          p_chat_token: tok || null,
-        });
-        if (error) return;
-        const res = data as {
+        const gw = await callGateway<{
           success?: boolean;
           session?: PublisherChatSession;
           messages?: PublisherChatMessage[];
-        } | null;
+        }>('pub_chat_snapshot', {
+          sessionId: sid,
+          publisherToken: pubToken || null,
+          chatToken: tok || null,
+        });
+        if (!gw.ok || !gw.data) return;
+        const res = gw.data;
         if (!res?.success || !res.session) return;
 
         const nextUnread = res.session.unreadForPublisher || 0;
@@ -290,40 +290,29 @@ export const PublisherSupportChatWidget: React.FC = () => {
     }
   }, [isOpen, isOpening, openOrResumeSession, session]);
 
-  // Real-time push on non-PII publisher_chat_signals + 10s fallback polling
+  // Gateway polling + visibility/focus refresh
   useEffect(() => {
     if (!session?.id) return;
-    const channel = supabase
-      .channel(`eps-pub-chat-${session.id}`)
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'publisher_chat_signals',
-          filter: `session_id=eq.${session.id}`,
-        },
-        () => {
-          void refreshSnapshot();
-        }
-      )
-      .subscribe();
 
     const interval = window.setInterval(() => {
       void refreshSnapshot();
-    }, 10000);
+    }, 8000);
 
     const onVis = () => {
       if (document.visibilityState === 'visible') {
         void refreshSnapshot();
       }
     };
+    const onFocus = () => {
+      void refreshSnapshot();
+    };
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onFocus);
 
     return () => {
-      supabase.removeChannel(channel);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onFocus);
     };
   }, [refreshSnapshot, session?.id]);
 
@@ -383,20 +372,18 @@ export const PublisherSupportChatWidget: React.FC = () => {
         });
       }
 
-      const { data, error } = await supabase.rpc('send_publisher_chat_message', {
-        p_session_id: activeSessionId,
-        p_message: text,
-        p_attachment_name: attachmentPayload?.attachmentName || null,
-        p_attachment_type: attachmentPayload?.attachmentType || null,
-        p_attachment_data: attachmentPayload?.attachmentData || null,
-        p_publisher_token: pubToken || null,
-        p_chat_token: activeChatTok || null,
+      const gw = await callGateway<{ success?: boolean; error?: string }>('pub_chat_send', {
+        sessionId: activeSessionId,
+        message: text,
+        attachmentName: attachmentPayload?.attachmentName || null,
+        attachmentType: attachmentPayload?.attachmentType || null,
+        attachmentData: attachmentPayload?.attachmentData || null,
+        publisherToken: pubToken || null,
+        chatToken: activeChatTok || null,
       });
 
-      if (error || !(data as { success?: boolean })?.success) {
-        setChatError(
-          (data as { error?: string })?.error || error?.message || 'Failed to send message.'
-        );
+      if (!gw.ok || !gw.data?.success) {
+        setChatError(gw.data?.error || gw.error || 'Failed to send message.');
         return;
       }
 

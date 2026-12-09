@@ -38,11 +38,18 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL || 'https://nouuxmyguxacbovetdwf.supabase.co';
-const SUPABASE_KEY =
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+function getSupabaseUrl(): string {
+  return (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+}
+
+function getSupabaseKey(): string {
+  return (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+}
 
 const LOOKUP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const TTS_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -53,9 +60,10 @@ const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 function sbHeaders(extra?: Record<string, string>): Record<string, string> {
+  const key = getSupabaseKey();
   return {
-    apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
+    apikey: key,
+    Authorization: `Bearer ${key}`,
     'Content-Type': 'application/json',
     ...extra,
   };
@@ -130,12 +138,15 @@ export function attachDictionaryServer(app: express.Application) {
   }
 
   async function fetchAllSupabaseDictionaryWords(): Promise<Array<Record<string, unknown>>> {
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
+    if (!sbUrl || !sbKey) return [];
     const PAGE_SIZE = 1000;
     const allRows: Array<Record<string, unknown>> = [];
     let offset = 0;
     while (true) {
       const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/dictionary_words?select=*&order=id.asc&limit=${PAGE_SIZE}&offset=${offset}`,
+        `${sbUrl}/rest/v1/dictionary_words?select=*&order=id.asc&limit=${PAGE_SIZE}&offset=${offset}`,
         { headers: sbHeaders() }
       );
       if (!res.ok) break;
@@ -149,16 +160,19 @@ export function attachDictionaryServer(app: express.Application) {
   }
 
   async function hydrateDictionaryFromSupabase() {
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
+    if (!sbUrl || !sbKey) return;
     try {
       const [dbRows, catsRes, trendRes, quotaRes] = await Promise.all([
         fetchAllSupabaseDictionaryWords(),
-        fetch(`${SUPABASE_URL}/rest/v1/dictionary_categories?select=name`, {
+        fetch(`${sbUrl}/rest/v1/dictionary_categories?select=name`, {
           headers: sbHeaders(),
         }),
-        fetch(`${SUPABASE_URL}/rest/v1/notification_ads?select=id,message&id=eq.dict_trending_counts&limit=1`, {
+        fetch(`${sbUrl}/rest/v1/notification_ads?select=id,message&id=eq.dict_trending_counts&limit=1`, {
           headers: sbHeaders(),
         }),
-        fetch(`${SUPABASE_URL}/rest/v1/notification_ads?select=id,message&id=eq.eps_dict_device_usage&limit=1`, {
+        fetch(`${sbUrl}/rest/v1/notification_ads?select=id,message&id=eq.eps_dict_device_usage&limit=1`, {
           headers: sbHeaders(),
         }),
       ]);
@@ -301,12 +315,15 @@ export function attachDictionaryServer(app: express.Application) {
   }
 
   function scheduleTrendingFlush() {
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
+    if (!sbUrl || !sbKey) return;
     if (trendingFlushTimer) clearTimeout(trendingFlushTimer);
     trendingFlushTimer = setTimeout(() => {
       const topToStore = Array.from(trendingMap.values())
         .sort((a, b) => b.searchCount - a.searchCount)
         .slice(0, 80);
-      fetch(`${SUPABASE_URL}/rest/v1/notification_ads`, {
+      fetch(`${sbUrl}/rest/v1/notification_ads`, {
         method: 'POST',
         headers: { ...sbHeaders(), Prefer: 'resolution=merge-duplicates,return=minimal' },
         body: JSON.stringify({
@@ -336,11 +353,14 @@ export function attachDictionaryServer(app: express.Application) {
   }
 
   function scheduleDeviceQuotaFlush() {
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
+    if (!sbUrl || !sbKey) return;
     if (deviceQuotaFlushTimer) clearTimeout(deviceQuotaFlushTimer);
     deviceQuotaFlushTimer = setTimeout(() => {
       ensureDeviceQuotaDate();
       const entries = Array.from(deviceDailyWords.entries()).slice(-500);
-      fetch(`${SUPABASE_URL}/rest/v1/notification_ads`, {
+      fetch(`${sbUrl}/rest/v1/notification_ads`, {
         method: 'POST',
         headers: { ...sbHeaders(), Prefer: 'resolution=merge-duplicates,return=minimal' },
         body: JSON.stringify({
@@ -435,6 +455,10 @@ export function attachDictionaryServer(app: express.Application) {
     const existing = dbWordsByKorean.get(kKey);
     if (existing) return existing;
 
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
+    if (!sbUrl || !sbKey) return null;
+
     const inFlight = pendingDbSaves.get(kKey);
     if (inFlight) return inFlight;
 
@@ -443,7 +467,7 @@ export function attachDictionaryServer(app: express.Application) {
         // Double-check Supabase in case the word was inserted recently before/after startup
         try {
           const checkRes = await fetch(
-            `${SUPABASE_URL}/rest/v1/dictionary_words?select=*&korean=eq.${encodeURIComponent(cleanKorean)}&limit=1`,
+            `${sbUrl}/rest/v1/dictionary_words?select=*&korean=eq.${encodeURIComponent(cleanKorean)}&limit=1`,
             { headers: sbHeaders(), signal: AbortSignal.timeout(3000) }
           );
           if (checkRes.ok) {
@@ -475,7 +499,7 @@ export function attachDictionaryServer(app: express.Application) {
 
         const resolvedCategory = entry.category || classifyDictionaryCategory(cleanKorean, cleanSinhala, cleanEnglish);
         if (!knownCategories.has(resolvedCategory)) {
-          const catRes = await fetch(`${SUPABASE_URL}/rest/v1/dictionary_categories`, {
+          const catRes = await fetch(`${sbUrl}/rest/v1/dictionary_categories`, {
             method: 'POST',
             headers: { ...sbHeaders(), Prefer: 'resolution=ignore-duplicates,return=minimal' },
             body: JSON.stringify({ name: resolvedCategory }),
@@ -499,7 +523,7 @@ export function attachDictionaryServer(app: express.Application) {
           dateAdded: new Date().toISOString().split('T')[0],
         };
 
-        const insertRes = await fetch(`${SUPABASE_URL}/rest/v1/dictionary_words`, {
+        const insertRes = await fetch(`${sbUrl}/rest/v1/dictionary_words`, {
           method: 'POST',
           headers: { ...sbHeaders(), Prefer: 'resolution=merge-duplicates,return=representation' },
           body: JSON.stringify({

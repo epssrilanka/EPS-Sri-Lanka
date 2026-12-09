@@ -1,4 +1,4 @@
-import { supabase } from '../lib/supabase';
+import { callGateway } from './gatewayClient';
 
 export interface PreparedAttachment {
   attachmentName: string;
@@ -71,7 +71,8 @@ function compressImageFile(file: File): Promise<string> {
 export async function prepareSupportAttachment(file: File): Promise<PreparedAttachment> {
   const lowerName = (file.name || '').toLowerCase();
   const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
-  const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lowerName);
+  const isImage =
+    file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(lowerName);
 
   if (!isPdf && !isImage) {
     throw new Error('කරුණාකර PDF ගොනුවක් හෝ Screenshot / ඡායාරූපයක් (JPG, PNG, WebP) පමණක් තෝරන්න.');
@@ -119,42 +120,10 @@ export function extractPaymentSlipsStoragePath(urlOrPath?: string | null): strin
   if (publicMatch?.[1]) {
     return decodeURIComponent(publicMatch[1].split('?')[0]);
   }
-  if (/^(slips|support-tickets|live-chat)\//.test(trimmed)) {
+  if (/^(slips|support-tickets|live-chat|lecturer-photos)\//.test(trimmed)) {
     return trimmed.split('?')[0];
   }
   return null;
-}
-
-function dataUrlToBlob(dataUrl: string, fallbackType?: string): { blob: Blob; contentType: string } {
-  const match = dataUrl.match(/^data:([^;]+);base64,(.*)$/);
-  if (!match) {
-    throw new Error('වලංගු නොවන ගොනු දත්ත ආකෘතියකි.');
-  }
-  const contentType = match[1] || fallbackType || 'application/octet-stream';
-  const binary = atob(match[2]);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return { blob: new Blob([bytes], { type: contentType }), contentType };
-}
-
-function buildSafeStorageFileName(rawName: string, contentType: string): string {
-  const extFromMime =
-    contentType === 'application/pdf'
-      ? 'pdf'
-      : contentType === 'image/png'
-      ? 'png'
-      : contentType === 'image/webp'
-      ? 'webp'
-      : 'jpg';
-  const cleanBase = (rawName || 'attachment')
-    .replace(/\.[^/.]+$/, '')
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '')
-    .slice(0, 48);
-  return `${cleanBase || 'file'}.${extFromMime}`;
 }
 
 export async function uploadSupportAttachmentToStorage(params: {
@@ -170,51 +139,42 @@ export async function uploadSupportAttachmentToStorage(params: {
     return prepared;
   }
 
-  const { blob, contentType } = dataUrlToBlob(prepared.attachmentData, prepared.attachmentType);
-  const safeEntity = entityId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const safeFile = buildSafeStorageFileName(prepared.attachmentName, contentType);
-  const storagePath = `${folder}/${safeEntity}_${Date.now()}_${safeFile}`;
+  const res = await callGateway<{
+    attachmentName?: string;
+    attachmentType?: string;
+    attachmentData?: string;
+  }>('upload_support_attachment', {
+    folder,
+    entityId,
+    attachmentName: prepared.attachmentName,
+    attachmentType: prepared.attachmentType,
+    attachmentData: prepared.attachmentData,
+  });
 
-  const { error } = await supabase.storage
-    .from(SUPPORT_ATTACHMENTS_BUCKET)
-    .upload(storagePath, blob, {
-      contentType,
-      cacheControl: '3600',
-      upsert: true,
-    });
-
-  if (error) {
-    throw new Error(`ගොනුව Supabase Storage වෙත උඩුගත කිරීම අසාර්ථකයි: ${error.message}`);
-  }
-
-  const { data } = supabase.storage.from(SUPPORT_ATTACHMENTS_BUCKET).getPublicUrl(storagePath);
-  if (!data?.publicUrl) {
-    throw new Error('Supabase Storage URL ලබාගැනීමට නොහැකි විය.');
+  if (!res.ok) {
+    throw new Error(res.error || 'ගොනුව උඩුගත කිරීම අසාර්ථකයි.');
   }
 
   return {
-    attachmentName: prepared.attachmentName,
-    attachmentType: contentType,
-    attachmentData: data.publicUrl,
+    attachmentName: res.attachmentName || prepared.attachmentName,
+    attachmentType: res.attachmentType || prepared.attachmentType,
+    attachmentData: res.attachmentData || prepared.attachmentData,
   };
 }
 
 export async function deleteSupportAttachmentsFromStorage(
   urlsOrPaths: Array<string | null | undefined>
 ): Promise<void> {
-  const paths = Array.from(
+  const urls = Array.from(
     new Set(
       urlsOrPaths
-        .map((u) => extractPaymentSlipsStoragePath(u))
-        .filter((p): p is string => Boolean(p))
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => Boolean(extractPaymentSlipsStoragePath(u)))
     )
   );
-  if (paths.length === 0) return;
+  if (urls.length === 0) return;
 
-  const { error } = await supabase.storage.from(SUPPORT_ATTACHMENTS_BUCKET).remove(paths);
-  if (error) {
-    console.warn('[Storage] Failed removing support attachments:', error.message);
-  }
+  await callGateway('delete_support_attachments', { urls }).catch(() => {});
 }
 
 export function getAttachmentDownloadHref(src: string, fileName?: string): string {
@@ -238,5 +198,7 @@ export function formatWhatsAppDirectUrl(rawPhone: string, prefillMessage: string
     normalized = digits;
   }
   const encodedMsg = encodeURIComponent(prefillMessage);
-  return normalized ? `https://wa.me/${normalized}?text=${encodedMsg}` : `https://wa.me/?text=${encodedMsg}`;
+  return normalized
+    ? `https://wa.me/${normalized}?text=${encodedMsg}`
+    : `https://wa.me/?text=${encodedMsg}`;
 }

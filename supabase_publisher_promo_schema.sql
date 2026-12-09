@@ -303,9 +303,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_publishers_promo_code_unique
   ON public.publishers (UPPER(trim(promo_code)));
 
 -- ----------------------------------------------------------------------------
--- PART 2B: Server-Side Admin Action PIN Verification (Hashed PIN '18223')
+-- PART 2B: Server-Side Admin Action PIN Verification (Hashed PIN in DB)
 -- Used ONLY for sensitive edits/toggles/deletes in Bank/QR/PayHere & Packages.
--- NEVER expose or check the PIN in frontend client code.
+-- NEVER expose or check the PIN in frontend client code or commit PINs to Git.
+-- To set/rotate the PIN manually in Supabase SQL Editor:
+--   INSERT INTO public.admin_action_pins (id, pin_hash, updated_at)
+--   VALUES ('default', crypt('REPLACE_WITH_YOUR_SECRET_PIN', gen_salt('bf')), NOW())
+--   ON CONFLICT (id) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, updated_at = NOW();
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.admin_action_pins (
   id TEXT PRIMARY KEY,
@@ -315,12 +319,6 @@ CREATE TABLE IF NOT EXISTS public.admin_action_pins (
 
 ALTER TABLE public.admin_action_pins ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.admin_action_pins FROM anon, authenticated, PUBLIC;
-
-INSERT INTO public.admin_action_pins (id, pin_hash, updated_at)
-VALUES ('default', crypt('18223', gen_salt('bf')), NOW())
-ON CONFLICT (id) DO UPDATE SET
-  pin_hash = EXCLUDED.pin_hash,
-  updated_at = NOW();
 
 CREATE OR REPLACE FUNCTION public.verify_admin_action_pin(
   p_pin TEXT,

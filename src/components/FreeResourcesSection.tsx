@@ -709,6 +709,29 @@ export const FreeResourcesSection: React.FC = () => {
     );
   };
 
+  if (currentUser?.role === 'student' && currentUser.isActive !== true) {
+    return (
+      <section className="py-16 bg-white border-b border-slate-200" id="resources">
+        <div className="max-w-2xl mx-auto px-4">
+          <div className="bg-white rounded-2xl border border-amber-200 p-6 sm:p-8 text-center space-y-4 shadow-xs">
+            <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 mx-auto flex items-center justify-center">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div className="inline-block px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black uppercase tracking-wider">
+              Pending Admin Activation
+            </div>
+            <h2 className="text-lg sm:text-xl font-black text-slate-900">
+              පොත් සහ ශබ්ද පට විවෘත කිරීමට Admin අනුමැතිය අවශ්‍යයි
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              ඔබගේ ගිණුම Admin විසින් සක්‍රිය කළ පසු ඔබගේ පැකේජයට අදාළ PDF පොත් සහ ශ්‍රව්‍ය ගොනු විවෘත වනු ඇත.
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="py-16 bg-white border-b border-slate-200" id="resources">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">

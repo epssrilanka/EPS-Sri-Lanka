@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { supabase } from '../lib/supabase';
+import { callGateway } from '../utils/gatewayClient';
 import { CheckoutPackageSelection, VIDEO_COURSE_PRICES } from '../types';
 import {
   clearPendingPayHereIntentCookie,
@@ -163,11 +163,11 @@ export const PayHereReturnPage: React.FC = () => {
 
       try {
         if (targetId) {
-          const { data: statusData, error: statusErr } = await supabase.rpc('check_payhere_order_status', {
-            p_order_id: targetId,
+          const gwStatus = await callGateway<LivePayHereStatus>('check_payhere_order_status', {
+            orderId: targetId,
           });
-          if (mountedRef.current && !statusErr && statusData && typeof statusData === 'object') {
-            setLiveStatus(statusData as LivePayHereStatus);
+          if (mountedRef.current && gwStatus.ok && gwStatus.data && typeof gwStatus.data === 'object') {
+            setLiveStatus(gwStatus.data as LivePayHereStatus);
           }
         }
 

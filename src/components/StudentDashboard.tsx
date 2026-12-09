@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useApp } from '../context/AppContext';
+import { doesStudentOwnOrder, useApp } from '../context/AppContext';
 import { UBTExamSimulator } from './UBTExamSimulator';
 import { QuestionsPractice } from './QuestionsPractice';
 import { DictionarySection } from './DictionarySection';
@@ -21,6 +21,7 @@ import {
   Headphones,
   LayoutDashboard,
   LifeBuoy,
+  Lock,
   LogOut,
   Menu,
   Search,
@@ -44,8 +45,6 @@ interface CategoryMeta {
   group: 'main' | 'practice' | 'resources' | 'account';
 }
 
-const normalizePhoneTail = (val?: string) => (val || '').replace(/\D/g, '').slice(-9);
-
 export const StudentDashboard: React.FC = () => {
   const {
     currentUser,
@@ -64,6 +63,7 @@ export const StudentDashboard: React.FC = () => {
     dailyDictionarySearches,
     maxDailyDictionarySearches,
     canSolveQuestionToday,
+    canStartUbtExamToday,
     hasVideoPackageAccess,
     hasPendingVideoOrder,
     reviews,
@@ -158,11 +158,13 @@ export const StudentDashboard: React.FC = () => {
     return Math.min(100, Math.round((totalL / (userAttempts.length * 100)) * 100));
   }, [userAttempts]);
 
+  const isInactiveStudent = currentUser?.role === 'student' && currentUser.isActive !== true;
   const userTier: PackageTier = currentUser?.packageTier || 'free';
   const hasPaidExamResultAccess = Boolean(
     currentUser &&
       (currentUser.role === 'admin' ||
-        (userTier !== 'free' &&
+        (currentUser.isActive === true &&
+          userTier !== 'free' &&
           currentUser.packageValidUntil !== 'expired' &&
           currentUser.packageValidUntil !== 'pending'))
   );
@@ -191,17 +193,19 @@ export const StudentDashboard: React.FC = () => {
   const canViewDashboardSummaryScores = hasPaidExamResultAccess || unlockedAttemptIdSet.size > 0;
   const currentPkg = packages.find((p) => p.tier === userTier);
   const questionQuota = canSolveQuestionToday();
+  const ubtExamQuota = canStartUbtExamToday();
   const dailyLimitDisplay = questionQuota.max >= 9999 ? '∞' : questionQuota.max;
+  const ubtLimitDisplay = ubtExamQuota.max >= 9999 ? '∞' : ubtExamQuota.max;
   const dictLimitDisplay = maxDailyDictionarySearches >= 9999 ? '∞' : maxDailyDictionarySearches;
 
   const validUntil = currentUser?.packageValidUntil || 'unlimited';
   const validityInfo = useMemo(() => {
-    if (validUntil === 'pending') {
+    if (isInactiveStudent || validUntil === 'pending') {
       return {
         shortText: 'Pending Approval',
         statusColor: 'text-amber-700',
         dotColor: 'bg-amber-500',
-        label: 'අනුමැතිය බලාපොරොත්තුවෙන් (Pending Verification)',
+        label: 'Admin අනුමැතිය බලාපොරොත්තුවෙන් (Pending Activation)',
       };
     }
     if (validUntil === 'expired') {
@@ -231,24 +235,11 @@ export const StudentDashboard: React.FC = () => {
       dotColor: 'bg-emerald-500',
       label: `වලංගු කාලය: ${validUntil} දක්වා (තව දින ${daysLeft} ක්)`,
     };
-  }, [validUntil, userTier]);
+  }, [isInactiveStudent, validUntil, userTier]);
 
   const studentOrders = useMemo(() => {
     if (!currentUser) return [];
-    const userPhoneTail = normalizePhoneTail(currentUser.whatsapp);
-    const userEmail = (currentUser.email || '').trim().toLowerCase();
-    const userUsername = (currentUser.username || '').trim().toLowerCase();
-
-    return orders.filter((o) => {
-      const orderPhoneTail = normalizePhoneTail(o.whatsapp);
-      const orderEmail = (o.email || '').trim().toLowerCase();
-      const orderUsername = (o.assignedUsername || '').trim().toLowerCase();
-      return (
-        (userPhoneTail && orderPhoneTail === userPhoneTail) ||
-        (userEmail && orderEmail === userEmail) ||
-        (userUsername && orderUsername === userUsername)
-      );
-    });
+    return orders.filter((o) => doesStudentOwnOrder(currentUser, o));
   }, [orders, currentUser]);
 
   const activeVideoCategoriesCount = useMemo(
@@ -259,9 +250,10 @@ export const StudentDashboard: React.FC = () => {
   const hasPaidReviewEligibility = Boolean(
     currentUser &&
       (currentUser.role === 'admin' ||
-        hasPaidExamResultAccess ||
-        hasVideoPackageAccess ||
-        studentOrders.some((o) => o.status === 'approved'))
+        (currentUser.isActive === true &&
+          (hasPaidExamResultAccess ||
+            hasVideoPackageAccess ||
+            studentOrders.some((o) => o.status === 'approved'))))
   );
 
   const mySubmittedReviews = useMemo(() => {
@@ -744,6 +736,43 @@ export const StudentDashboard: React.FC = () => {
               </div>
             )}
 
+            {isInactiveStudent && (
+              <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                    <Clock className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="inline-block px-2 py-0.5 rounded-md bg-amber-200/80 text-amber-950 text-[10px] font-black uppercase tracking-wider">
+                      Pending Admin Activation
+                    </div>
+                    <h2 className="text-sm sm:text-base font-black text-amber-950">
+                      ඔබගේ ගිණුම Admin අනුමැතිය බලාපොරොත්තුවෙන් පවතී
+                    </h2>
+                    <p className="text-xs text-amber-900 leading-relaxed max-w-2xl">
+                      ලියාපදිංචි වූ නව ගිණුම් Admin විසින් සක්‍රිය කරන තෙක් UBT විභාග, ප්‍රශ්න බැංකුව, ඩික්ෂනරිය, පොත් සහ වීඩියෝ පාඨමාලා අගුලු දමා ඇත. ඔබ පැකේජයක් සඳහා ගෙවීමක් කර ඇත්නම් Admin විසින් එය පරීක්ෂා කර සක්‍රිය කරනු ඇත.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCategory('package')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#092B63] text-white hover:bg-[#164B9B] cursor-pointer"
+                  >
+                    මගේ පැකේජය සහ ගෙවීම්
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCategory('support')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 cursor-pointer"
+                  >
+                    සහය අමතන්න (Support)
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* ==================== CATEGORY 1: OVERVIEW ==================== */}
             {activeCategory === 'overview' && (
               <div className="space-y-6">
@@ -759,6 +788,10 @@ export const StudentDashboard: React.FC = () => {
                     <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                       <span>
                         පැකේජය: <strong className="text-[#092B63] uppercase">{userTier}</strong>
+                      </span>
+                      <span>·</span>
+                      <span className="tabular-nums">
+                        අද UBT විභාග ඉතිරි: <strong>{ubtExamQuota.max >= 9999 ? '∞' : `${ubtExamQuota.remaining}/${ubtLimitDisplay}`}</strong>
                       </span>
                       <span>·</span>
                       <span className="tabular-nums">
@@ -1364,43 +1397,87 @@ export const StudentDashboard: React.FC = () => {
               </div>
             )}
 
+            {/* ==================== INACTIVE ACCOUNT GATE FOR STUDY MODULES ==================== */}
+            {isInactiveStudent &&
+              (activeCategory === 'beginner' ||
+                activeCategory === 'ubt_exam' ||
+                activeCategory === 'questions' ||
+                activeCategory === 'dictionary' ||
+                activeCategory === 'books' ||
+                activeCategory === 'videos') && (
+                <div className="bg-white rounded-2xl border border-amber-200 p-6 sm:p-10 text-center space-y-5 shadow-xs">
+                  <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 text-amber-700 mx-auto flex items-center justify-center">
+                    <Lock className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-2 max-w-lg mx-auto">
+                    <div className="inline-block px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black uppercase tracking-wider">
+                      Pending Admin Activation
+                    </div>
+                    <h2 className="text-lg sm:text-xl font-black text-slate-900">
+                      මෙම අධ්‍යයන අංශය විවෘත කිරීමට ගිණුම සක්‍රිය කළ යුතුය
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                      ඔබගේ ගිණුම දැනට Admin අනුමැතිය බලාපොරොත්තුවෙන් පවතී. Admin විසින් ගිණුම සක්‍රිය කළ වහාම ඔබගේ පැකේජයට අදාළ සියලුම විභාග, ප්‍රශ්න, ඩික්ෂනරිය සහ පාඩම් විවෘත වනු ඇත.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCategory('package')}
+                      className="px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      <span>මගේ පැකේජය සහ ගෙවීම් බලන්න</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCategory('support')}
+                      className="px-5 py-2.5 rounded-xl text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <LifeBuoy className="w-4 h-4" />
+                      <span>Admin සහය අමතන්න</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {/* ==================== CATEGORY 1B: BEGINNER SELF STUDY ==================== */}
-            {activeCategory === 'beginner' && (
+            {!isInactiveStudent && activeCategory === 'beginner' && (
               <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
                 <BeginnerKoreanSection />
               </div>
             )}
 
             {/* ==================== CATEGORY 2: UBT EXAMS ==================== */}
-            {activeCategory === 'ubt_exam' && (
+            {!isInactiveStudent && activeCategory === 'ubt_exam' && (
               <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
                 <UBTExamSimulator />
               </div>
             )}
 
             {/* ==================== CATEGORY 3: QUESTION BANK ==================== */}
-            {activeCategory === 'questions' && (
+            {!isInactiveStudent && activeCategory === 'questions' && (
               <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
                 <QuestionsPractice />
               </div>
             )}
 
             {/* ==================== CATEGORY 4: DICTIONARY ==================== */}
-            {activeCategory === 'dictionary' && (
+            {!isInactiveStudent && activeCategory === 'dictionary' && (
               <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
                 <DictionarySection />
               </div>
             )}
 
             {/* ==================== CATEGORY 5: BOOKS & AUDIO ==================== */}
-            {activeCategory === 'books' && (
+            {!isInactiveStudent && activeCategory === 'books' && (
               <div className="[&>section]:py-0 [&>section]:bg-transparent [&>section]:min-h-0 [&>section>div]:px-0">
                 <FreeResourcesSection />
               </div>
             )}
 
             {/* ==================== CATEGORY 5B: 60-LESSON VIDEO PACKAGES ==================== */}
-            {activeCategory === 'videos' && <VideoPackageSection />}
+            {!isInactiveStudent && activeCategory === 'videos' && <VideoPackageSection />}
 
             {/* ==================== CATEGORY 5C: SUPPORT & COMPLAINTS ==================== */}
             {activeCategory === 'support' && (
@@ -1464,12 +1541,10 @@ export const StudentDashboard: React.FC = () => {
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
                       <div className="text-xs font-bold text-slate-500">දෛනික UBT විභාග</div>
                       <div className="text-2xl font-black text-slate-900 tabular-nums">
-                        {(currentPkg?.dailyUbtExamsLimit ?? 1) >= 9999
-                          ? 'Unlimited'
-                          : `${currentPkg?.dailyUbtExamsLimit ?? 1} / දිනකට`}
+                        {ubtLimitDisplay === '∞' ? 'Unlimited' : `${ubtLimitDisplay} / දිනකට`}
                       </div>
                       <div className="text-[11px] text-slate-500 tabular-nums">
-                        මුළු විභාග වාර: {userAttempts.length}
+                        අද ඉතිරි: {ubtExamQuota.max >= 9999 ? 'Unlimited' : ubtExamQuota.remaining} · මුළු: {userAttempts.length}
                       </div>
                     </div>
 

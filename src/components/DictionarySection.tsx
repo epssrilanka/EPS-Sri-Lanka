@@ -704,13 +704,36 @@ export const DictionarySection: React.FC = () => {
       ? 'ඉංග්‍රීසි → කොරියානු / සිංහල ශබ්දකෝෂය'
       : 'කොරියානු → සිංහල ශබ්දකෝෂය';
 
+  if (currentUser?.role === 'student' && currentUser.isActive !== true) {
+    return (
+      <section className="py-16 bg-white min-h-[500px]" id="dictionary">
+        <div className="max-w-2xl mx-auto px-4">
+          <div className="bg-white rounded-2xl border border-amber-200 p-6 sm:p-8 text-center space-y-4 shadow-xs">
+            <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 mx-auto flex items-center justify-center">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div className="inline-block px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black uppercase tracking-wider">
+              Pending Admin Activation
+            </div>
+            <h2 className="text-lg sm:text-xl font-black text-slate-900">
+              ඩික්ෂනරිය භාවිතා කිරීමට Admin අනුමැතිය අවශ්‍යයි
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              ඔබගේ ගිණුම Admin විසින් සක්‍රිය කළ පසු දෛනික කොරියානු-සිංහල ඩික්ෂනරි සෙවුම් විවෘත වනු ඇත.
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="py-16 bg-white min-h-[700px]" id="dictionary">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
         {/* Header & Quota Status */}
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-slate-200 pb-7">
           <div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-full border border-blue-200 mb-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-md border border-blue-200 mb-2">
               <Search className="w-3.5 h-3.5 text-amber-500" />
               <span>EPS-TOPIK ශබ්දකෝෂය</span>
             </div>

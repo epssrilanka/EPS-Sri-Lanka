@@ -54,15 +54,12 @@ import {
   PDF_DICTIONARY_CATEGORIES,
   PDF_DICTIONARY_WORDS,
 } from '../data/pdfDictionaryWords';
-import { supabase } from '../lib/supabase';
+import { callGateway, clearGatewayToken, fetchBootstrapState, getGatewayToken } from '../utils/gatewayClient';
 import {
   computeLecturerSaleBreakdown,
   computeLecturerWithdrawalFees,
   DEFAULT_LECTURER_PAYOUT_SETTINGS,
   EMPTY_LECTURER_STORE,
-  LECTURER_LOCAL_STORAGE_KEY,
-  LECTURER_SESSION_STORAGE_KEY,
-  LECTURER_STORE_RECORD_ID,
   LecturerPortalStoreSnapshot,
   roundLkr,
   STUDENT_LECTURER_UNLOCKS_KEY,
@@ -79,10 +76,6 @@ import {
   mergeCurriculumQuestionsIntoBank,
   mergeUbtQuestionsIntoBank,
 } from '../utils/ubtQuestionSync';
-import {
-  deleteSupportAttachmentsFromStorage,
-  uploadSupportAttachmentToStorage,
-} from '../utils/chatAttachments';
 import {
   ALL_LEGAL_POLICY_KEYS,
   createDefaultLegalPolicies,
@@ -317,16 +310,24 @@ interface AppContextType {
     whatsapp: string;
     email: string;
     photoUrl?: string;
+    photoDataUrl?: string;
     bio?: string;
     bankName: string;
     bankBranch: string;
     bankAccountHolder: string;
     bankAccountNumber: string;
+    termsAccepted?: boolean;
+    privacyAccepted?: boolean;
   }) => Promise<{ success: boolean; error?: string; id?: string }>;
   fetchLecturerDashboard: (lecturerId?: string) => LecturerDashboardPayload | null;
   saveAdminLecturer: (
     payload: Omit<LecturerProfile, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ) => Promise<{ ok: boolean; lecturer?: LecturerProfile; error?: string }>;
+  acceptRejectLecturer: (
+    lecturerId: string,
+    decision: 'approved' | 'rejected',
+    note?: string
+  ) => Promise<boolean>;
   deleteAdminLecturer: (id: string) => Promise<boolean>;
   saveAdminLecturerCourse: (
     payload: Omit<LecturerCoursePackage, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
@@ -441,6 +442,8 @@ interface AppContextType {
     | 'publisher_privacy'
     | 'lecturer'
     | 'lecturer_register'
+    | 'lecturer_terms'
+    | 'lecturer_privacy'
     | 'terms'
     | 'privacy'
     | 'refund';
@@ -464,6 +467,8 @@ interface AppContextType {
       | 'publisher_privacy'
       | 'lecturer'
       | 'lecturer_register'
+      | 'lecturer_terms'
+      | 'lecturer_privacy'
       | 'terms'
       | 'privacy'
       | 'refund'
@@ -492,9 +497,10 @@ interface AppContextType {
   hasSearchedWordToday: (wordKey: string) => boolean;
   canSearchDictionary: boolean;
 
-  // Question bank quota
+  // Question & UBT exam quotas
   canSolveQuestionToday: () => { allowed: boolean; remaining: number; max: number };
   recordQuestionSolved: () => void;
+  canStartUbtExamToday: () => { allowed: boolean; remaining: number; max: number };
 
   // Authentication Actions
   login: (identifier: string, password: string) => Promise<LoginResult>;
@@ -544,6 +550,7 @@ interface AppContextType {
   updateStudentUser: (id: string, updates: Partial<User>) => void;
   deleteStudentUser: (id: string) => void;
   upgradeStudentPackage: (id: string, tier: PackageTier, validUntil?: string) => void;
+  toggleStudentActivation: (id: string, active: boolean) => Promise<boolean>;
   grantStudentVideoAccess: (id: string, active: boolean) => Promise<void>;
 
   notification: string | null;
@@ -609,22 +616,85 @@ const checkPackageExpired = (user: User): { user: User; expired: boolean } => {
   return { user, expired: false };
 };
 
-// Row mappers between Supabase snake_case and Frontend camelCase
-const mapStudentFromDb = (row: any): User => ({
-  id: row.id,
-  name: row.name,
-  email: row.email || '',
-  whatsapp: row.whatsapp || '',
-  role: row.role === 'admin' ? 'admin' : 'student',
-  packageTier: (row.package_tier as PackageTier) || 'free',
-  packageValidUntil: row.package_valid_until || 'unlimited',
-  videoPackageActive: Boolean(row.video_package_active),
-  avatar: row.avatar || undefined,
-  username: row.username || undefined,
-  dailyQuestionsSolvedToday: Number(row.daily_questions_solved_today ?? 0),
-  totalQuestionsSolved: Number(row.total_questions_solved ?? 0),
-  lastActiveDate: row.last_active_date || new Date().toISOString().split('T')[0],
-});
+const fileToDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Failed to read file'));
+    };
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
+
+export const normalizeFullPhone = (val?: string | null): string => {
+  const digits = String(val || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 11 && digits.startsWith('94')) return `0${digits.slice(2)}`;
+  if (digits.length === 9 && digits.startsWith('7')) return `0${digits}`;
+  return digits;
+};
+
+export const doesStudentOwnOrder = (
+  user: User | null | undefined,
+  order: PaymentOrder | null | undefined
+): boolean => {
+  if (!user || !order) return false;
+  if (user.role === 'admin') return true;
+  if (order.studentId && user.id) {
+    return order.studentId === user.id;
+  }
+  const sUsername = (user.username || '').trim().toLowerCase();
+  const oUsername = (order.assignedUsername || '').trim().toLowerCase();
+  const sPhone = normalizeFullPhone(user.whatsapp);
+  const oPhone = normalizeFullPhone(order.whatsapp);
+  return Boolean(
+    sUsername &&
+      oUsername &&
+      sUsername === oUsername &&
+      sPhone &&
+      oPhone &&
+      sPhone === oPhone
+  );
+};
+
+// Row mappers between database snake_case and Frontend camelCase
+const mapStudentFromDb = (row: any): User => {
+  const pkgValid = String(row.package_valid_until || 'pending');
+  const approvalStatus: User['approvalStatus'] =
+    row.approval_status === 'pending' ||
+    row.approval_status === 'approved' ||
+    row.approval_status === 'rejected'
+      ? row.approval_status
+      : pkgValid === 'pending'
+      ? 'pending'
+      : 'approved';
+  const isActive =
+    row.role === 'admin'
+      ? true
+      : typeof row.is_active === 'boolean'
+      ? Boolean(row.is_active && approvalStatus === 'approved')
+      : approvalStatus === 'approved' && pkgValid !== 'pending';
+
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email || '',
+    whatsapp: row.whatsapp || '',
+    role: row.role === 'admin' ? 'admin' : 'student',
+    packageTier: (row.package_tier as PackageTier) || 'free',
+    packageValidUntil: pkgValid,
+    isActive,
+    approvalStatus,
+    activatedAt: row.activated_at || undefined,
+    videoPackageActive: Boolean(row.video_package_active),
+    avatar: row.avatar || undefined,
+    username: row.username || undefined,
+    dailyQuestionsSolvedToday: Number(row.daily_questions_solved_today ?? 0),
+    totalQuestionsSolved: Number(row.total_questions_solved ?? 0),
+    lastActiveDate: row.last_active_date || new Date().toISOString().split('T')[0],
+  };
+};
 
 const mapStudentToDb = (u: User, includeVideoColumn = false) => ({
   id: u.id,
@@ -633,7 +703,7 @@ const mapStudentToDb = (u: User, includeVideoColumn = false) => ({
   whatsapp: u.whatsapp,
   role: u.role,
   package_tier: u.packageTier,
-  package_valid_until: u.packageValidUntil || 'unlimited',
+  package_valid_until: u.packageValidUntil || 'pending',
   ...(includeVideoColumn ? { video_package_active: Boolean(u.videoPackageActive) } : {}),
   avatar: u.avatar || null,
   username: u.username || null,
@@ -785,6 +855,7 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
 
   return {
     id: row.id,
+    studentId: row.student_id || undefined,
     fullName: row.full_name,
     whatsapp: row.whatsapp,
     email: row.email || '',
@@ -833,6 +904,7 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
 
 const mapOrderToDb = (o: PaymentOrder) => ({
   id: o.id,
+  ...(o.studentId ? { student_id: o.studentId } : {}),
   full_name: o.fullName,
   whatsapp: o.whatsapp,
   email: o.email,
@@ -1463,47 +1535,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  const fetchAllQuestionsFromDb = async (): Promise<{ data: any[] | null; error: any }> => {
-    const PAGE_SIZE = 1000;
-    const allRows: any[] = [];
-    let from = 0;
-    while (true) {
-      const { data, error } = await supabase
-        .from('questions')
-        .select('*')
-        .order('id', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error) return { data: null, error };
-      if (Array.isArray(data) && data.length > 0) {
-        allRows.push(...data);
-      }
-      if (!data || data.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-    return { data: allRows, error: null };
-  };
-
-  const fetchAllDictionaryWordsFromDb = async (): Promise<{ data: any[] | null; error: any }> => {
-    const PAGE_SIZE = 1000;
-    const allRows: any[] = [];
-    let from = 0;
-    while (true) {
-      const { data, error } = await supabase
-        .from('dictionary_words')
-        .select('*')
-        .order('id', { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error) return { data: null, error };
-      if (Array.isArray(data) && data.length > 0) {
-        allRows.push(...data);
-      }
-      if (!data || data.length < PAGE_SIZE) break;
-      from += PAGE_SIZE;
-    }
-    return { data: allRows, error: null };
-  };
-
   const upsertQuestionsInBatches = async (list: Question[]) => {
+    if (currentUserRef.current?.role !== 'admin') return;
     if (!Array.isArray(list) || list.length === 0) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (questionDbSyncInFlightRef.current) return;
@@ -1515,39 +1548,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const dedupedList = Array.from(dedupedMap.values());
       const BATCH_SIZE = 30;
-      const isTransientFetchError = (errObj: any): boolean => {
-        const msg = String(errObj?.message || errObj?.details || errObj || '').toLowerCase();
-        return (
-          msg.includes('failed to fetch') ||
-          msg.includes('networkerror') ||
-          msg.includes('load failed') ||
-          msg.includes('network request failed') ||
-          msg.includes('fetch')
-        );
-      };
       for (let i = 0; i < dedupedList.length; i += BATCH_SIZE) {
         if (typeof navigator !== 'undefined' && navigator.onLine === false) break;
         const chunk = dedupedList.slice(i, i + BATCH_SIZE).map(mapQuestionToDb);
-        let lastError: any = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const { error } = await supabase
-            .from('questions')
-            .upsert(chunk, { onConflict: 'id' });
-          if (!error) {
-            lastError = null;
-            break;
-          }
-          lastError = error;
-          if (!isTransientFetchError(error) || attempt === 2) break;
-          await new Promise((res) => setTimeout(res, 600 * (attempt + 1)));
-        }
-        if (lastError) {
-          const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-          if (!isHidden) {
-            console.warn('[Supabase] questions batch upsert warning:', lastError);
-          }
-          if (isTransientFetchError(lastError)) break;
-        }
+        await callGateway('admin_upsert_row', {
+          table: 'questions',
+          row: chunk,
+        }).catch(() => {});
         if (i + BATCH_SIZE < dedupedList.length) {
           await new Promise((res) => setTimeout(res, 60));
         }
@@ -1555,7 +1562,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err) {
       const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
       if (!isHidden) {
-        console.warn('[Supabase] upsertQuestionsInBatches exception:', err);
+        console.warn('[Gateway] upsertQuestionsInBatches exception:', err);
       }
     } finally {
       questionDbSyncInFlightRef.current = false;
@@ -1597,6 +1604,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [needsAdminPaymentUnlock, setNeedsAdminPaymentUnlock] = useState(false);
   const hasDedicatedPayHereTableRef = useRef(false);
   const adminPaymentTokenRef = useRef<string | null>(null);
+  const hasAdminPaymentSessionRef = useRef(false);
   const initialPubSession = readPersistedPublisherSync();
   const publisherTokenRef = useRef<string | null>(initialPubSession?.token || null);
   const [isPublisherLoggedIn, setIsPublisherLoggedIn] = useState<boolean>(() => Boolean(initialPubSession?.token));
@@ -1653,42 +1661,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [packages, setPackages] = useState<PackageConfig[]>(INITIAL_PACKAGES);
 
-  const readInitialLecturerStore = (): LecturerPortalStoreSnapshot => {
-    try {
-      const raw = localStorage.getItem(LECTURER_LOCAL_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<LecturerPortalStoreSnapshot>;
-        if (parsed && Array.isArray(parsed.lecturers)) {
-          return {
-            lecturers: parsed.lecturers || [],
-            courses: Array.isArray(parsed.courses) ? parsed.courses : [],
-            sales: Array.isArray(parsed.sales) ? parsed.sales : [],
-            withdrawals: Array.isArray(parsed.withdrawals) ? parsed.withdrawals : [],
-            notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-            payoutSettings: parsed.payoutSettings || DEFAULT_LECTURER_PAYOUT_SETTINGS,
-            updatedAt: parsed.updatedAt || new Date().toISOString(),
-          };
-        }
-      }
-    } catch {}
-    return EMPTY_LECTURER_STORE;
-  };
-
-  const [lecturerStore, setLecturerStore] = useState<LecturerPortalStoreSnapshot>(readInitialLecturerStore);
+  const [lecturerStore, setLecturerStore] = useState<LecturerPortalStoreSnapshot>(EMPTY_LECTURER_STORE);
   const lecturerStoreRef = useRef<LecturerPortalStoreSnapshot>(lecturerStore);
   lecturerStoreRef.current = lecturerStore;
   const hasDedicatedLecturerTablesRef = useRef<boolean>(false);
 
-  const [loggedInLecturerId, setLoggedInLecturerId] = useState<string | null>(() => {
-    try {
-      const raw = localStorage.getItem(LECTURER_SESSION_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return typeof parsed?.lecturerId === 'string' ? parsed.lecturerId : null;
-      }
-    } catch {}
-    return null;
-  });
+  const [loggedInLecturerId, setLoggedInLecturerId] = useState<string | null>(null);
 
   const [studentLecturerUnlocks, setStudentLecturerUnlocks] = useState<string[]>(() => {
     try {
@@ -1719,6 +1697,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'publisher_privacy'
     | 'lecturer'
     | 'lecturer_register'
+    | 'lecturer_terms'
+    | 'lecturer_privacy'
     | 'terms'
     | 'privacy'
     | 'refund';
@@ -1736,6 +1716,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'publisher_privacy'
     | 'lecturer'
     | 'lecturer_register'
+    | 'lecturer_terms'
+    | 'lecturer_privacy'
     | null => {
     try {
       const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
@@ -1750,6 +1732,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (normalized === '/publisher/privacy') return 'publisher_privacy';
       if (normalized === '/publisher' || normalized.startsWith('/publisher/')) return 'publisher';
       if (normalized === '/lecturer/register') return 'lecturer_register';
+      if (normalized === '/lecturer/terms') return 'lecturer_terms';
+      if (normalized === '/lecturer/privacy') return 'lecturer_privacy';
       if (normalized === '/lecturer' || normalized.startsWith('/lecturer/')) return 'lecturer';
     } catch {}
     return null;
@@ -1780,7 +1764,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nextView === 'publisher_terms' ||
         nextView === 'publisher_privacy' ||
         nextView === 'lecturer' ||
-        nextView === 'lecturer_register'
+        nextView === 'lecturer_register' ||
+        nextView === 'lecturer_terms' ||
+        nextView === 'lecturer_privacy'
       ) {
         const targetPath =
           nextView === 'publisher_register'
@@ -1791,6 +1777,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? '/publisher/privacy'
             : nextView === 'lecturer_register'
             ? '/lecturer/register'
+            : nextView === 'lecturer_terms'
+            ? '/lecturer/terms'
+            : nextView === 'lecturer_privacy'
+            ? '/lecturer/privacy'
             : `/${nextView}`;
         if (window.location.pathname !== targetPath) {
           window.history.pushState({}, '', targetPath);
@@ -1822,7 +1812,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             prev === 'publisher_terms' ||
             prev === 'publisher_privacy' ||
             prev === 'lecturer' ||
-            prev === 'lecturer_register'
+            prev === 'lecturer_register' ||
+            prev === 'lecturer_terms' ||
+            prev === 'lecturer_privacy'
           ) {
             if (currentUser?.role === 'admin') return 'admin';
             if (currentUser?.role === 'student') return 'dashboard';
@@ -1843,126 +1835,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [notification, setNotification] = useState<string | null>(null);
 
   // ==================== CLEANUP EXPIRED PAYMENT SLIPS (3 DAYS) & REJECTED ORDERS (7 DAYS) ====================
-  const runExpiredSlipCleanup = useCallback(async (existingOrders?: any[]): Promise<string[]> => {
+  const runExpiredSlipCleanup = useCallback(async (_existingOrders?: any[]): Promise<string[]> => {
+    if (currentUserRef.current?.role !== 'admin') return [];
     try {
-      const nowMs = Date.now();
-      const THREE_DAYS_MS = 3 * 86400000;
-      const SEVEN_DAYS_MS = 7 * 86400000;
-
-      const extractStoragePath = (row: any): string | null => {
-        if (row?.slip_storage_path) return String(row.slip_storage_path);
-        const url = typeof row?.slip_url === 'string' ? row.slip_url : '';
-        const match = url.match(/\/storage\/v1\/object\/public\/payment-slips\/(.+)$/);
-        return match?.[1] ? decodeURIComponent(match[1].split('?')[0]) : null;
-      };
-
-      const isSlipExpired = (row: any): boolean => {
-        if (!row?.slip_url) return false;
-        const deleteAtMs = row.slip_delete_at ? new Date(row.slip_delete_at).getTime() : NaN;
-        if (!Number.isNaN(deleteAtMs) && deleteAtMs <= nowMs) return true;
-
-        const reviewedMs = row.reviewed_at ? new Date(row.reviewed_at).getTime() : NaN;
-        if (!Number.isNaN(reviewedMs) && reviewedMs + THREE_DAYS_MS <= nowMs) return true;
-
-        if (
-          (row.status === 'approved' || row.status === 'rejected') &&
-          Number.isNaN(deleteAtMs) &&
-          Number.isNaN(reviewedMs) &&
-          row.approved_at
-        ) {
-          const approvedMs = new Date(row.approved_at).getTime();
-          if (!Number.isNaN(approvedMs) && approvedMs + THREE_DAYS_MS <= nowMs) return true;
-        }
-        return false;
-      };
-
-      const isRejectedOrderExpired = (row: any): boolean => {
-        if (row?.status !== 'rejected') return false;
-        const baseIso = row.rejected_at || row.reviewed_at || row.submitted_at;
-        if (!baseIso) return false;
-        const baseMs = new Date(baseIso).getTime();
-        return !Number.isNaN(baseMs) && baseMs + SEVEN_DAYS_MS <= nowMs;
-      };
-
-      let rowsToCheck = existingOrders;
-      if (!rowsToCheck) {
-        let { data, error } = await supabase
-          .from('payment_orders')
-          .select(
-            'id, status, slip_url, slip_storage_path, reviewed_at, approved_at, rejected_at, slip_delete_at, submitted_at'
-          )
-          .or('slip_url.not.is.null,status.eq.rejected');
-
-        if (error && error.message?.includes('rejected_at')) {
-          const fallbackRes = await supabase
-            .from('payment_orders')
-            .select('id, status, slip_url, slip_storage_path, reviewed_at, approved_at, slip_delete_at, submitted_at')
-            .or('slip_url.not.is.null,status.eq.rejected');
-          data = fallbackRes.data as any;
-          error = fallbackRes.error;
-        }
-
-        if (!error && data) {
-          rowsToCheck = data;
-        }
+      const res = await callGateway<{ cleanedIds?: string[] }>('admin_run_expired_slip_cleanup', {});
+      const cleanedIds = Array.isArray(res.cleanedIds) ? res.cleanedIds : [];
+      if (cleanedIds.length > 0) {
+        const cleanSet = new Set(cleanedIds);
+        setOrders((prev) =>
+          prev
+            .filter((o) => !(o.status === 'rejected' && cleanSet.has(o.id)))
+            .map((o) => (cleanSet.has(o.id) ? { ...o, slipUrl: undefined, slipStoragePath: undefined } : o))
+        );
       }
-
-      const expiredRejectedRows = (rowsToCheck || []).filter(isRejectedOrderExpired);
-      const expiredRejectedIds = expiredRejectedRows.map((o) => String(o.id)).filter(Boolean);
-
-      const expiredSlipRows = (rowsToCheck || []).filter(
-        (o) => !expiredRejectedIds.includes(String(o.id)) && isSlipExpired(o)
-      );
-      const expiredSlipIds = expiredSlipRows.map((o) => String(o.id)).filter(Boolean);
-
-      const storagePathsToRemove = Array.from(
-        new Set(
-          [...expiredRejectedRows, ...expiredSlipRows]
-            .map(extractStoragePath)
-            .filter((p): p is string => Boolean(p))
-        )
-      );
-
-      if (storagePathsToRemove.length > 0) {
-        await supabase.storage.from('payment-slips').remove(storagePathsToRemove);
-      }
-
-      if (expiredSlipIds.length > 0) {
-        const { error: directDelErr } = await supabase
-          .from('payment_orders')
-          .update({ slip_url: null, slip_storage_path: null })
-          .in('id', expiredSlipIds);
-
-        if (directDelErr) {
-          console.warn('[Supabase] Direct expired slip cleanup failed:', directDelErr.message);
-        } else {
-          setOrders((prev) =>
-            prev.map((o) =>
-              expiredSlipIds.includes(o.id) ? { ...o, slipUrl: undefined, slipStoragePath: undefined } : o
-            )
-          );
-        }
-      }
-
-      if (expiredRejectedIds.length > 0) {
-        const { error: rejDelErr } = await supabase
-          .from('payment_orders')
-          .delete()
-          .in('id', expiredRejectedIds);
-
-        if (rejDelErr) {
-          console.warn('[Supabase] Expired rejected orders cleanup failed:', rejDelErr.message);
-        } else {
-          setOrders((prev) => prev.filter((o) => !expiredRejectedIds.includes(o.id)));
-        }
-      }
-
-      // Also invoke DB cleanup RPC safely for any rows with expired slips (3d) or rejected records (7d)
-      await supabase.rpc('cleanup_expired_payment_slips');
-
-      return Array.from(new Set([...expiredSlipIds, ...expiredRejectedIds]));
-    } catch (err) {
-      console.warn('[Supabase] Expired slip/rejected cleanup check:', err);
+      return cleanedIds;
+    } catch {
       return [];
     }
   }, []);
@@ -1976,376 +1863,144 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshSeqRef = useRef(0);
   const realtimeDebounceRef = useRef<number | null>(null);
 
-  // ==================== FULL LIVE SYNC FROM SUPABASE (2-TIER FAST SYNC) ====================
+  // ==================== FULL LIVE SYNC VIA SERVER GATEWAY (/api/bootstrap) ====================
   const refreshData = useCallback(async () => {
     const seq = ++refreshSeqRef.current;
     setIsDbSyncing(true);
 
-    const view = activeViewRef.current;
-    const modal = activeModalRef.current;
-    const user = currentUserRef.current;
-    const isAdminContext = view === 'admin' || user?.role === 'admin';
-    const isCheckoutContext = modal === 'checkout';
-    const isStudentContext = user?.role === 'student';
+    try {
+      const res = await fetchBootstrapState<{
+        ok?: boolean;
+        session?: Record<string, any>;
+        capabilities?: Record<string, any>;
+        data?: Record<string, any>;
+      }>();
+      if (seq !== refreshSeqRef.current) return;
+      if (!res?.ok || !res.data) return;
 
-    const applyPackages = (pkgRes: any) => {
-      if (!pkgRes?.error && Array.isArray(pkgRes.data) && pkgRes.data.length > 0) {
+      const { session, capabilities: caps, data } = res;
+
+      if (typeof caps?.hasDedicatedResourceTable === 'boolean') {
+        hasDedicatedResourceTableRef.current = caps.hasDedicatedResourceTable;
+      }
+      if (typeof caps?.hasResourceCategoryColumn === 'boolean') {
+        hasResourceCategoryColumnRef.current = caps.hasResourceCategoryColumn;
+      }
+      if (typeof caps?.hasDedicatedVideoTable === 'boolean') {
+        hasDedicatedVideoTableRef.current = caps.hasDedicatedVideoTable;
+      }
+      if (typeof caps?.hasDedicatedPayHereTable === 'boolean') {
+        hasDedicatedPayHereTableRef.current = caps.hasDedicatedPayHereTable;
+        setPayhereSecurityActive(caps.hasDedicatedPayHereTable);
+      }
+      if (typeof caps?.hasDedicatedLegalTable === 'boolean') {
+        hasDedicatedLegalTableRef.current = caps.hasDedicatedLegalTable;
+      }
+      if (typeof caps?.hasDedicatedTicketTable === 'boolean') {
+        hasDedicatedTicketTableRef.current = caps.hasDedicatedTicketTable;
+      }
+      if (typeof caps?.hasDedicatedLecturerTables === 'boolean') {
+        hasDedicatedLecturerTablesRef.current = caps.hasDedicatedLecturerTables;
+      }
+      if (typeof caps?.hasStudentsVideoColumn === 'boolean') {
+        hasStudentsVideoColumnRef.current = caps.hasStudentsVideoColumn;
+      }
+
+      if (session?.hasAdminPaymentSession) {
+        hasAdminPaymentSessionRef.current = true;
+        setNeedsAdminPaymentUnlock(false);
+      } else {
+        hasAdminPaymentSessionRef.current = false;
+      }
+
+      if (session?.lecturerId) {
+        setLoggedInLecturerId(session.lecturerId);
+      }
+      if (session?.hasPublisherSession) {
+        setIsPublisherLoggedIn(true);
+      }
+
+      if (session?.role === 'student' && data.selfStudent) {
+        const mappedSelf = mapStudentFromDb(data.selfStudent);
+        const { user: checkedSelf } = checkPackageExpired(mappedSelf);
+        setCurrentUser(checkedSelf);
+      } else if (session?.role === 'admin') {
+        setCurrentUser((prev) =>
+          prev?.role === 'admin'
+            ? prev
+            : {
+                id: session.userId || 'admin',
+                name: 'Administrator',
+                email: '',
+                whatsapp: '',
+                role: 'admin',
+                packageTier: 'premium',
+                packageValidUntil: 'unlimited',
+                isActive: true,
+                approvalStatus: 'approved',
+                username: session.username || 'admin',
+                dailyQuestionsSolvedToday: 0,
+                totalQuestionsSolved: 0,
+                lastActiveDate: new Date().toISOString().split('T')[0],
+              }
+        );
+      } else if (session?.role === 'guest' && currentUserRef.current) {
+        setCurrentUser(null);
+      }
+
+      if (Array.isArray(data.packages) && data.packages.length > 0) {
         const orderRank: Record<string, number> = { free: 0, silver: 1, gold: 2, premium: 3 };
-        const mapped = pkgRes.data
+        const mapped = data.packages
           .map(mapPackageFromDb)
           .sort((a: PackageConfig, b: PackageConfig) => (orderRank[a.tier] ?? 9) - (orderRank[b.tier] ?? 9));
         setPackages(mapped);
       }
-    };
 
-    const applyStudentsList = (studentsRes: any) => {
-      if (!studentsRes?.error && Array.isArray(studentsRes.data)) {
-        if (
-          studentsRes.data.length > 0 &&
-          Object.prototype.hasOwnProperty.call(studentsRes.data[0], 'video_package_active')
-        ) {
-          hasStudentsVideoColumnRef.current = true;
-        }
-        const mappedStudents = studentsRes.data.map((row: any) => {
-          const mapped = mapStudentFromDb(row);
-          const { user: checkedUser, expired } = checkPackageExpired(mapped);
-          if (expired) {
-            supabase
-              .from('students')
-              .update({ package_tier: 'free', package_valid_until: 'expired' })
-              .eq('id', checkedUser.id)
-              .then(() => {});
-          }
-          return checkedUser;
-        });
-
+      if (session?.role === 'admin' && Array.isArray(data.students)) {
+        const mappedStudents = data.students.map((row: any) => checkPackageExpired(mapStudentFromDb(row)).user);
         setUsers(mappedStudents);
-        setCurrentUser((prev) => {
-          if (!prev || prev.role === 'admin') return prev;
-          const updatedSelf = mappedStudents.find((s: User) => s.id === prev.id);
-          return updatedSelf || prev;
-        });
+      } else if (session?.role === 'student' && data.selfStudent) {
+        setUsers([checkPackageExpired(mapStudentFromDb(data.selfStudent)).user]);
+      } else if (session?.role === 'guest') {
+        setUsers([]);
       }
-    };
 
-    const applyOrders = (ordersRes: any) => {
-      if (!ordersRes?.error && Array.isArray(ordersRes.data)) {
-        setOrders(ordersRes.data.map(mapOrderFromDb));
-        // Non-blocking background cleanup for slips > 3 days after Admin view/review
-        void runExpiredSlipCleanup(ordersRes.data);
-      }
-    };
-
-    try {
-      // ---------- TIER 1: Critical Fast Path (<= 7 small queries, < 450ms) ----------
-      let pkgRes: any;
-      let resourceTableRes: any;
-      let examsRes: any;
-      let bannersRes: any;
-      let popupsRes: any;
-      let reviewsRes: any;
-      let ordersRes: any;
-      let studentsRes: any;
-      let bankRes: any;
-      let videoTableRes: any;
-      let studentSelfRes: any;
-      let studentAttemptsRes: any;
-      let checkoutStoreRes: any;
-      let payhereLinksTableRes: any;
-      let bankAccountsTableRes: any;
-      let qrMethodsTableRes: any;
-
-      if (isAdminContext) {
-        [
-          pkgRes,
-          ordersRes,
-          studentsRes,
-          bankRes,
-          videoTableRes,
-          resourceTableRes,
-          examsRes,
-          payhereLinksTableRes,
-          bankAccountsTableRes,
-          qrMethodsTableRes,
-        ] = await Promise.all([
-          supabase.from('package_configs').select('*'),
-          supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
-          supabase.from('students').select('*').order('created_at', { ascending: false }),
-          supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
-          supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
-          supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
-          supabase.from('ubt_exams').select('*'),
-          supabase.from('payhere_payment_links').select('*').order('sort_order', { ascending: true }),
-          supabase.from('bank_accounts').select('*').order('sort_order', { ascending: true }),
-          supabase.from('payment_qr_methods').select('*').order('sort_order', { ascending: true }),
-        ]);
-        applyPackages(pkgRes);
-        applyOrders(ordersRes);
-        applyStudentsList(studentsRes);
-        if (!bankRes.error && bankRes.data) setBankSettings(mapBankFromDb(bankRes.data));
-        if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
-          const merged = mergeBuiltInComplexExams(examsRes.data.map(mapExamFromDb));
-          setExams(merged);
-        }
-        hasDedicatedPayHereTableRef.current = !payhereLinksTableRes.error;
-        setPayhereSecurityActive(!payhereLinksTableRes.error);
-        if (!payhereLinksTableRes.error && Array.isArray(payhereLinksTableRes.data) && payhereLinksTableRes.data.length > 0) {
-          setPayherePaymentLinks(payhereLinksTableRes.data.map(mapPayHereLinkFromDb));
-        }
-        if (!bankAccountsTableRes.error && Array.isArray(bankAccountsTableRes.data)) {
-          setBankAccounts(bankAccountsTableRes.data.map(mapBankAccountFromDb));
-        }
-        if (!qrMethodsTableRes.error && Array.isArray(qrMethodsTableRes.data)) {
-          setPaymentQrMethods(qrMethodsTableRes.data.map(mapPaymentQrFromDb));
-        }
-      } else if (isCheckoutContext) {
-        [
-          pkgRes,
-          bankRes,
-          checkoutStoreRes,
-          resourceTableRes,
-          bannersRes,
-          popupsRes,
-          payhereLinksTableRes,
-          bankAccountsTableRes,
-          qrMethodsTableRes,
-        ] = await Promise.all([
-          supabase.from('package_configs').select('*'),
-          supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
-          supabase
-            .from('notification_ads')
-            .select('*')
-            .in('id', ['eps_bank_accounts_store', 'eps_payment_qr_store', 'eps_payhere_links_store']),
-          supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
-          supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
-          supabase.from('popup_ads').select('*'),
-          supabase.from('payhere_payment_links').select('*').order('sort_order', { ascending: true }),
-          supabase.from('bank_accounts').select('*').order('sort_order', { ascending: true }),
-          supabase.from('payment_qr_methods').select('*').order('sort_order', { ascending: true }),
-        ]);
-        applyPackages(pkgRes);
-        if (!bankRes.error && bankRes.data) setBankSettings(mapBankFromDb(bankRes.data));
-        if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
-          setBannerAds(bannersRes.data.map(mapBannerFromDb));
-        }
-        if (!popupsRes.error && popupsRes.data && popupsRes.data.length > 0) {
-          setPopupAds(popupsRes.data.map(mapPopupFromDb));
-        }
-        hasDedicatedPayHereTableRef.current = !payhereLinksTableRes.error;
-        setPayhereSecurityActive(!payhereLinksTableRes.error);
-        if (!payhereLinksTableRes.error && Array.isArray(payhereLinksTableRes.data) && payhereLinksTableRes.data.length > 0) {
-          setPayherePaymentLinks(payhereLinksTableRes.data.map(mapPayHereLinkFromDb));
-        }
-        const hasBankTable = !bankAccountsTableRes.error && Array.isArray(bankAccountsTableRes.data);
-        const hasQrTable = !qrMethodsTableRes.error && Array.isArray(qrMethodsTableRes.data);
-        if (hasBankTable) {
-          setBankAccounts(bankAccountsTableRes.data.map(mapBankAccountFromDb));
-        }
-        if (hasQrTable) {
-          setPaymentQrMethods(qrMethodsTableRes.data.map(mapPaymentQrFromDb));
-        }
-        if (!checkoutStoreRes.error && Array.isArray(checkoutStoreRes.data)) {
-          if (!hasBankTable) {
-            const bankStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
-            if (bankStoreRow && typeof bankStoreRow.message === 'string') {
-              try {
-                const parsed = JSON.parse(bankStoreRow.message) as BankAccount[];
-                if (Array.isArray(parsed)) setBankAccounts(parsed);
-              } catch {}
-            }
-          }
-          if (!hasQrTable) {
-            const qrStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
-            if (qrStoreRow && typeof qrStoreRow.message === 'string') {
-              try {
-                const parsed = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
-                if (Array.isArray(parsed)) setPaymentQrMethods(parsed);
-              } catch {}
-            }
-          }
-          if (payhereLinksTableRes?.error) {
-            const payhereStoreRow = checkoutStoreRes.data.find((r: any) => r.id === 'eps_payhere_links_store');
-            if (payhereStoreRow && typeof payhereStoreRow.message === 'string') {
-              try {
-                const parsed = JSON.parse(payhereStoreRow.message) as PayHerePaymentLink[];
-                if (Array.isArray(parsed) && parsed.length > 0) setPayherePaymentLinks(parsed);
-              } catch {}
-            }
-          }
-        }
-      } else if (isStudentContext && user) {
-        [pkgRes, resourceTableRes, videoTableRes, examsRes, studentSelfRes, studentAttemptsRes, bannersRes] =
-          await Promise.all([
-            supabase.from('package_configs').select('*'),
-            supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
-            supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
-            supabase.from('ubt_exams').select('*'),
-            supabase.from('students').select('*').eq('id', user.id).maybeSingle(),
-            supabase.from('exam_attempts').select('*').eq('user_id', user.id).order('date', { ascending: false }),
-            supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
-          ]);
-        applyPackages(pkgRes);
-        if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
-          const merged = mergeBuiltInComplexExams(examsRes.data.map(mapExamFromDb));
-          setExams(merged);
-        }
-        if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
-          setBannerAds(bannersRes.data.map(mapBannerFromDb));
-        }
-        if (!studentSelfRes.error && studentSelfRes.data) {
-          if (Object.prototype.hasOwnProperty.call(studentSelfRes.data, 'video_package_active')) {
-            hasStudentsVideoColumnRef.current = true;
-          }
-          const mappedSelf = mapStudentFromDb(studentSelfRes.data);
-          const { user: checkedSelf, expired } = checkPackageExpired(mappedSelf);
-          if (expired) {
-            supabase
-              .from('students')
-              .update({ package_tier: 'free', package_valid_until: 'expired' })
-              .eq('id', checkedSelf.id)
-              .then(() => {});
-          }
-          setCurrentUser((prev) => (prev && prev.id === checkedSelf.id ? checkedSelf : prev));
-        }
-        if (!studentAttemptsRes.error && Array.isArray(studentAttemptsRes.data)) {
-          setExamAttempts(studentAttemptsRes.data.map(mapAttemptFromDb));
-        }
-      } else {
-        // Public Homepage Fast Path (6 lightweight queries)
-        [pkgRes, bannersRes, popupsRes, reviewsRes, resourceTableRes, examsRes] = await Promise.all([
-          supabase.from('package_configs').select('*'),
-          supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
-          supabase.from('popup_ads').select('*'),
-          supabase.from('student_reviews').select('*').order('date', { ascending: false }),
-          supabase.from('study_resources').select('*').order('created_at', { ascending: false }),
-          supabase.from('ubt_exams').select('*'),
-        ]);
-        applyPackages(pkgRes);
-        if (!bannersRes.error && bannersRes.data && bannersRes.data.length > 0) {
-          setBannerAds(bannersRes.data.map(mapBannerFromDb));
-        }
-        if (!popupsRes.error && popupsRes.data && popupsRes.data.length > 0) {
-          setPopupAds(popupsRes.data.map(mapPopupFromDb));
-        }
-        if (!reviewsRes.error && reviewsRes.data && reviewsRes.data.length > 0) {
-          setReviews(
-            reviewsRes.data
-              .map(mapReviewFromDb)
-              .map((r: StudentReview) => applyReviewMeta(r, reviewMetaMapRef.current))
-          );
-        }
-        if (!examsRes.error && examsRes.data && examsRes.data.length > 0) {
-          const merged = mergeBuiltInComplexExams(examsRes.data.map(mapExamFromDb));
-          setExams(merged);
+      if (Array.isArray(data.orders)) {
+        setOrders(data.orders.map(mapOrderFromDb));
+        if (session?.role === 'admin') {
+          void runExpiredSlipCleanup();
         }
       }
 
-      // Apply Tier 1 studyResources & videoPackages immediately if present
-      if (resourceTableRes) {
-        hasDedicatedResourceTableRef.current = !resourceTableRes.error;
-        if (hasDedicatedResourceTableRef.current && resourceTableRes.data && resourceTableRes.data.length > 0) {
-          if (Object.prototype.hasOwnProperty.call(resourceTableRes.data[0], 'category')) {
-            hasResourceCategoryColumnRef.current = true;
-          }
-          setStudyResources(resourceTableRes.data.map(mapStudyResourceFromTable));
-        }
-      }
-      if (videoTableRes) {
-        hasDedicatedVideoTableRef.current = !videoTableRes.error;
-        if (hasDedicatedVideoTableRef.current && videoTableRes.data && videoTableRes.data.length > 0) {
-          setVideoPackages(videoTableRes.data.map(mapVideoPackageFromTable));
-        }
+      if (Array.isArray(data.payhereNotifications)) {
+        setPayhereNotifications(data.payhereNotifications.map(mapPayHereNotifFromDb));
       }
 
-      // Critical UI data synced — clear syncing indicator immediately (< 500ms)
-      setIsDbSyncing(false);
-
-      if (seq !== refreshSeqRef.current) return;
-
-      // ---------- TIER 2: Silent Background Sync (Remaining tables & legacy stores) ----------
-      const [
-        questionsRes,
-        dictRes,
-        catsRes,
-        notifsRes,
-        bgBankRes,
-        bgOrdersRes,
-        bgStudentsRes,
-        bgExamsRes,
-        bgAttemptsRes,
-        bgReviewsRes,
-        bgBannersRes,
-        bgPopupsRes,
-        bgVideoTableRes,
-        legalTableRes,
-        ticketsTableRes,
-        bgPayhereLinksRes,
-        bgBankAccountsRes,
-        bgQrMethodsRes,
-      ] = await Promise.all([
-        fetchAllQuestionsFromDb(),
-        fetchAllDictionaryWordsFromDb(),
-        supabase.from('dictionary_categories').select('*'),
-        supabase
-          .from('notification_ads')
-          .select('*')
-          .not('id', 'in', '("dict_trending_counts","eps_dict_device_usage")'),
-        bankRes ? Promise.resolve(bankRes) : supabase.from('bank_settings').select('*').eq('id', 'default').maybeSingle(),
-        ordersRes
-          ? Promise.resolve(ordersRes)
-          : supabase.from('payment_orders').select('*').order('submitted_at', { ascending: false }),
-        studentsRes
-          ? Promise.resolve(studentsRes)
-          : supabase.from('students').select('*').order('created_at', { ascending: false }),
-        examsRes ? Promise.resolve(examsRes) : supabase.from('ubt_exams').select('*'),
-        studentAttemptsRes
-          ? Promise.resolve(studentAttemptsRes)
-          : supabase.from('exam_attempts').select('*').order('date', { ascending: false }),
-        reviewsRes ? Promise.resolve(reviewsRes) : supabase.from('student_reviews').select('*').order('date', { ascending: false }),
-        bannersRes ? Promise.resolve(bannersRes) : supabase.from('banner_ads').select('*').order('sort_order', { ascending: true }),
-        popupsRes ? Promise.resolve(popupsRes) : supabase.from('popup_ads').select('*'),
-        videoTableRes
-          ? Promise.resolve(videoTableRes)
-          : supabase.from('video_packages').select('*').order('created_at', { ascending: false }),
-        supabase.from('legal_policies').select('*'),
-        supabase.from('support_tickets').select('*').order('created_at', { ascending: false }),
-        payhereLinksTableRes
-          ? Promise.resolve(payhereLinksTableRes)
-          : supabase.from('payhere_payment_links').select('*').order('sort_order', { ascending: true }),
-        bankAccountsTableRes
-          ? Promise.resolve(bankAccountsTableRes)
-          : supabase.from('bank_accounts').select('*').order('sort_order', { ascending: true }),
-        qrMethodsTableRes
-          ? Promise.resolve(qrMethodsTableRes)
-          : supabase.from('payment_qr_methods').select('*').order('sort_order', { ascending: true }),
-      ]);
-
-      if (seq !== refreshSeqRef.current) return;
-
-      hasDedicatedPayHereTableRef.current = !bgPayhereLinksRes.error;
-      setPayhereSecurityActive(!bgPayhereLinksRes.error);
-      if (!bgPayhereLinksRes.error && Array.isArray(bgPayhereLinksRes.data) && bgPayhereLinksRes.data.length > 0) {
-        setPayherePaymentLinks(bgPayhereLinksRes.data.map(mapPayHereLinkFromDb));
-      }
-      const hasBgBankTable = !bgBankAccountsRes.error && Array.isArray(bgBankAccountsRes.data);
-      const hasBgQrTable = !bgQrMethodsRes.error && Array.isArray(bgQrMethodsRes.data);
-      if (hasBgBankTable) {
-        setBankAccounts(bgBankAccountsRes.data.map(mapBankAccountFromDb));
-      }
-      if (hasBgQrTable) {
-        setPaymentQrMethods(bgQrMethodsRes.data.map(mapPaymentQrFromDb));
+      if (Array.isArray(data.payherePaymentLinks) && data.payherePaymentLinks.length > 0) {
+        setPayherePaymentLinks(data.payherePaymentLinks.map(mapPayHereLinkFromDb));
       }
 
-      if (!bankRes && !bgBankRes.error && bgBankRes.data) {
-        const mappedBank = mapBankFromDb(bgBankRes.data);
+      const bankAccountList = Array.isArray(data.bankAccounts)
+        ? data.bankAccounts.map(mapBankAccountFromDb)
+        : [];
+      const qrMethodList = Array.isArray(data.paymentQrMethods)
+        ? data.paymentQrMethods.map(mapPaymentQrFromDb)
+        : [];
+
+      if (bankAccountList.length > 0) {
+        setBankAccounts(bankAccountList);
+      }
+      if (qrMethodList.length > 0) {
+        setPaymentQrMethods(qrMethodList);
+      }
+
+      const notifRows = Array.isArray(data.notificationAds) ? data.notificationAds : [];
+
+      if (data.bankSettings) {
+        const mappedBank = mapBankFromDb(data.bankSettings);
         setBankSettings(mappedBank);
-
-        const hasStoreRow =
-          !notifsRes.error &&
-          Array.isArray(notifsRes.data) &&
-          notifsRes.data.some((r: any) => r.id === 'eps_bank_accounts_store');
-
-        if (!hasBgBankTable && !hasStoreRow && mappedBank.accountNumber) {
+        const hasStoreRow = notifRows.some((r: any) => r.id === 'eps_bank_accounts_store');
+        if (bankAccountList.length === 0 && !hasStoreRow && mappedBank.accountNumber) {
           setBankAccounts([
             {
               id: 'bank_default',
@@ -2361,38 +2016,92 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      if (!ordersRes) applyOrders(bgOrdersRes);
-      if (!studentsRes) applyStudentsList(bgStudentsRes);
+      if (notifRows.length > 0) {
+        let parsedBanksFromDb: BankAccount[] = [];
+        const bankStoreRow = notifRows.find((r: any) => r.id === 'eps_bank_accounts_store');
+        if (bankAccountList.length === 0 && bankStoreRow && typeof bankStoreRow.message === 'string') {
+          try {
+            const parsedBanks = JSON.parse(bankStoreRow.message) as BankAccount[];
+            if (Array.isArray(parsedBanks)) {
+              parsedBanksFromDb = parsedBanks;
+              setBankAccounts(parsedBanks);
+            }
+          } catch {}
+        }
 
-      const resolvedExamsForMerge = mergeBuiltInComplexExams(
-        !examsRes && !bgExamsRes.error && bgExamsRes.data && bgExamsRes.data.length > 0
-          ? bgExamsRes.data.map(mapExamFromDb)
-          : !examsRes?.error && examsRes?.data && examsRes.data.length > 0
-          ? examsRes.data.map(mapExamFromDb)
-          : examsRef.current
-      );
+        const qrStoreRow = notifRows.find((r: any) => r.id === 'eps_payment_qr_store');
+        if (qrMethodList.length === 0 && qrStoreRow && typeof qrStoreRow.message === 'string') {
+          try {
+            const parsedQrs = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
+            if (Array.isArray(parsedQrs)) {
+              setPaymentQrMethods(parsedQrs);
+            }
+          } catch {}
+        } else if (qrMethodList.length === 0 && !qrStoreRow) {
+          const legacyQrs: PaymentQrMethod[] = [];
+          const seenQrUrls = new Set<string>();
+          for (const b of parsedBanksFromDb) {
+            if (b.qrCodeUrl && !seenQrUrls.has(b.qrCodeUrl)) {
+              seenQrUrls.add(b.qrCodeUrl);
+              legacyQrs.push({
+                id: `qr_migrated_${b.id}`,
+                title: `${b.bankName} QR`,
+                merchantName: b.accountName,
+                qrCodeUrl: b.qrCodeUrl,
+                isActive: b.isActive,
+                createdAt: b.createdAt,
+              });
+            }
+          }
+          const settingsQr = data.bankSettings?.qr_code_url ? String(data.bankSettings.qr_code_url) : '';
+          if (settingsQr && !seenQrUrls.has(settingsQr) && !settingsQr.includes('api.qrserver.com')) {
+            legacyQrs.push({
+              id: 'qr_migrated_default',
+              title: 'LankaQR Payment',
+              merchantName: data.bankSettings?.account_name || 'EPS Sri Lanka',
+              qrCodeUrl: settingsQr,
+              isActive: true,
+            });
+          }
+          if (legacyQrs.length > 0) {
+            setPaymentQrMethods(legacyQrs);
+          }
+        }
 
-      // Persist missing built-in Complex UBT Exams into ubt_exams cleanly in the background
-      const remoteExamIdSet = new Set(
-        (!examsRes && !bgExamsRes.error && Array.isArray(bgExamsRes.data)
-          ? bgExamsRes.data
-          : !examsRes?.error && Array.isArray(examsRes?.data)
-          ? examsRes.data
-          : []
-        ).map((row: any) => row.id)
-      );
-      const missingComplexExams = COMPLEX_UBT_EXAMS.filter(
-        (ex) => !remoteExamIdSet.has(ex.id) && !deletedExamIdsRef.current.has(ex.id)
-      );
-      if (missingComplexExams.length > 0) {
-        void supabase
-          .from('ubt_exams')
-          .upsert(missingComplexExams.map(mapExamToDb), { onConflict: 'id' })
-          .then(() => {});
+        if (!caps?.hasDedicatedPayHereTable) {
+          const payhereStoreRow = notifRows.find((r: any) => r.id === 'eps_payhere_links_store');
+          if (payhereStoreRow && typeof payhereStoreRow.message === 'string') {
+            try {
+              const parsedLinks = JSON.parse(payhereStoreRow.message) as PayHerePaymentLink[];
+              if (Array.isArray(parsedLinks) && parsedLinks.length > 0) {
+                setPayherePaymentLinks(parsedLinks);
+              }
+            } catch {}
+          }
+        }
       }
 
-      if (!questionsRes.error && Array.isArray(questionsRes.data)) {
-        const dbQuestions = questionsRes.data.map(mapQuestionFromDb);
+      const rawExamRows = Array.isArray(data.exams) ? data.exams : [];
+      const resolvedExamsForMerge = mergeBuiltInComplexExams(
+        rawExamRows.length > 0 ? rawExamRows.map(mapExamFromDb) : examsRef.current
+      );
+      setExams(resolvedExamsForMerge);
+
+      if (session?.role === 'admin') {
+        const remoteExamIdSet = new Set(rawExamRows.map((row: any) => row.id));
+        const missingComplexExams = COMPLEX_UBT_EXAMS.filter(
+          (ex) => !remoteExamIdSet.has(ex.id) && !deletedExamIdsRef.current.has(ex.id)
+        );
+        if (missingComplexExams.length > 0) {
+          void callGateway('admin_upsert_row', {
+            table: 'ubt_exams',
+            row: missingComplexExams.map(mapExamToDb),
+          }).catch(() => {});
+        }
+      }
+
+      if (Array.isArray(data.questions)) {
+        const dbQuestions = data.questions.map(mapQuestionFromDb);
         const dismissed = getDismissedUbtKeys();
 
         const existingIds = new Set(dbQuestions.map((q) => q.id));
@@ -2424,78 +2133,68 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         hasHydratedQuestionsFromDbRef.current = true;
         setQuestions(mergedResult.merged);
 
-        const dbById = new Map(dbQuestions.map((q) => [q.id, q]));
-        const toSyncToDb = mergedResult.merged.filter((q) => {
-          const dbMatch = dbById.get(q.id);
-          return !dbMatch || !areQuestionRecordsEqual(dbMatch, q);
-        });
-        if (toSyncToDb.length > 0) {
-          void upsertQuestionsInBatches(toSyncToDb);
+        if (session?.role === 'admin') {
+          const dbById = new Map(dbQuestions.map((q) => [q.id, q]));
+          const toSyncToDb = mergedResult.merged.filter((q) => {
+            const dbMatch = dbById.get(q.id);
+            return !dbMatch || !areQuestionRecordsEqual(dbMatch, q);
+          });
+          if (toSyncToDb.length > 0) {
+            void upsertQuestionsInBatches(toSyncToDb);
+          }
         }
       }
 
-      if (!examsRes && !bgExamsRes.error && bgExamsRes.data && bgExamsRes.data.length > 0) {
-        setExams(resolvedExamsForMerge);
-      }
-
-      if (!studentAttemptsRes && !bgAttemptsRes.error && bgAttemptsRes.data) {
-        setExamAttempts(bgAttemptsRes.data.map(mapAttemptFromDb));
+      if (Array.isArray(data.examAttempts)) {
+        setExamAttempts(data.examAttempts.map(mapAttemptFromDb));
       }
 
       const mergedDictByKorean = new Map<string, DictionaryWord>();
-      const dbDictList =
-        !dictRes.error && Array.isArray(dictRes.data)
-          ? dictRes.data.map(mapDictFromDb).filter((w) => w.korean.trim() && w.sinhala.trim())
-          : [];
-
+      const dbDictList = Array.isArray(data.dictionaryWords)
+        ? data.dictionaryWords.map(mapDictFromDb).filter((w) => w.korean.trim() && w.sinhala.trim())
+        : [];
       for (const w of dbDictList) {
         const kKey = w.korean.trim().toLowerCase();
-        if (!mergedDictByKorean.has(kKey)) {
-          mergedDictByKorean.set(kKey, w);
-        }
+        if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, w);
       }
       for (const pdfW of PDF_DICTIONARY_WORDS) {
         const kKey = pdfW.korean.trim().toLowerCase();
-        if (!mergedDictByKorean.has(kKey)) {
-          mergedDictByKorean.set(kKey, pdfW);
-        }
+        if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, pdfW);
       }
       const finalDictWords = Array.from(mergedDictByKorean.values());
       setDictionaryWords(finalDictWords);
 
-      const dbCatNames =
-        !catsRes.error && Array.isArray(catsRes.data)
-          ? catsRes.data.map((c: any) => String(c.name || '').trim()).filter(Boolean)
-          : [];
-      const mergedCategories = Array.from(
-        new Set([
-          ...DEFAULT_CATEGORIES,
-          ...PDF_DICTIONARY_CATEGORIES,
-          ...dbCatNames,
-          ...finalDictWords.map((w) => w.category).filter(Boolean),
-        ])
+      const dbCatNames = Array.isArray(data.dictionaryCategories)
+        ? data.dictionaryCategories.map((c: any) => String(c.name || '').trim()).filter(Boolean)
+        : [];
+      setDictionaryCategories(
+        Array.from(
+          new Set([
+            ...DEFAULT_CATEGORIES,
+            ...PDF_DICTIONARY_CATEGORIES,
+            ...dbCatNames,
+            ...finalDictWords.map((w) => w.category).filter(Boolean),
+          ])
+        )
       );
-      setDictionaryCategories(mergedCategories);
 
       let parsedReviewMetaFromDb: Record<string, StudentReviewMeta> = {
         ...reviewMetaMapRef.current,
       };
-      if (!notifsRes.error && Array.isArray(notifsRes.data)) {
-        const metaRow = notifsRes.data.find((r: any) => r.id === STUDENT_REVIEWS_META_RECORD_ID);
-        if (metaRow && typeof metaRow.message === 'string') {
-          try {
-            const parsed = JSON.parse(metaRow.message) as Record<string, StudentReviewMeta>;
-            if (parsed && typeof parsed === 'object') {
-              parsedReviewMetaFromDb = { ...parsedReviewMetaFromDb, ...parsed };
-              reviewMetaMapRef.current = parsedReviewMetaFromDb;
-            }
-          } catch {}
-        }
+      const metaRow = notifRows.find((r: any) => r.id === STUDENT_REVIEWS_META_RECORD_ID);
+      if (metaRow && typeof metaRow.message === 'string') {
+        try {
+          const parsed = JSON.parse(metaRow.message) as Record<string, StudentReviewMeta>;
+          if (parsed && typeof parsed === 'object') {
+            parsedReviewMetaFromDb = { ...parsedReviewMetaFromDb, ...parsed };
+            reviewMetaMapRef.current = parsedReviewMetaFromDb;
+          }
+        } catch {}
       }
 
-      if (!reviewsRes && !bgReviewsRes.error && bgReviewsRes.data && bgReviewsRes.data.length > 0) {
+      if (Array.isArray(data.reviews) && data.reviews.length > 0) {
         setReviews(
-          bgReviewsRes.data
+          data.reviews
             .map(mapReviewFromDb)
             .map((r: StudentReview) => applyReviewMeta(r, parsedReviewMetaFromDb))
         );
@@ -2503,372 +2202,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setReviews((prev) => prev.map((r) => applyReviewMeta(r, parsedReviewMetaFromDb)));
       }
 
-      if (!bannersRes && !bgBannersRes.error && bgBannersRes.data && bgBannersRes.data.length > 0) {
-        setBannerAds(bgBannersRes.data.map(mapBannerFromDb));
+      if (Array.isArray(data.bannerAds) && data.bannerAds.length > 0) {
+        setBannerAds(data.bannerAds.map(mapBannerFromDb));
+      }
+      if (Array.isArray(data.popupAds) && data.popupAds.length > 0) {
+        setPopupAds(data.popupAds.map(mapPopupFromDb));
       }
 
-      if (!popupsRes && !bgPopupsRes.error && bgPopupsRes.data && bgPopupsRes.data.length > 0) {
-        setPopupAds(bgPopupsRes.data.map(mapPopupFromDb));
+      const legacyResRows = notifRows.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('res_'));
+      const legacyVidRows = notifRows.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('vid_'));
+
+      const adRows = notifRows.filter(
+        (r: any) =>
+          !(
+            typeof r.id === 'string' &&
+            (r.id.startsWith('res_') ||
+              r.id.startsWith('vid_') ||
+              r.id.startsWith('ticket_') ||
+              r.id === 'dict_trending_counts' ||
+              r.id === 'eps_bank_accounts_store' ||
+              r.id === 'eps_payment_qr_store' ||
+              r.id === 'eps_payhere_links_store' ||
+              r.id === 'eps_legal_policies_store' ||
+              r.id === STUDENT_REVIEWS_META_RECORD_ID ||
+              r.id === 'eps_lecturer_portal_store' ||
+              r.id === 'eps_dict_device_usage')
+          )
+      );
+      if (adRows.length > 0) {
+        setNotificationAds(adRows.map(mapNotifFromDb));
       }
 
-      hasDedicatedVideoTableRef.current = !bgVideoTableRes.error;
-
-      let legacyResRows: any[] = [];
-      let legacyVidRows: any[] = [];
-
-      if (!notifsRes.error && notifsRes.data && notifsRes.data.length > 0) {
-        legacyResRows = notifsRes.data.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('res_'));
-        legacyVidRows = notifsRes.data.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('vid_'));
-
-        let parsedBanksFromDb: BankAccount[] = [];
-        const hasNormalizedBanks =
-          !bgBankAccountsRes.error &&
-          Array.isArray(bgBankAccountsRes.data) &&
-          bgBankAccountsRes.data.length > 0;
-        const hasNormalizedQrs =
-          !bgQrMethodsRes.error &&
-          Array.isArray(bgQrMethodsRes.data) &&
-          bgQrMethodsRes.data.length > 0;
-
-        const bankStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_bank_accounts_store');
-        if (!hasNormalizedBanks && bankStoreRow && typeof bankStoreRow.message === 'string') {
-          try {
-            const parsedBanks = JSON.parse(bankStoreRow.message) as BankAccount[];
-            if (Array.isArray(parsedBanks)) {
-              parsedBanksFromDb = parsedBanks;
-              setBankAccounts(parsedBanks);
-            }
-          } catch {}
-        }
-
-        const qrStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_payment_qr_store');
-        if (!hasNormalizedQrs && qrStoreRow && typeof qrStoreRow.message === 'string') {
-          try {
-            const parsedQrs = JSON.parse(qrStoreRow.message) as PaymentQrMethod[];
-            if (Array.isArray(parsedQrs)) {
-              setPaymentQrMethods(parsedQrs);
-            }
-          } catch {}
-        } else if (!hasNormalizedQrs && !qrStoreRow) {
-          const legacyQrs: PaymentQrMethod[] = [];
-          const seenQrUrls = new Set<string>();
-          for (const b of parsedBanksFromDb) {
-            if (b.qrCodeUrl && !seenQrUrls.has(b.qrCodeUrl)) {
-              seenQrUrls.add(b.qrCodeUrl);
-              legacyQrs.push({
-                id: `qr_migrated_${b.id}`,
-                title: `${b.bankName} QR`,
-                merchantName: b.accountName,
-                qrCodeUrl: b.qrCodeUrl,
-                isActive: b.isActive,
-                createdAt: b.createdAt,
-              });
-            }
-          }
-          const settingsQr = !bgBankRes.error && bgBankRes.data?.qr_code_url ? String(bgBankRes.data.qr_code_url) : '';
-          if (settingsQr && !seenQrUrls.has(settingsQr) && !settingsQr.includes('api.qrserver.com')) {
-            legacyQrs.push({
-              id: 'qr_migrated_default',
-              title: 'LankaQR Payment',
-              merchantName: (!bgBankRes.error && bgBankRes.data?.account_name) || 'EPS Sri Lanka',
-              qrCodeUrl: settingsQr,
-              isActive: true,
-            });
-          }
-          if (legacyQrs.length > 0) {
-            setPaymentQrMethods(legacyQrs);
-          }
-        }
-
-        if (bgPayhereLinksRes.error) {
-          const payhereStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_payhere_links_store');
-          if (payhereStoreRow && typeof payhereStoreRow.message === 'string') {
-            try {
-              const parsedLinks = JSON.parse(payhereStoreRow.message) as PayHerePaymentLink[];
-              if (Array.isArray(parsedLinks) && parsedLinks.length > 0) {
-                setPayherePaymentLinks(parsedLinks);
-              }
-            } catch {}
-          }
-        }
-
-        const lecturerStoreRow = notifsRes.data.find((r: any) => r.id === LECTURER_STORE_RECORD_ID);
-        if (lecturerStoreRow && typeof lecturerStoreRow.message === 'string') {
-          try {
-            const parsed = JSON.parse(lecturerStoreRow.message) as Partial<LecturerPortalStoreSnapshot>;
-            if (parsed && Array.isArray(parsed.lecturers)) {
-              const hydrated: LecturerPortalStoreSnapshot = {
-                lecturers: parsed.lecturers || [],
-                courses: Array.isArray(parsed.courses) ? parsed.courses : [],
-                sales: Array.isArray(parsed.sales) ? parsed.sales : [],
-                withdrawals: Array.isArray(parsed.withdrawals) ? parsed.withdrawals : [],
-                notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-                payoutSettings: parsed.payoutSettings || DEFAULT_LECTURER_PAYOUT_SETTINGS,
-                updatedAt: parsed.updatedAt || new Date().toISOString(),
-              };
-              setLecturerStore(hydrated);
-              try {
-                localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(hydrated));
-              } catch {}
-            }
-          } catch {}
-        }
-
-        const adRows = notifsRes.data.filter(
-          (r: any) =>
-            !(
-              typeof r.id === 'string' &&
-              (r.id.startsWith('res_') ||
-                r.id.startsWith('vid_') ||
-                r.id.startsWith('ticket_') ||
-                r.id === 'dict_trending_counts' ||
-                r.id === 'eps_bank_accounts_store' ||
-                r.id === 'eps_payment_qr_store' ||
-                r.id === 'eps_payhere_links_store' ||
-                r.id === 'eps_legal_policies_store' ||
-                r.id === STUDENT_REVIEWS_META_RECORD_ID ||
-                r.id === LECTURER_STORE_RECORD_ID ||
-                r.id === 'eps_dict_device_usage')
-            )
-        );
-
-        if (adRows.length > 0) {
-          setNotificationAds(adRows.map(mapNotifFromDb));
-        }
-      }
-
-      // Sync dedicated Lecturer Portal tables if provisioned via SQL
-      try {
-        const [lecRowsRes, lecCoursesRes, lecLessonsRes, lecPayoutRes, lecSalesRes, lecWithdrawRes, lecNotifsRes] =
-          await Promise.all([
-            supabase.from('lecturers').select('*').order('created_at', { ascending: false }),
-            supabase.from('lecturer_courses').select('*').order('created_at', { ascending: false }),
-            supabase.from('lecturer_course_lessons').select('*').order('lesson_number', { ascending: true }),
-            supabase.from('lecturer_payout_settings').select('*').eq('id', 'default').maybeSingle(),
-            supabase.from('lecturer_sales').select('*').order('purchased_at', { ascending: false }),
-            supabase.from('lecturer_withdrawals').select('*').order('requested_at', { ascending: false }),
-            supabase.from('lecturer_notifications').select('*').order('created_at', { ascending: false }),
-          ]);
-
-        if (!lecRowsRes.error && !lecCoursesRes.error && !lecLessonsRes.error) {
-          hasDedicatedLecturerTablesRef.current = true;
-          const dbLecturers: LecturerProfile[] = (lecRowsRes.data || []).map((r: any) => ({
-            id: String(r.id),
-            fullName: String(r.full_name || ''),
-            photoUrl: r.photo_url || undefined,
-            nicNumber: r.nic_number || undefined,
-            whatsapp: String(r.whatsapp || ''),
-            email: String(r.email || ''),
-            bio: r.bio || undefined,
-            bankName: String(r.bank_name || ''),
-            bankBranch: String(r.bank_branch || ''),
-            bankAccountHolder: String(r.bank_account_holder || ''),
-            bankAccountNumber: String(r.bank_account_number || ''),
-            commissionPercent: Number(r.commission_percent ?? 70),
-            isActive: Boolean(r.is_active),
-            approvalStatus: (r.approval_status as any) || 'approved',
-            createdAt: String(r.created_at || new Date().toISOString()),
-            updatedAt: r.updated_at || undefined,
-          }));
-          const dbLessonsByCourse = new Map<string, any[]>();
-          for (const l of lecLessonsRes.data || []) {
-            const cid = String(l.course_id);
-            const list = dbLessonsByCourse.get(cid) || [];
-            list.push({
-              id: String(l.id),
-              courseId: cid,
-              lessonNumber: Number(l.lesson_number ?? 1),
-              title: String(l.title || ''),
-              description: l.description || undefined,
-              youtubeUrl: String(l.youtube_url || ''),
-              price: Number(l.price ?? 0),
-              durationText: l.duration_text || undefined,
-              payhereUrl: l.payhere_url || undefined,
-              payhereCode: l.payhere_code || undefined,
-              isFreePreview: Boolean(l.is_free_preview),
-              isActive: Boolean(l.is_active),
-            });
-            dbLessonsByCourse.set(cid, list);
-          }
-          const dbCourses: LecturerCoursePackage[] = (lecCoursesRes.data || []).map((c: any) => ({
-            id: String(c.id),
-            lecturerId: String(c.lecturer_id),
-            title: String(c.title || ''),
-            koreanTitle: c.korean_title || undefined,
-            descriptionSinhala: String(c.description_sinhala || ''),
-            thumbnailUrl: c.thumbnail_url || undefined,
-            packagePrice: Number(c.package_price ?? 0),
-            youtubePlaylistUrl: c.youtube_playlist_url || undefined,
-            payhereUrl: c.payhere_url || undefined,
-            payhereCode: c.payhere_code || undefined,
-            allowSingleLessonPurchase: Boolean(c.allow_single_lesson_purchase ?? true),
-            isActive: Boolean(c.is_active ?? true),
-            lessons: dbLessonsByCourse.get(String(c.id)) || [],
-            createdAt: String(c.created_at || new Date().toISOString()),
-            updatedAt: c.updated_at || undefined,
-          }));
-          const dbSettings: LecturerPayoutSettings = lecPayoutRes.data
-            ? {
-                payhereFeePercent: Number(lecPayoutRes.data.payhere_fee_percent ?? 4),
-                serviceFeeType: lecPayoutRes.data.service_fee_type === 'percentage' ? 'percentage' : 'fixed',
-                serviceFeeValue: Number(lecPayoutRes.data.service_fee_value ?? 70),
-                taxType: lecPayoutRes.data.tax_type === 'percentage' ? 'percentage' : 'fixed',
-                taxValue: Number(lecPayoutRes.data.tax_value ?? 35),
-                updatedAt: String(lecPayoutRes.data.updated_at || new Date().toISOString()),
-              }
-            : lecturerStoreRef.current.payoutSettings;
-          const dbSales: LecturerSaleRecord[] = !lecSalesRes.error && Array.isArray(lecSalesRes.data)
-            ? lecSalesRes.data.map((s: any) => ({
-                id: String(s.id),
-                orderId: String(s.order_id || ''),
-                lecturerId: String(s.lecturer_id),
-                courseId: String(s.course_id),
-                courseTitle: String(s.course_title || ''),
-                lessonId: s.lesson_id || undefined,
-                lessonTitle: s.lesson_title || undefined,
-                purchaseScope: s.purchase_scope === 'single_lesson' ? 'single_lesson' : 'full_package',
-                studentUserId: s.student_user_id || undefined,
-                studentName: String(s.student_name || 'Student'),
-                studentWhatsapp: s.student_whatsapp || undefined,
-                studentEmail: s.student_email || undefined,
-                paymentMethod: (s.payment_method as any) || 'payhere',
-                grossAmount: Number(s.gross_amount ?? 0),
-                payhereFeePercent: Number(s.payhere_fee_percent ?? 0),
-                payhereFeeAmount: Number(s.payhere_fee_amount ?? 0),
-                netAfterGateway: Number(s.net_after_gateway ?? 0),
-                commissionPercent: Number(s.commission_percent ?? 0),
-                lecturerEarningAmount: Number(s.lecturer_earning_amount ?? 0),
-                status: (s.status as any) || 'pending',
-                withdrawalId: s.withdrawal_id || null,
-                slipUrl: s.slip_url || undefined,
-                transactionId: s.transaction_id || undefined,
-                purchasedAt: String(s.purchased_at || new Date().toISOString()),
-                approvedAt: s.approved_at || undefined,
-              }))
-            : lecturerStoreRef.current.sales;
-          const dbWithdrawals: LecturerWithdrawal[] = !lecWithdrawRes.error && Array.isArray(lecWithdrawRes.data)
-            ? lecWithdrawRes.data.map((w: any) => ({
-                id: String(w.id),
-                lecturerId: String(w.lecturer_id),
-                lecturerName: w.lecturer_name || undefined,
-                lecturerEmail: w.lecturer_email || undefined,
-                lecturerWhatsapp: w.lecturer_whatsapp || undefined,
-                grossAmount: Number(w.gross_amount ?? 0),
-                serviceFeeAmount: Number(w.service_fee_amount ?? 0),
-                taxAmount: Number(w.tax_amount ?? 0),
-                netPayoutAmount: Number(w.net_payout_amount ?? 0),
-                salesCount: Number(w.sales_count ?? 0),
-                status: (w.status as LecturerWithdrawalStatus) || 'requested',
-                bankName: String(w.bank_name || ''),
-                bankBranch: String(w.bank_branch || ''),
-                bankAccountHolder: String(w.bank_account_holder || ''),
-                bankAccountNumber: String(w.bank_account_number || ''),
-                bankReference: w.bank_reference || null,
-                adminNote: w.admin_note || null,
-                requestedAt: String(w.requested_at || new Date().toISOString()),
-                acceptedAt: w.accepted_at || null,
-                checkingAt: w.checking_at || null,
-                pendingBankAt: w.pending_bank_at || null,
-                completedAt: w.completed_at || null,
-              }))
-            : lecturerStoreRef.current.withdrawals;
-          const dbNotifs: LecturerNotification[] = !lecNotifsRes.error && Array.isArray(lecNotifsRes.data)
-            ? lecNotifsRes.data.map((n: any) => ({
-                id: String(n.id),
-                lecturerId: String(n.lecturer_id),
-                withdrawalId: n.withdrawal_id || null,
-                statusStep: String(n.status_step || ''),
-                title: String(n.title || ''),
-                message: String(n.message || ''),
-                isRead: Boolean(n.is_read),
-                createdAt: String(n.created_at || new Date().toISOString()),
-              }))
-            : lecturerStoreRef.current.notifications;
-
-          if (
-            dbLecturers.length > 0 ||
-            dbCourses.length > 0 ||
-            dbSales.length > 0 ||
-            dbWithdrawals.length > 0
-          ) {
-            const mergedSnap: LecturerPortalStoreSnapshot = {
-              lecturers: dbLecturers,
-              courses: dbCourses,
-              sales: dbSales,
-              withdrawals: dbWithdrawals,
-              notifications: dbNotifs,
-              payoutSettings: dbSettings,
-              updatedAt: new Date().toISOString(),
-            };
-            setLecturerStore(mergedSnap);
-            try {
-              localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(mergedSnap));
-            } catch {}
-          }
-        }
-      } catch {}
-
-      // Sync Support Tickets from dedicated `support_tickets` table + `notification_ads` fallback (`ticket_*`)
-      {
+      if (Array.isArray(data.supportTickets)) {
         const ticketMap = new Map<string, SupportTicket>();
-        hasDedicatedTicketTableRef.current = !ticketsTableRes.error;
-        if (!ticketsTableRes.error && Array.isArray(ticketsTableRes.data)) {
-          for (const row of ticketsTableRes.data) {
-            const parsed = mapSupportTicketFromDb(row);
+        for (const row of data.supportTickets) {
+          const parsed = mapSupportTicketFromDb(row);
+          ticketMap.set(parsed.id, parsed);
+        }
+        const legacyTicketRows = notifRows.filter(
+          (r: any) => typeof r.id === 'string' && r.id.startsWith('ticket_')
+        );
+        for (const row of legacyTicketRows) {
+          const parsed = mapSupportTicketFromLegacyRow(row);
+          if (parsed && !ticketMap.has(parsed.id)) {
             ticketMap.set(parsed.id, parsed);
           }
         }
-        if (!notifsRes.error && Array.isArray(notifsRes.data)) {
-          const legacyTicketRows = notifsRes.data.filter(
-            (r: any) => typeof r.id === 'string' && r.id.startsWith('ticket_')
-          );
-          for (const row of legacyTicketRows) {
-            const parsed = mapSupportTicketFromLegacyRow(row);
-            if (parsed && !ticketMap.has(parsed.id)) {
-              ticketMap.set(parsed.id, parsed);
-              if (hasDedicatedTicketTableRef.current) {
-                supabase
-                  .from('support_tickets')
-                  .upsert(mapSupportTicketToDb(parsed))
-                  .then(() => {});
-              }
-            }
-          }
-        }
-        const mergedTickets = Array.from(ticketMap.values()).sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        setSupportTickets(
+          Array.from(ticketMap.values()).sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          )
         );
-        setSupportTickets(mergedTickets);
       }
 
-      // Sync Live Legal Policies from dedicated table (`legal_policies`) and/or fallback (`eps_legal_policies_store`)
+      // Sync Legal Policies
       {
         const nextLegal = createDefaultLegalPolicies();
         let hasRemoteLegal = false;
-
-        if (!notifsRes.error && Array.isArray(notifsRes.data)) {
-          const legalStoreRow = notifsRes.data.find((r: any) => r.id === 'eps_legal_policies_store');
-          if (legalStoreRow && typeof legalStoreRow.message === 'string') {
-            try {
-              const parsed = JSON.parse(legalStoreRow.message) as Partial<LegalPoliciesMap>;
-              ALL_LEGAL_POLICY_KEYS.forEach((k) => {
-                if (parsed[k]?.en?.sections && parsed[k]?.si?.sections) {
-                  nextLegal[k] = {
-                    en: parsed[k]!.en,
-                    si: parsed[k]!.si,
-                    updatedAt: parsed[k]!.updatedAt,
-                  };
-                  hasRemoteLegal = true;
-                }
-              });
-            } catch {}
-          }
+        const legalStoreRow = notifRows.find((r: any) => r.id === 'eps_legal_policies_store');
+        if (legalStoreRow && typeof legalStoreRow.message === 'string') {
+          try {
+            const parsed = JSON.parse(legalStoreRow.message) as Partial<LegalPoliciesMap>;
+            ALL_LEGAL_POLICY_KEYS.forEach((k) => {
+              if (parsed[k]?.en?.sections && parsed[k]?.si?.sections) {
+                nextLegal[k] = {
+                  en: parsed[k]!.en,
+                  si: parsed[k]!.si,
+                  updatedAt: parsed[k]!.updatedAt,
+                };
+                hasRemoteLegal = true;
+              }
+            });
+          } catch {}
         }
 
-        hasDedicatedLegalTableRef.current = !legalTableRes.error;
         const presentLegalIds = new Set<string>();
-        if (!legalTableRes.error && Array.isArray(legalTableRes.data) && legalTableRes.data.length > 0) {
-          for (const row of legalTableRes.data) {
+        if (Array.isArray(data.legalPolicies) && data.legalPolicies.length > 0) {
+          for (const row of data.legalPolicies) {
             const k = row?.id as LegalPolicyKey;
             if (ALL_LEGAL_POLICY_KEYS.includes(k) && row.en_doc && row.si_doc) {
               presentLegalIds.add(k);
@@ -2882,23 +2292,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
-        // Auto-seed any missing legal policy documents into legal_policies table
-        if (hasDedicatedLegalTableRef.current && presentLegalIds.size < ALL_LEGAL_POLICY_KEYS.length) {
-          const missingRows = ALL_LEGAL_POLICY_KEYS
-            .filter((k) => !presentLegalIds.has(k))
-            .map((k) => ({
-              id: k,
-              path: getLegalPolicyPath(k),
-              en_doc: nextLegal[k].en,
-              si_doc: nextLegal[k].si,
-              updated_at: nextLegal[k].updatedAt || new Date().toISOString(),
-            }));
-          if (missingRows.length > 0) {
-            supabase.from('legal_policies').upsert(missingRows).then(() => {});
+        if (
+          session?.role === 'admin' &&
+          caps?.hasDedicatedLegalTable &&
+          presentLegalIds.size < ALL_LEGAL_POLICY_KEYS.length
+        ) {
+          for (const k of ALL_LEGAL_POLICY_KEYS) {
+            if (!presentLegalIds.has(k)) {
+              void callGateway('admin_persist_legal_policy', {
+                key: k,
+                path: getLegalPolicyPath(k),
+                entry: {
+                  en: nextLegal[k].en,
+                  si: nextLegal[k].si,
+                  updatedAt: nextLegal[k].updatedAt || new Date().toISOString(),
+                },
+                fullMap: nextLegal,
+              }).catch(() => {});
+            }
           }
         }
 
-        // Clean any legacy database vendor phrasing from Publisher Privacy Policy documents
         const sanitizePublisherPrivacyDoc = (doc: LegalPolicyDocument): LegalPolicyDocument => ({
           ...doc,
           sections: (doc.sections || []).map((sec) => ({
@@ -2921,52 +2335,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           en: ensurePublisherTermsFeeNotice(nextLegal.publisher_terms.en, 'en'),
           si: ensurePublisherTermsFeeNotice(nextLegal.publisher_terms.si, 'si'),
         };
-
         if (hasRemoteLegal) {
           setLegalPolicies(nextLegal);
         }
       }
 
-      if (hasDedicatedResourceTableRef.current && resourceTableRes?.data && resourceTableRes.data.length > 0) {
+      // Sync StudyResources & VideoPackages
+      if (caps?.hasDedicatedResourceTable && Array.isArray(data.studyResources) && data.studyResources.length > 0) {
         const legacyParsed = legacyResRows
           .map(mapStudyResourceFromDb)
           .filter((r): r is StudyResource => r !== null);
-        if (legacyParsed.length > 0) {
-          const legacyMap = new Map<string, StudyResource>();
-          legacyParsed.forEach((r) => legacyMap.set(r.id, r));
-
-          const primaryList = resourceTableRes.data.map((row: any) => {
-            const parsed = mapStudyResourceFromTable(row);
-            if (!parsed.category) {
-              const fallback = legacyMap.get(parsed.id);
-              if (fallback?.category) parsed.category = fallback.category;
-            }
-            return parsed;
-          });
-
-          const seenIds = new Set(primaryList.map((r: StudyResource) => r.id));
-          const missingFromTable = legacyParsed.filter((r) => !seenIds.has(r.id));
-          if (missingFromTable.length > 0) {
-            supabase
-              .from('study_resources')
-              .upsert(missingFromTable.map((r) => mapStudyResourceToTable(r, hasResourceCategoryColumnRef.current)))
-              .then(() => {});
+        const legacyMap = new Map<string, StudyResource>();
+        legacyParsed.forEach((r) => legacyMap.set(r.id, r));
+        const primaryList = data.studyResources.map((row: any) => {
+          const parsed = mapStudyResourceFromTable(row);
+          if (!parsed.category) {
+            const fallback = legacyMap.get(parsed.id);
+            if (fallback?.category) parsed.category = fallback.category;
           }
-          setStudyResources([...primaryList, ...missingFromTable]);
-        }
+          return parsed;
+        });
+        const seenIds = new Set(primaryList.map((r: StudyResource) => r.id));
+        const missingFromTable = legacyParsed.filter((r) => !seenIds.has(r.id));
+        setStudyResources([...primaryList, ...missingFromTable]);
       } else if (legacyResRows.length > 0) {
         const parsedRes = legacyResRows
           .map(mapStudyResourceFromDb)
           .filter((r): r is StudyResource => r !== null);
-        if (parsedRes.length > 0) {
-          setStudyResources(parsedRes);
-        }
+        if (parsedRes.length > 0) setStudyResources(parsedRes);
       }
 
-      if (hasDedicatedVideoTableRef.current && bgVideoTableRes.data && bgVideoTableRes.data.length > 0) {
-        if (!videoTableRes) {
-          setVideoPackages(bgVideoTableRes.data.map(mapVideoPackageFromTable));
-        }
+      if (caps?.hasDedicatedVideoTable && Array.isArray(data.videoPackages) && data.videoPackages.length > 0) {
+        setVideoPackages(data.videoPackages.map(mapVideoPackageFromTable));
       } else if (legacyVidRows.length > 0) {
         const parsedVids = legacyVidRows
           .map(mapVideoPackageFromDb)
@@ -2975,14 +2375,181 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         setVideoPackages([]);
       }
+
+      // Sync Lecturer Portal Store (supports both Admin/Owner snake_case and Public camelCase)
+      const dbLecturers: LecturerProfile[] = Array.isArray(data.lecturers)
+        ? data.lecturers.map((r: any) => ({
+            id: String(r.id),
+            fullName: String(r.fullName ?? r.full_name ?? ''),
+            photoUrl: r.photoUrl || r.photo_url || undefined,
+            nicNumber: r.nicNumber || r.nic_number || undefined,
+            whatsapp: String(r.whatsapp || ''),
+            email: String(r.email || ''),
+            bio: r.bio || undefined,
+            bankName: String(r.bankName ?? r.bank_name ?? ''),
+            bankBranch: String(r.bankBranch ?? r.bank_branch ?? ''),
+            bankAccountHolder: String(r.bankAccountHolder ?? r.bank_account_holder ?? ''),
+            bankAccountNumber: String(r.bankAccountNumber ?? r.bank_account_number ?? ''),
+            commissionPercent: Number(r.commissionPercent ?? r.commission_percent ?? 70),
+            isActive: Boolean(r.isActive ?? r.is_active),
+            approvalStatus: (r.approvalStatus || r.approval_status || 'approved') as any,
+            termsAccepted: Boolean(r.termsAccepted ?? r.terms_accepted ?? true),
+            privacyAccepted: Boolean(r.privacyAccepted ?? r.privacy_accepted ?? true),
+            termsAcceptedAt: r.termsAcceptedAt || r.terms_accepted_at || undefined,
+            createdAt: String(r.createdAt || r.created_at || new Date().toISOString()),
+            updatedAt: r.updatedAt || r.updated_at || undefined,
+          }))
+        : [];
+      const dbLessonsByCourse = new Map<string, any[]>();
+      for (const l of Array.isArray(data.lecturerLessons) ? data.lecturerLessons : []) {
+        const cid = String(l.course_id);
+        const list = dbLessonsByCourse.get(cid) || [];
+        list.push({
+          id: String(l.id),
+          courseId: cid,
+          lessonNumber: Number(l.lesson_number ?? 1),
+          title: String(l.title || ''),
+          description: l.description || undefined,
+          youtubeUrl: String(l.youtube_url || ''),
+          price: Number(l.price ?? 0),
+          durationText: l.duration_text || undefined,
+          payhereUrl: l.payhere_url || undefined,
+          payhereCode: l.payhere_code || undefined,
+          isFreePreview: Boolean(l.is_free_preview),
+          isActive: Boolean(l.is_active),
+        });
+        dbLessonsByCourse.set(cid, list);
+      }
+      const dbCourses: LecturerCoursePackage[] = Array.isArray(data.lecturerCourses)
+        ? data.lecturerCourses.map((c: any) => ({
+            id: String(c.id),
+            lecturerId: String(c.lecturer_id),
+            title: String(c.title || ''),
+            koreanTitle: c.korean_title || undefined,
+            descriptionSinhala: String(c.description_sinhala || ''),
+            thumbnailUrl: c.thumbnail_url || undefined,
+            packagePrice: Number(c.package_price ?? 0),
+            youtubePlaylistUrl: c.youtube_playlist_url || undefined,
+            payhereUrl: c.payhere_url || undefined,
+            payhereCode: c.payhere_code || undefined,
+            allowSingleLessonPurchase: Boolean(c.allow_single_lesson_purchase ?? true),
+            isActive: Boolean(c.is_active ?? true),
+            lessons: dbLessonsByCourse.get(String(c.id)) || [],
+            createdAt: String(c.created_at || new Date().toISOString()),
+            updatedAt: c.updated_at || undefined,
+          }))
+        : [];
+      const dbSettings: LecturerPayoutSettings = data.lecturerPayoutSettings
+        ? {
+            payhereFeePercent: Number(data.lecturerPayoutSettings.payhere_fee_percent ?? 4),
+            serviceFeeType: data.lecturerPayoutSettings.service_fee_type === 'percentage' ? 'percentage' : 'fixed',
+            serviceFeeValue: Number(data.lecturerPayoutSettings.service_fee_value ?? 70),
+            taxType: data.lecturerPayoutSettings.tax_type === 'percentage' ? 'percentage' : 'fixed',
+            taxValue: Number(data.lecturerPayoutSettings.tax_value ?? 35),
+            updatedAt: String(data.lecturerPayoutSettings.updated_at || new Date().toISOString()),
+          }
+        : lecturerStoreRef.current.payoutSettings;
+      const dbSales: LecturerSaleRecord[] = Array.isArray(data.lecturerSales)
+        ? data.lecturerSales.map((s: any) => ({
+            id: String(s.id),
+            orderId: String(s.order_id || ''),
+            lecturerId: String(s.lecturer_id),
+            courseId: String(s.course_id),
+            courseTitle: String(s.course_title || ''),
+            lessonId: s.lesson_id || undefined,
+            lessonTitle: s.lesson_title || undefined,
+            purchaseScope: s.purchase_scope === 'single_lesson' ? 'single_lesson' : 'full_package',
+            studentUserId: s.student_user_id || undefined,
+            studentName: String(s.student_name || 'Student'),
+            studentWhatsapp: s.student_whatsapp || undefined,
+            studentEmail: s.student_email || undefined,
+            paymentMethod: (s.payment_method as any) || 'payhere',
+            grossAmount: Number(s.gross_amount ?? 0),
+            payhereFeePercent: Number(s.payhere_fee_percent ?? 0),
+            payhereFeeAmount: Number(s.payhere_fee_amount ?? 0),
+            netAfterGateway: Number(s.net_after_gateway ?? 0),
+            commissionPercent: Number(s.commission_percent ?? 0),
+            lecturerEarningAmount: Number(s.lecturer_earning_amount ?? 0),
+            status: (s.status as any) || 'pending',
+            withdrawalId: s.withdrawal_id || null,
+            slipUrl: s.slip_url || undefined,
+            transactionId: s.transaction_id || undefined,
+            purchasedAt: String(s.purchased_at || new Date().toISOString()),
+            approvedAt: s.approved_at || undefined,
+          }))
+        : [];
+      const dbWithdrawals: LecturerWithdrawal[] = Array.isArray(data.lecturerWithdrawals)
+        ? data.lecturerWithdrawals.map((w: any) => ({
+            id: String(w.id),
+            lecturerId: String(w.lecturer_id),
+            lecturerName: w.lecturer_name || undefined,
+            lecturerEmail: w.lecturer_email || undefined,
+            lecturerWhatsapp: w.lecturer_whatsapp || undefined,
+            grossAmount: Number(w.gross_amount ?? 0),
+            serviceFeeAmount: Number(w.service_fee_amount ?? 0),
+            taxAmount: Number(w.tax_amount ?? 0),
+            netPayoutAmount: Number(w.net_payout_amount ?? 0),
+            salesCount: Number(w.sales_count ?? 0),
+            status: (w.status as LecturerWithdrawalStatus) || 'requested',
+            bankName: String(w.bank_name || ''),
+            bankBranch: String(w.bank_branch || ''),
+            bankAccountHolder: String(w.bank_account_holder || ''),
+            bankAccountNumber: String(w.bank_account_number || ''),
+            bankReference: w.bank_reference || null,
+            adminNote: w.admin_note || null,
+            requestedAt: String(w.requested_at || new Date().toISOString()),
+            acceptedAt: w.accepted_at || null,
+            checkingAt: w.checking_at || null,
+            pendingBankAt: w.pending_bank_at || null,
+            completedAt: w.completed_at || null,
+          }))
+        : [];
+      const dbNotifs: LecturerNotification[] = Array.isArray(data.lecturerNotifications)
+        ? data.lecturerNotifications.map((n: any) => ({
+            id: String(n.id),
+            lecturerId: String(n.lecturer_id),
+            withdrawalId: n.withdrawal_id || null,
+            statusStep: String(n.status_step || ''),
+            title: String(n.title || ''),
+            message: String(n.message || ''),
+            isRead: Boolean(n.is_read),
+            createdAt: String(n.created_at || new Date().toISOString()),
+          }))
+        : [];
+
+      if (
+        caps?.hasDedicatedLecturerTables &&
+        (dbLecturers.length > 0 || dbCourses.length > 0 || dbSales.length > 0 || dbWithdrawals.length > 0)
+      ) {
+        setLecturerStore({
+          lecturers: dbLecturers,
+          courses: dbCourses,
+          sales: dbSales,
+          withdrawals: dbWithdrawals,
+          notifications: dbNotifs,
+          payoutSettings: dbSettings,
+          updatedAt: new Date().toISOString(),
+        });
+      } else if (data.fallbackLecturerStore && Array.isArray(data.fallbackLecturerStore.lecturers)) {
+        const fb = data.fallbackLecturerStore;
+        setLecturerStore({
+          lecturers: fb.lecturers || [],
+          courses: Array.isArray(fb.courses) ? fb.courses : [],
+          sales: Array.isArray(fb.sales) ? fb.sales : [],
+          withdrawals: Array.isArray(fb.withdrawals) ? fb.withdrawals : [],
+          notifications: Array.isArray(fb.notifications) ? fb.notifications : [],
+          payoutSettings: (fb.payoutSettings as LecturerPayoutSettings) || DEFAULT_LECTURER_PAYOUT_SETTINGS,
+          updatedAt: fb.updatedAt || new Date().toISOString(),
+        });
+      }
     } catch (err) {
-      console.warn('[Supabase] Refresh error:', err);
+      console.warn('[Gateway] Refresh error:', err);
     } finally {
       setIsDbSyncing(false);
     }
   }, [runExpiredSlipCleanup]);
 
-  // Initial load + debounced Supabase Realtime subscription for payment_orders & students
+  // Initial load + visibility-aware gateway polling (no client-side database sockets)
   useEffect(() => {
     refreshData();
 
@@ -2991,68 +2558,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         window.clearTimeout(realtimeDebounceRef.current);
       }
       realtimeDebounceRef.current = window.setTimeout(() => {
-        refreshData();
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          void refreshData();
+        }
       }, 250);
     };
 
-    const channel = supabase
-      .channel('eps-live-db-sync')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_orders' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'students' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'legal_policies' }, (payload: any) => {
-        const row = payload?.new;
-        const k = row?.id as LegalPolicyKey;
-        if (ALL_LEGAL_POLICY_KEYS.includes(k) && row?.en_doc && row?.si_doc) {
-          const nextEn =
-            k === 'publisher_terms'
-              ? ensurePublisherTermsFeeNotice(row.en_doc as LegalPolicyDocument, 'en')
-              : (row.en_doc as LegalPolicyDocument);
-          const nextSi =
-            k === 'publisher_terms'
-              ? ensurePublisherTermsFeeNotice(row.si_doc as LegalPolicyDocument, 'si')
-              : (row.si_doc as LegalPolicyDocument);
-          setLegalPolicies((prev) => ({
-            ...prev,
-            [k]: {
-              en: nextEn,
-              si: nextSi,
-              updatedAt: row.updated_at || new Date().toISOString(),
-            },
-          }));
-        }
+    const pollInterval = window.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshData();
+      }
+    }, 25000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
         triggerDebouncedRefresh();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'support_tickets' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notification_ads' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'student_reviews' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payhere_payment_links' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'bank_accounts' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'payment_qr_methods' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturers' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_courses' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_course_lessons' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_sales' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_withdrawals' }, triggerDebouncedRefresh)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'lecturer_payout_settings' }, triggerDebouncedRefresh)
-      .on('broadcast', { event: 'lecturer_sync' }, ({ payload }: any) => {
-        if (payload?.snapshot) {
-          setLecturerStore(payload.snapshot as LecturerPortalStoreSnapshot);
-          try {
-            localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(payload.snapshot));
-          } catch {}
-        }
-      })
-      .subscribe();
+      }
+    };
+
+    window.addEventListener('focus', triggerDebouncedRefresh);
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
       if (realtimeDebounceRef.current) {
         window.clearTimeout(realtimeDebounceRef.current);
       }
-      supabase.removeChannel(channel);
+      window.clearInterval(pollInterval);
+      window.removeEventListener('focus', triggerDebouncedRefresh);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [refreshData]);
 
-  // Periodic background sweep (every 3 minutes) to auto-delete payment slips 3 days after Admin views them
+  // Periodic background sweep (every 3 minutes) to auto-delete expired slips when Admin is signed in
   useEffect(() => {
     const timer = setInterval(() => {
       void runExpiredSlipCleanup();
@@ -3069,6 +2606,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeView === 'refund' ||
       activeView === 'publisher_terms' ||
       activeView === 'publisher_privacy' ||
+      activeView === 'lecturer_terms' ||
+      activeView === 'lecturer_privacy' ||
       activeView === 'support' ||
       activeModal === 'checkout'
     ) {
@@ -3076,7 +2615,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [activeView, activeModal, refreshData]);
 
-  // Restore 72-hour persistent sessions asynchronously from IndexedDB (survives iOS/Android app switches & browser restarts)
+  // Restore 72-hour persistent UI session state asynchronously (actual auth is verified via server HttpOnly cookie on /api/bootstrap)
   useEffect(() => {
     let active = true;
     if (!currentUserRef.current) {
@@ -3085,9 +2624,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCurrentUser(restored);
         if (activeViewRef.current === 'home') {
           setActiveView(restored.role === 'admin' ? 'admin' : 'dashboard');
-        }
-        if (restored.role === 'admin') {
-          void refreshData();
         }
       });
     }
@@ -3101,7 +2637,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       active = false;
     };
-  }, [refreshData, setActiveView]);
+  }, [setActiveView]);
 
   // Prevent logged-in students or admins from landing on the public homepage
   useEffect(() => {
@@ -3158,23 +2694,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearInterval(interval);
   }, []);
 
-  // Package Configuration update (Supabase + State)
+  // Package Configuration update (Gateway + State)
   const updatePackageConfig = (tier: PackageTier, updates: Partial<PackageConfig>) => {
     setPackages((prev) => {
       const next = prev.map((p) => (p.tier === tier ? { ...p, ...updates } : p));
       const updated = next.find((p) => p.tier === tier);
-      if (updated) {
-        supabase
-          .from('package_configs')
-          .upsert(mapPackageToDb(updated))
-          .then(({ error }) => {
-            if (error) {
-              console.error('[Supabase] updatePackageConfig error:', error);
-              setNotification(`පැකේජ විස්තර ඩේටාබේස් එකේ සුරැකීමේ දෝෂය: ${error.message}`);
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_update_package_config', { packageRow: mapPackageToDb(updated) }).then(
+          (res) => {
+            if (!res.ok) {
+              setNotification(`පැකේජ විස්තර ඩේටාබේස් එකේ සුරැකීමේ දෝෂය: ${res.error || 'Error'}`);
             } else {
               setNotification(`${tier.toUpperCase()} පැකේජ විස්තර සාර්ථකව යාවත්කාලීන කරන ලදී.`);
             }
-          });
+          }
+        );
       }
       return next;
     });
@@ -3276,6 +2810,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (currentUser?.role === 'admin') {
       return { allowed: true, remaining: 9999, max: 9999 };
     }
+    if (currentUser?.role === 'student' && currentUser.isActive !== true) {
+      return { allowed: false, remaining: 0, max: 0 };
+    }
     const userTier = currentUser?.packageTier || 'free';
     const pkg = packages.find((p) => p.tier === userTier);
     const max =
@@ -3300,6 +2837,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
+  const canStartUbtExamToday = () => {
+    if (currentUser?.role === 'admin') {
+      return { allowed: true, remaining: 9999, max: 9999 };
+    }
+    if (currentUser?.role === 'student' && currentUser.isActive !== true) {
+      return { allowed: false, remaining: 0, max: 0 };
+    }
+    const userTier = currentUser?.packageTier || 'free';
+    const pkg = packages.find((p) => p.tier === userTier);
+    const max =
+      pkg?.dailyUbtExamsLimit ??
+      (userTier === 'free' ? 1 : userTier === 'silver' ? 1 : userTier === 'gold' ? 5 : 9999);
+
+    if (max >= 9999 || max === -1) {
+      return { allowed: true, remaining: 9999, max: 9999 };
+    }
+
+    const today = getColomboDateKey();
+    if (!currentUser || currentUser.role === 'guest') {
+      const doneCount = examAttempts.filter((a) => (a.date || '').startsWith(today)).length;
+      return { allowed: doneCount < max, remaining: Math.max(0, max - doneCount), max };
+    }
+
+    const userDoneToday = examAttempts.filter(
+      (a) => a.userId === currentUser.id && (a.date || '').startsWith(today)
+    ).length;
+    return {
+      allowed: userDoneToday < max,
+      remaining: Math.max(0, max - userDoneToday),
+      max,
+    };
+  };
+
   const recordQuestionSolved = () => {
     if (!currentUser) {
       const today = getColomboDateKey();
@@ -3316,23 +2886,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lastActiveDate: new Date().toISOString().split('T')[0],
       };
       if (updatedUser.role === 'student') {
-        supabase
-          .from('students')
-          .update({
-            daily_questions_solved_today: updatedUser.dailyQuestionsSolvedToday,
-            total_questions_solved: updatedUser.totalQuestionsSolved,
-            last_active_date: updatedUser.lastActiveDate,
-          })
-          .eq('id', updatedUser.id)
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] recordQuestionSolved error:', error);
-          });
+        void callGateway('record_question_solved', {
+          dailyQuestionsSolvedToday: updatedUser.dailyQuestionsSolvedToday,
+          totalQuestionsSolved: updatedUser.totalQuestionsSolved,
+          lastActiveDate: updatedUser.lastActiveDate,
+        }).catch(() => {});
       }
       return updatedUser;
     });
   };
 
-  // ==================== SECURE AUTHENTICATION VIA SUPABASE RPC ====================
+  // ==================== SECURE AUTHENTICATION VIA GATEWAY ====================
   const login = async (identifier: string, password: string): Promise<LoginResult> => {
     const cleanIdentifier = sanitizeMobileAuthInput(identifier).replace(/\s+/g, ' ').trim();
     const cleanPassword = sanitizeMobileAuthInput(password);
@@ -3342,148 +2906,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     try {
-      // 1. Verify against hidden admin_secrets table via RPC
-      const { data: adminRes, error: adminErr } = await supabase.rpc('verify_admin_login', {
-        p_username: cleanIdentifier,
-        p_password: cleanPassword,
+      const res = await callGateway<{
+        user?: User;
+        student?: Record<string, unknown>;
+        expired?: boolean;
+        hasAdminPaymentSession?: boolean;
+      }>('login', {
+        identifier: cleanIdentifier,
+        password: cleanPassword,
       });
 
-      if (!adminErr && adminRes?.success && adminRes?.user) {
-        const adminUser: User = {
-          id: adminRes.user.id,
-          name: adminRes.user.name || 'Administrator',
-          email: '',
-          whatsapp: '',
-          role: 'admin',
-          packageTier: 'premium',
-          packageValidUntil: 'unlimited',
-          username: adminRes.user.username,
-          dailyQuestionsSolvedToday: 0,
-          totalQuestionsSolved: 0,
-          lastActiveDate: new Date().toISOString().split('T')[0],
-        };
-        try {
-          const { data: sessionRes } = await supabase.rpc('admin_create_payment_session', {
-            p_username: adminUser.username || cleanIdentifier,
-            p_password: cleanPassword,
-          });
-          if (sessionRes?.success && typeof sessionRes.token === 'string') {
-            adminPaymentTokenRef.current = sessionRes.token;
-            setNeedsAdminPaymentUnlock(false);
-          }
-        } catch {
-          // Safe fallback before security SQL is executed
-        }
-        setCurrentUser(adminUser);
+      if (res.ok && res.user?.role === 'admin') {
+        hasAdminPaymentSessionRef.current = Boolean(res.hasAdminPaymentSession);
+        setNeedsAdminPaymentUnlock(!res.hasAdminPaymentSession);
+        setCurrentUser(res.user);
         setActiveView('admin');
-        setNotification(`සාදරයෙන් පිළිගනිමු, ${adminUser.name}! Admin Panel විවෘත කරන ලදී.`);
-        refreshData();
+        setNotification(`සාදරයෙන් පිළිගනිමු, ${res.user.name}! Admin Panel විවෘත කරන ලදී.`);
+        void refreshData();
         return { success: true };
       }
 
-      // 2. Build clean iOS/Android autofill & keyboard-case resilient variants for Student Login
-      const buildIdVariants = (raw: string): string[] => {
-        const noSpace = raw.replace(/\s+/g, '');
-        const list = [raw, noSpace, noSpace.toUpperCase(), noSpace.toLowerCase()];
-        const digits = raw.replace(/\D/g, '');
-        if (digits.length === 11 && digits.startsWith('94')) {
-          list.push(`0${digits.slice(2)}`, `+${digits}`);
-        } else if (digits.length === 10 && digits.startsWith('0')) {
-          list.push(digits, `+94${digits.slice(1)}`);
-        } else if (digits.length === 9 && digits.startsWith('7')) {
-          list.push(`0${digits}`);
-        }
-        return Array.from(new Set(list.filter(Boolean))).slice(0, 5);
-      };
-
-      const buildPassVariants = (raw: string): string[] => {
-        const noSpace = raw.replace(/\s+/g, '');
-        const list = [raw, noSpace];
-        if (/[vx]$/i.test(noSpace)) {
-          list.push(noSpace.toUpperCase(), noSpace.toLowerCase());
-        }
-        const digits = raw.replace(/\D/g, '');
-        if (digits.length === 11 && digits.startsWith('94')) {
-          list.push(`0${digits.slice(2)}`, `+${digits}`);
-        } else if (digits.length === 10 && digits.startsWith('0')) {
-          list.push(digits, `+94${digits.slice(1)}`);
-        } else if (digits.length === 9 && digits.startsWith('7')) {
-          list.push(`0${digits}`);
-        }
-        return Array.from(new Set(list.filter(Boolean))).slice(0, 4);
-      };
-
-      const idVariants = buildIdVariants(cleanIdentifier);
-      const passVariants = buildPassVariants(cleanPassword);
-
-      let matchedStudentData: any = null;
-      let lastStudentErr: any = null;
-
-      // Primary check first
-      const primaryAttempt = await supabase.rpc('verify_student_login', {
-        p_identifier: idVariants[0],
-        p_password: passVariants[0],
-      });
-      lastStudentErr = primaryAttempt.error;
-      if (!primaryAttempt.error && primaryAttempt.data?.success && primaryAttempt.data?.student) {
-        matchedStudentData = primaryAttempt.data.student;
-      } else if (!primaryAttempt.error) {
-        // Fallback retries for mobile keyboard auto-lowercase/phone formatting
-        for (const idVar of idVariants) {
-          for (const pwVar of passVariants) {
-            if (idVar === idVariants[0] && pwVar === passVariants[0]) continue;
-            const retryRes = await supabase.rpc('verify_student_login', {
-              p_identifier: idVar,
-              p_password: pwVar,
-            });
-            lastStudentErr = retryRes.error;
-            if (!retryRes.error && retryRes.data?.success && retryRes.data?.student) {
-              matchedStudentData = retryRes.data.student;
-              break;
-            }
-          }
-          if (matchedStudentData) break;
-        }
-      }
-
-      if (matchedStudentData) {
-        const mapped = mapStudentFromDb(matchedStudentData);
+      if (res.ok && res.student) {
+        const mapped = mapStudentFromDb(res.student);
         const { user: validStudent, expired } = checkPackageExpired(mapped);
-        if (expired) {
-          try {
-            await supabase
-              .from('students')
-              .update({ package_tier: 'free', package_valid_until: 'expired' })
-              .eq('id', validStudent.id);
-          } catch {
-            // Do not block student login if expiration sync encounters a mobile network hiccup
-          }
-        }
-
         setCurrentUser(validStudent);
-        setUsers((prev) => {
-          const exists = prev.some((u) => u.id === validStudent.id);
-          return exists ? prev.map((u) => (u.id === validStudent.id ? validStudent : u)) : [validStudent, ...prev];
-        });
+        setUsers([validStudent]);
         setActiveView('dashboard');
         setNotification(
-          expired
+          expired || res.expired
             ? `සාදරයෙන් පිළිගනිමු ${validStudent.name}! ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇති බැවින් Free Plan වෙත මාරු වී ඇත.`
+            : validStudent.isActive !== true
+            ? `සාදරයෙන් පිළිගනිමු, ${validStudent.name}! ඔබගේ ගිණුම Admin අනුමැතිය ලැබෙන තෙක් රැඳී පවතී.`
             : `සාදරයෙන් පිළිගනිමු, ${validStudent.name}!`
         );
+        void refreshData();
         return { success: true };
-      }
-
-      if (!adminErr && !lastStudentErr) {
-        return {
-          success: false,
-          error: 'ඇතුළත් කළ Username හෝ Password වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
-        };
       }
 
       return {
         success: false,
-        error: 'පිවිසීම අසාර්ථකයි. කරුණාකර නිවැරදි තොරතුරු ඇතුළත් කර නැවත උත්සාහ කරන්න.',
+        error: res.error || 'ඇතුළත් කළ Username හෝ Password වැරදියි. කරුණාකර නැවත පරීක්ෂා කරන්න.',
       };
     } catch (err) {
       console.error('[Auth] Login error:', err);
@@ -3509,38 +2971,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       sanitizeMobileAuthInput(payload.email || '').toLowerCase() ||
       `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
     const cleanPassword = sanitizeMobileAuthInput(payload.password || '') || cleanWhatsapp;
-    const studentId = `user_${Date.now()}`;
 
     if (!cleanName || !cleanNic || !cleanWhatsapp) {
       return { success: false, error: 'කරුණාකර නම, NIC අංකය සහ WhatsApp අංකය ඇතුළත් කරන්න.' };
     }
 
     try {
-      const { data, error } = await supabase.rpc('register_student_account', {
-        p_id: studentId,
-        p_name: cleanName,
-        p_nic: cleanNic,
-        p_whatsapp: cleanWhatsapp,
-        p_email: cleanEmail,
-        p_password: cleanPassword,
+      const res = await callGateway<{ student?: Record<string, unknown> }>('register_student', {
+        name: cleanName,
+        nic: cleanNic,
+        whatsapp: cleanWhatsapp,
+        email: cleanEmail,
+        password: cleanPassword,
       });
 
-      if (!error && data?.success && data?.student) {
-        const newStudent = mapStudentFromDb(data.student);
+      if (res.ok && res.student) {
+        const newStudent = mapStudentFromDb({
+          ...res.student,
+          package_tier: 'free',
+          package_valid_until: 'pending',
+          is_active: false,
+          approval_status: 'pending',
+        });
         setUsers((prev) => [newStudent, ...prev]);
         setCurrentUser(newStudent);
         setActiveView('dashboard');
-        setNotification(`සාදරයෙන් පිළිගනිමු, ${newStudent.name}! ඔබගේ ගිණුම Supabase ඩේටාබේස් එකේ සුරකින ලදී.`);
+        setNotification(
+          `ලියාපදිංචිය සම්පූර්ණයි, ${newStudent.name}! Admin විසින් ඔබගේ ගිණුම සක්‍රිය කළ පසු සියලු පහසුකම් විවෘත වනු ඇත.`
+        );
+        void refreshData();
         return { success: true };
-      }
-
-      if (!error && data?.error) {
-        return { success: false, error: data.error };
       }
 
       return {
         success: false,
-        error: error?.message || 'ලියාපදිංචි වීමේදී ඩේටාබේස් දෝෂයක් ඇති විය.',
+        error: res.error || 'ලියාපදිංචි වීමේදී ඩේටාබේස් දෝෂයක් ඇති විය.',
       };
     } catch (err) {
       console.error('[Auth] Register error:', err);
@@ -3550,16 +3015,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logout = () => {
     adminPaymentTokenRef.current = null;
+    hasAdminPaymentSessionRef.current = false;
     setNeedsAdminPaymentUnlock(false);
     setPayhereNotifications([]);
+    clearGatewayToken();
     clearPersistedUser();
     setCurrentUser(null);
+    setOrders([]);
     setActiveView('home');
+    void callGateway('logout', {}).catch(() => {});
     setNotification('ගිණුමෙන් ඉවත් විය.');
   };
 
   const switchUserRole = (role: 'guest' | 'student', tier: PackageTier = 'premium') => {
     if (role === 'guest') {
+      clearGatewayToken();
       setCurrentUser(null);
       setActiveView('home');
       setNotification('Guest (ලියාපදිංචි නොවූ පරිශීලක) මාදිලියට මාරු විය.');
@@ -3575,215 +3045,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // ==================== PAYMENT ORDER SUBMISSION (REAL SUPABASE + STORAGE + STUDENT RECORD) ====================
+  // ==================== PAYMENT ORDER SUBMISSION (SERVER GATEWAY) ====================
   const submitPaymentOrder = async (orderData: SubmitOrderPayload): Promise<SubmitOrderResult> => {
-    const orderId = `ord_${Date.now()}`;
-    let finalSlipUrl = orderData.slipUrl;
-    let slipStoragePath: string | undefined;
-
     try {
-      // 1. Upload raw file to Supabase Storage bucket 'payment-slips' if provided
+      let slipDataUrl = orderData.slipUrl;
       if (orderData.slipRawFile) {
-        const fileExt = orderData.slipRawFile.name.split('.').pop()?.toLowerCase() || 'jpg';
-        const storagePath = `slips/${orderId}.${fileExt}`;
-
-        const { error: uploadErr } = await supabase.storage
-          .from('payment-slips')
-          .upload(storagePath, orderData.slipRawFile, {
-            cacheControl: '3600',
-            upsert: true,
-          });
-
-        if (!uploadErr) {
-          const { data: pubData } = supabase.storage.from('payment-slips').getPublicUrl(storagePath);
-          if (pubData?.publicUrl) {
-            finalSlipUrl = pubData.publicUrl;
-            slipStoragePath = storagePath;
-          }
-        } else {
-          console.warn('[Storage] Bucket upload failed, using compressed image fallback:', uploadErr.message);
-        }
+        try {
+          slipDataUrl = await fileToDataUrl(orderData.slipRawFile);
+        } catch {}
       }
 
-      let verifiedAmount = orderData.amount;
-      let verifiedOriginalAmount = orderData.originalAmount;
-      let verifiedDiscountAmount = orderData.discountAmount;
-      let verifiedPromoCode = orderData.promoCode?.trim().toUpperCase() || undefined;
-      let verifiedPublisherId = orderData.publisherId;
-
-      if (verifiedPromoCode) {
-        const { data: promoCheck, error: promoCheckErr } = await supabase.rpc(
-          'validate_promo_code_for_checkout',
-          {
-            p_promo_code: verifiedPromoCode,
-            p_package_tier: orderData.packageTier,
-            p_base_price: verifiedOriginalAmount ?? orderData.amount,
-          }
-        );
-        if (!promoCheckErr && promoCheck) {
-          if (!promoCheck.valid) {
-            return {
-              success: false,
-              error: promoCheck.error || 'වලංගු නොවන Promo Code එකකි.',
-            };
-          }
-          verifiedPromoCode = String(promoCheck.promo_code || verifiedPromoCode).toUpperCase();
-          verifiedPublisherId = promoCheck.publisher_id || verifiedPublisherId;
-          verifiedOriginalAmount = Number(promoCheck.original_amount ?? verifiedOriginalAmount ?? orderData.amount);
-          verifiedDiscountAmount = Number(promoCheck.discount_amount ?? 0);
-          verifiedAmount = Number(promoCheck.final_amount ?? orderData.amount);
+      const res = await callGateway<{ order?: PaymentOrder; student?: Record<string, unknown> }>(
+        'submit_payment_order',
+        {
+          fullName: orderData.fullName.trim(),
+          whatsapp: orderData.whatsapp.trim(),
+          email: orderData.email.trim(),
+          nic: orderData.nic?.trim() || undefined,
+          city: orderData.city?.trim() || undefined,
+          packageTier: orderData.packageTier,
+          amount: orderData.amount,
+          promoCode: orderData.promoCode?.trim().toUpperCase() || undefined,
+          publisherId: orderData.publisherId,
+          originalAmount: orderData.originalAmount,
+          discountAmount: orderData.discountAmount,
+          paymentMethod: orderData.paymentMethod,
+          transactionId: orderData.transactionId.trim(),
+          slipUrl: orderData.slipUrl,
+          slipDataUrl,
         }
-      }
+      );
 
-      const newOrder: PaymentOrder = {
-        id: orderId,
-        fullName: orderData.fullName.trim(),
-        whatsapp: orderData.whatsapp.trim(),
-        email: orderData.email.trim(),
-        nic: orderData.nic?.trim() || undefined,
-        city: orderData.city?.trim() || undefined,
-        packageTier: orderData.packageTier,
-        amount: verifiedAmount,
-        promoCode: verifiedPromoCode,
-        publisherId: verifiedPublisherId,
-        originalAmount: verifiedOriginalAmount,
-        discountAmount: verifiedDiscountAmount,
-        paymentMethod: orderData.paymentMethod,
-        transactionId: orderData.transactionId.trim(),
-        slipUrl: finalSlipUrl,
-        slipStoragePath,
-        status: 'pending',
-        submittedAt: new Date().toISOString(),
-      };
-
-      // 2. Insert into payment_orders in Supabase (with automatic fallback if optional columns/constraints not yet applied)
-      const dbOrderPayload = mapOrderToDb(newOrder);
-      let { error: orderErr } = await supabase.from('payment_orders').insert(dbOrderPayload);
-
-      const cleanWaDigits = newOrder.whatsapp.replace(/\D/g, '');
-      const existingStudent =
-        (currentUser?.role === 'student' ? currentUser : undefined) ||
-        users.find(
-          (u) =>
-            u.whatsapp.replace(/\D/g, '') === cleanWaDigits ||
-            (newOrder.nic && u.username?.toLowerCase() === newOrder.nic.toLowerCase())
-        );
-
-      if (orderErr) {
-        const isVideoOrder = newOrder.packageTier === 'video_course';
-        const isPayHereOrder = newOrder.paymentMethod === 'payhere';
-        const fallbackTier: 'silver' | 'gold' | 'premium' =
-          isVideoOrder
-            ? existingStudent &&
-              (existingStudent.packageTier === 'silver' ||
-                existingStudent.packageTier === 'gold' ||
-                existingStudent.packageTier === 'premium')
-              ? existingStudent.packageTier
-              : 'silver'
-            : (newOrder.packageTier as 'silver' | 'gold' | 'premium');
-        const fallbackMethod: 'bank' | 'qr' | 'payhere' = isPayHereOrder
-          ? 'qr'
-          : newOrder.paymentMethod;
-        const noteTags: string[] = [];
-        if (isVideoOrder) noteTags.push(`${VIDEO_ORDER_MARKER} 60-Lesson Lifetime Video Course`);
-        if (isPayHereOrder) noteTags.push(`${PAYHERE_METHOD_MARKER} PayHere Online Payment`);
-        if (verifiedPromoCode) noteTags.push(`[PROMO:${verifiedPromoCode}]`);
-        if (verifiedOriginalAmount !== undefined && verifiedOriginalAmount !== null) {
-          noteTags.push(`[ORIG:${verifiedOriginalAmount}]`);
-        }
-        if (verifiedDiscountAmount !== undefined && verifiedDiscountAmount !== null && verifiedDiscountAmount > 0) {
-          noteTags.push(`[DISC:${verifiedDiscountAmount}]`);
-        }
-
-        const {
-          promo_code: _omitPromo,
-          publisher_id: _omitPub,
-          original_amount: _omitOrig,
-          discount_amount: _omitDisc,
-          ...legacyDbPayload
-        } = dbOrderPayload;
-
-        const taggedNotes = noteTags.join(' | ');
-        const retryPayload =
-          orderErr.message?.includes('promo_code') || orderErr.message?.includes('column')
-            ? {
-                ...legacyDbPayload,
-                package_tier: fallbackTier,
-                payment_method: fallbackMethod,
-                admin_notes: taggedNotes || legacyDbPayload.admin_notes,
-              }
-            : {
-                ...dbOrderPayload,
-                package_tier: fallbackTier,
-                payment_method: fallbackMethod,
-                admin_notes: taggedNotes || dbOrderPayload.admin_notes,
-              };
-        const retryRes = await supabase.from('payment_orders').insert(retryPayload);
-        orderErr = retryRes.error;
-        if (!orderErr && taggedNotes) {
-          newOrder.adminNotes = taggedNotes;
-        }
-      }
-
-      if (orderErr) {
-        console.error('[Supabase] submitPaymentOrder insert error:', orderErr);
+      if (!res.ok || !res.order) {
         return {
           success: false,
-          error: `ඩේටාබේස් දෝෂයකි: ${orderErr.message}`,
+          error: res.error || 'ගෙවීම් විස්තර සුරැකීමේදී දෝෂයක් ඇති විය.',
         };
       }
 
-      // 3. Immediately save/update student record in `students` + secret credentials in `student_credentials`
-      const studentId = existingStudent?.id || `user_${Date.now()}`;
-      const assignedInitialUsername = existingStudent?.username || newOrder.nic || newOrder.whatsapp;
-      const studentToSave: User = existingStudent
-        ? {
-            ...existingStudent,
-            name: newOrder.fullName || existingStudent.name,
-            email: newOrder.email || existingStudent.email,
-            whatsapp: newOrder.whatsapp || existingStudent.whatsapp,
-            username: assignedInitialUsername,
-          }
-        : {
-            id: studentId,
-            name: newOrder.fullName,
-            email: newOrder.email,
-            whatsapp: newOrder.whatsapp,
-            role: 'student',
-            packageTier: 'free',
-            packageValidUntil: 'pending',
-            videoPackageActive: false,
-            username: assignedInitialUsername,
-            dailyQuestionsSolvedToday: 0,
-            totalQuestionsSolved: 0,
-            lastActiveDate: new Date().toISOString().split('T')[0],
-          };
-
-      const { error: studentErr } = await supabase
-        .from('students')
-        .upsert(mapStudentToDb(studentToSave, hasStudentsVideoColumnRef.current));
-      if (!studentErr && !existingStudent) {
-        await supabase.rpc('upsert_student_credentials', {
-          p_student_id: studentToSave.id,
-          p_nic: newOrder.nic || '',
-          p_whatsapp: newOrder.whatsapp,
-          p_login_username: assignedInitialUsername,
-          p_password: newOrder.whatsapp,
+      const newOrder = res.order;
+      setOrders((prev) => [newOrder, ...prev.filter((o) => o.id !== newOrder.id)]);
+      if (res.student) {
+        const mappedStudent = mapStudentFromDb(res.student);
+        setUsers((prev) => {
+          const exists = prev.some((u) => u.id === mappedStudent.id);
+          return exists ? prev.map((u) => (u.id === mappedStudent.id ? mappedStudent : u)) : [mappedStudent, ...prev];
         });
-      }
-
-      setOrders((prev) => [newOrder, ...prev]);
-      setUsers((prev) => {
-        const exists = prev.some((u) => u.id === studentToSave.id);
-        return exists ? prev.map((u) => (u.id === studentToSave.id ? studentToSave : u)) : [studentToSave, ...prev];
-      });
-      if (currentUser && currentUser.id === studentToSave.id) {
-        setCurrentUser(studentToSave);
+        if (currentUser && currentUser.id === mappedStudent.id) {
+          setCurrentUser(mappedStudent);
+        }
       }
 
       return { success: true, order: newOrder };
     } catch (err: any) {
-      console.error('[Supabase] submitPaymentOrder exception:', err);
+      console.error('[Gateway] submitPaymentOrder exception:', err);
       return {
         success: false,
         error: err?.message || 'ගෙවීම් විස්තර සුරැකීමේදී දෝෂයක් ඇති විය.',
@@ -3795,7 +3110,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const markPaymentSlipViewed = async (orderId: string) => {
     const order = orders.find((o) => o.id === orderId);
     if (!order || !order.slipUrl) return;
-    // Keep the original first-viewed countdown once started so re-opening doesn't delay deletion
     if (order.reviewedAt && order.slipDeleteAt) return;
 
     const nowIso = order.reviewedAt || new Date().toISOString();
@@ -3808,17 +3122,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    const { error } = await supabase
-      .from('payment_orders')
-      .update({
-        reviewed_at: nowIso,
-        slip_delete_at: deleteAtIso,
-      })
-      .eq('id', orderId);
-
-    if (error) {
-      console.error('[Supabase] markPaymentSlipViewed update error:', error);
-    }
+    await callGateway('admin_mark_payment_slip_viewed', {
+      orderId,
+      reviewedAt: nowIso,
+      slipDeleteAt: deleteAtIso,
+    }).catch(() => {});
   };
 
   // ==================== APPROVE ORDER -> EXACT PACKAGE DURATION + 3-DAY SLIP AUTO-DELETE ====================
@@ -3826,33 +3134,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const order = orders.find((o) => o.id === orderId);
     if (!order) return;
 
-    const cleanWaDigits = order.whatsapp.replace(/\D/g, '');
-    const existingLocal = users.find(
-      (u) =>
-        u.whatsapp.replace(/\D/g, '') === cleanWaDigits ||
-        (order.email && u.email && u.email === order.email) ||
-        (order.nic && u.username?.toLowerCase() === order.nic.toLowerCase())
-    );
-
-    // Also query DB directly in case student was created from another device
-    let dbStudentRow: any = null;
-    if (!existingLocal) {
-      const { data: matchedRows } = await supabase
-        .from('students')
-        .select('*')
-        .or(`whatsapp.eq.${order.whatsapp},username.eq.${order.nic || order.whatsapp}`)
-        .limit(1);
-      if (matchedRows && matchedRows.length > 0) {
-        dbStudentRow = matchedRows[0];
-      }
-    }
-
-    const dbStudentId = existingLocal?.id || dbStudentRow?.id;
-    const isExistingStudentAccount = Boolean(existingLocal || dbStudentRow);
+    const existingLocal = users.find((u) => doesStudentOwnOrder(u, order));
+    const isExistingStudentAccount = Boolean(existingLocal);
     const username =
       assignedUsername ||
       existingLocal?.username ||
-      dbStudentRow?.username ||
       order.nic?.trim() ||
       `eps_${order.fullName.split(' ')[0].toLowerCase()}_${Math.floor(100 + Math.random() * 900)}`;
 
@@ -3872,59 +3158,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const deleteAtIso =
       order.slipDeleteAt || new Date(new Date(reviewedIso).getTime() + 3 * 86400000).toISOString();
 
-    // 1. Update payment_orders in Supabase
-    const { error: orderErr } = await supabase
-      .from('payment_orders')
-      .update({
-        status: 'approved',
-        approved_at: nowIso,
-        reviewed_at: reviewedIso,
-        slip_delete_at: deleteAtIso,
-        assigned_username: username,
-      })
-      .eq('id', orderId);
-
-    if (orderErr) {
-      console.error('[Supabase] approvePaymentOrder update error:', orderErr);
-      setNotification(`අනුමත කිරීමේදී දෝෂයක් ඇති විය: ${orderErr.message}`);
-      return;
-    }
-
-    setOrders((prev) =>
-      prev.map((o) =>
-        o.id === orderId
-          ? {
-              ...o,
-              status: 'approved',
-              approvedAt: nowIso,
-              reviewedAt: reviewedIso,
-              slipDeleteAt: deleteAtIso,
-              assignedUsername: username,
-            }
-          : o
-      )
-    );
-
-    const studentIdToSync = dbStudentId || `user_${Date.now()}`;
-    const baseExisting = existingLocal || (dbStudentRow ? mapStudentFromDb(dbStudentRow) : null);
-    const preservedTier: PackageTier = baseExisting?.packageTier || 'free';
+    const studentIdToSync = existingLocal?.id || order.studentId || `user_${Date.now()}`;
+    const preservedTier: PackageTier = existingLocal?.packageTier || 'free';
     const preservedValidUntil =
-      baseExisting?.packageValidUntil && baseExisting.packageValidUntil !== 'pending'
-        ? baseExisting.packageValidUntil
+      existingLocal?.packageValidUntil && existingLocal.packageValidUntil !== 'pending'
+        ? existingLocal.packageValidUntil
         : 'unlimited';
 
-    const syncedStudent: User = baseExisting
+    const syncedStudent: User = existingLocal
       ? {
-          ...baseExisting,
+          ...existingLocal,
           id: studentIdToSync,
-          name: order.fullName || baseExisting.name,
-          email: order.email || baseExisting.email,
-          whatsapp: order.whatsapp || baseExisting.whatsapp,
-          // Separate Video Course purchase preserves student's existing base plan (Free/Silver/Gold/Premium)
+          name: order.fullName || existingLocal.name,
+          email: order.email || existingLocal.email,
+          whatsapp: order.whatsapp || existingLocal.whatsapp,
           packageTier: isVideoCourseOrder ? preservedTier : (order.packageTier as PackageTier),
           username,
           packageValidUntil: isVideoCourseOrder ? preservedValidUntil : validity,
-          videoPackageActive: isVideoCourseOrder ? true : Boolean(baseExisting.videoPackageActive),
+          videoPackageActive: isVideoCourseOrder ? true : Boolean(existingLocal.videoPackageActive),
+          isActive: true,
+          approvalStatus: 'approved',
+          activatedAt: nowIso,
         }
       : {
           id: studentIdToSync,
@@ -3936,52 +3190,62 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           username,
           packageValidUntil: isVideoCourseOrder ? 'unlimited' : validity,
           videoPackageActive: isVideoCourseOrder,
+          isActive: true,
+          approvalStatus: 'approved',
+          activatedAt: nowIso,
           dailyQuestionsSolvedToday: 0,
           totalQuestionsSolved: 0,
           lastActiveDate: new Date().toISOString().split('T')[0],
         };
 
-    const { error: stuErr } = await supabase
-      .from('students')
-      .upsert(mapStudentToDb(syncedStudent, hasStudentsVideoColumnRef.current));
-    if (stuErr) {
-      console.error('[Supabase] upsert approved student error:', stuErr);
-    } else {
-      if (isVideoCourseOrder && !hasStudentsVideoColumnRef.current) {
-        // Attempt direct column update in case SQL was just applied; ignore safely if missing
-        supabase
-          .from('students')
-          .update({ video_package_active: true })
-          .eq('id', syncedStudent.id)
-          .then(({ error }) => {
-            if (!error) hasStudentsVideoColumnRef.current = true;
-          });
-      }
-      if (!isExistingStudentAccount) {
-        await supabase.rpc('upsert_student_credentials', {
-          p_student_id: syncedStudent.id,
-          p_nic: order.nic || '',
-          p_whatsapp: order.whatsapp,
-          p_login_username: username,
-          p_password: order.whatsapp,
-        });
-      }
+    const res = await callGateway('admin_approve_payment_order', {
+      orderId,
+      approvedAt: nowIso,
+      reviewedAt: reviewedIso,
+      slipDeleteAt: deleteAtIso,
+      assignedUsername: username,
+      studentId: studentIdToSync,
+      studentRow: mapStudentToDb(syncedStudent, hasStudentsVideoColumnRef.current),
+      isVideoCourse: isVideoCourseOrder,
+      upsertCredentials: !isExistingStudentAccount
+        ? {
+            p_student_id: syncedStudent.id,
+            p_nic: order.nic || '',
+            p_whatsapp: order.whatsapp,
+            p_login_username: username,
+            p_password: order.whatsapp,
+          }
+        : undefined,
+    });
+
+    if (!res.ok) {
+      setNotification(`අනුමත කිරීමේදී දෝෂයක් ඇති විය: ${res.error || 'Error'}`);
+      return;
     }
+
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              studentId: studentIdToSync,
+              status: 'approved',
+              approvedAt: nowIso,
+              reviewedAt: reviewedIso,
+              slipDeleteAt: deleteAtIso,
+              assignedUsername: username,
+            }
+          : o
+      )
+    );
 
     setUsers((prev) => {
       const exists = prev.some((u) => u.id === syncedStudent.id);
       return exists ? prev.map((u) => (u.id === syncedStudent.id ? syncedStudent : u)) : [syncedStudent, ...prev];
     });
 
-    if (
-      currentUser &&
-      (currentUser.whatsapp === order.whatsapp || currentUser.email === order.email || currentUser.id === studentIdToSync)
-    ) {
+    if (currentUser && (currentUser.id === studentIdToSync || doesStudentOwnOrder(currentUser, order))) {
       setCurrentUser(syncedStudent);
-    }
-
-    if (order.publisherId) {
-      broadcastPublisherLiveEvent(order.publisherId, 'order_approved');
     }
 
     if (isVideoCourseOrder) {
@@ -4007,33 +3271,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       existingOrder?.slipDeleteAt ||
       new Date(new Date(reviewedIso).getTime() + 3 * 86400000).toISOString();
 
-    let { error } = await supabase
-      .from('payment_orders')
-      .update({
-        status: 'rejected',
-        admin_notes: notes,
-        reviewed_at: reviewedIso,
-        rejected_at: rejectedIso,
-        slip_delete_at: deleteAtIso,
-      })
-      .eq('id', orderId);
+    const res = await callGateway('admin_reject_payment_order', {
+      orderId,
+      adminNotes: notes,
+      reviewedAt: reviewedIso,
+      rejectedAt: rejectedIso,
+      slipDeleteAt: deleteAtIso,
+    });
 
-    if (error && (error.message?.includes('rejected_at') || error.message?.includes('column'))) {
-      const retryRes = await supabase
-        .from('payment_orders')
-        .update({
-          status: 'rejected',
-          admin_notes: notes,
-          reviewed_at: reviewedIso,
-          slip_delete_at: deleteAtIso,
-        })
-        .eq('id', orderId);
-      error = retryRes.error;
-    }
-
-    if (error) {
-      console.error('[Supabase] rejectPaymentOrder error:', error);
-      setNotification(`ප්‍රතික්ෂේප කිරීමේදී දෝෂයක් ඇති විය: ${error.message}`);
+    if (!res.ok) {
+      setNotification(`ප්‍රතික්ෂේප කිරීමේදී දෝෂයක් ඇති විය: ${res.error || 'Error'}`);
       return;
     }
 
@@ -4051,9 +3298,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : o
       )
     );
-    if (existingOrder?.publisherId) {
-      broadcastPublisherLiveEvent(existingOrder.publisherId, 'order_rejected');
-    }
     setNotification(
       'ඇණවුම ප්‍රතික්ෂේප විය. ස්ලිප් පත දින 3කින්ද, මෙම Rejected වාර්තාව දින 7කින්ද ඩේටාබේස් එකෙන් ස්වයංක්‍රීයව මැකේ.'
     );
@@ -4079,43 +3323,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
 
     try {
-      if (adminPaymentTokenRef.current) {
-        const { data, error } = await supabase.rpc('admin_mark_payhere_credentials_sent', {
-          p_admin_token: adminPaymentTokenRef.current,
-          p_order_id: orderId,
-          p_sent: sent,
-        });
-        if (!error && data?.success) {
-          setOrders((prev) =>
-            prev.map((o) =>
-              o.id === orderId
-                ? {
-                    ...o,
-                    credentialsSentAt: data.credentials_sent_at || undefined,
-                    credentialsSentBy: data.credentials_sent_by || undefined,
-                  }
-                : o
-            )
-          );
-          setNotification(
-            sent
-              ? 'WhatsApp Login තොරතුරු යැවූ ලැයිස්තුවට සජීවීව සුරකින ලදී.'
-              : 'Login තොරතුරු නැවත යැවිය යුතු ලැයිස්තුවට ගෙන එන ලදී.'
-          );
-          return true;
-        }
+      const res = await callGateway<{
+        data?: { success?: boolean; credentials_sent_at?: string; credentials_sent_by?: string };
+      }>('admin_mark_payhere_credentials_sent', {
+        orderId,
+        sent,
+        nowIso,
+      });
+
+      if (!res.ok) {
+        throw new Error(res.error || 'Failed to update credentials status');
       }
 
-      const { error: directErr } = await supabase
-        .from('payment_orders')
-        .update({
-          credentials_sent_at: sent ? nowIso : null,
-          credentials_sent_by: sent ? adminName : null,
-        })
-        .eq('id', orderId);
-
-      if (directErr) {
-        throw directErr;
+      if (res.data?.success) {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  credentialsSentAt: res.data?.credentials_sent_at || undefined,
+                  credentialsSentBy: res.data?.credentials_sent_by || undefined,
+                }
+              : o
+          )
+        );
       }
 
       setNotification(
@@ -4129,7 +3360,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setOrders((prev) => prev.map((o) => (o.id === orderId ? prevOrder : o)));
       }
       setNotification(
-        `ඩේටාබේස් යාවත්කාලීන කිරීම අසාර්ථකයි: ${err?.message || 'කරුණාකර නව SQL Migration එක Run කරන්න.'}`
+        `ඩේටාබේස් යාවත්කාලීන කිරීම අසාර්ථකයි: ${err?.message || 'කරුණාකර නැවත උත්සාහ කරන්න.'}`
       );
       return false;
     }
@@ -4143,12 +3374,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dateAdded: new Date().toISOString().split('T')[0],
     };
     setDictionaryWords((prev) => [newWord, ...prev]);
-    supabase
-      .from('dictionary_words')
-      .insert(mapDictToDb(newWord))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] addDictionaryWord error:', error);
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upsert_row', {
+        table: 'dictionary_words',
+        row: mapDictToDb(newWord),
       });
+    }
     setNotification('නව වචනය ඩික්ෂනරියට සාර්ථකව එක් කළා.');
   };
 
@@ -4198,58 +3429,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const savePromise = (async (): Promise<DictionaryWord | null> => {
       try {
-        const { data: existingRows } = await supabase
-          .from('dictionary_words')
-          .select('*')
-          .eq('korean', cleanKorean)
-          .limit(1);
-
-        if (Array.isArray(existingRows) && existingRows.length > 0) {
-          const mapped = mapDictFromDb(existingRows[0]);
-          mergeAutoSavedDictionaryWord(mapped);
-          return mapped;
-        }
-
         const resolvedCategory =
           (input.category && input.category.trim()) ||
           classifyDictionaryCategory(cleanKorean, cleanSinhala, cleanEnglish);
-
-        if (!dictionaryCategoriesRef.current.includes(resolvedCategory)) {
-          const { error: catErr } = await supabase
-            .from('dictionary_categories')
-            .upsert({ name: resolvedCategory }, { onConflict: 'name', ignoreDuplicates: true });
-          if (catErr) {
-            console.error('[Supabase] persistSearchedDictionaryWord category error:', catErr);
-          }
-        }
-
         const pron = getKoreanPronunciation(cleanKorean);
-        const newWord: DictionaryWord = {
-          id: `dict_auto_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        const resolvedPron = (input.pronunciation && input.pronunciation.trim()) || pron.romanized;
+
+        const res = await callGateway<{ word?: Record<string, unknown> }>('persist_dictionary_word', {
           korean: cleanKorean,
-          pronunciation: (input.pronunciation && input.pronunciation.trim()) || pron.romanized,
+          pronunciation: resolvedPron,
           sinhala: cleanSinhala,
           english: cleanEnglish,
           category: resolvedCategory,
-          dateAdded: new Date().toISOString().split('T')[0],
-        };
+        });
 
-        const { data: insertedRow, error: insertErr } = await supabase
-          .from('dictionary_words')
-          .upsert(mapDictToDb(newWord), { onConflict: 'id' })
-          .select()
-          .maybeSingle();
-
-        if (insertErr) {
-          console.error('[Supabase] persistSearchedDictionaryWord error:', insertErr);
+        if (!res.ok || !res.word) {
           return null;
         }
 
-        const saved = insertedRow ? mapDictFromDb(insertedRow) : newWord;
+        const saved = mapDictFromDb(res.word);
         mergeAutoSavedDictionaryWord(saved);
         return saved;
       } catch (err) {
-        console.error('[Supabase] persistSearchedDictionaryWord unexpected error:', err);
+        console.error('[Gateway] persistSearchedDictionaryWord error:', err);
         return null;
       } finally {
         pendingClientWordSavesRef.current.delete(normKorean);
@@ -4264,13 +3466,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDictionaryWords((prev) => {
       const next = prev.map((w) => (w.id === id ? { ...w, ...updates } : w));
       const updated = next.find((w) => w.id === id);
-      if (updated) {
-        supabase
-          .from('dictionary_words')
-          .upsert(mapDictToDb(updated))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateDictionaryWord error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'dictionary_words',
+          row: mapDictToDb(updated),
+        });
       }
       return next;
     });
@@ -4279,13 +3479,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteDictionaryWord = (id: string) => {
     setDictionaryWords((prev) => prev.filter((w) => w.id !== id));
-    supabase
-      .from('dictionary_words')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteDictionaryWord error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', { table: 'dictionary_words', val: id });
+    }
     setNotification('වචනය ඩිලීට් කරන ලදී.');
   };
 
@@ -4296,12 +3492,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `q_${Date.now()}`,
     };
     setQuestions((prev) => [newQ, ...prev]);
-    supabase
-      .from('questions')
-      .insert(mapQuestionToDb(newQ))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] addQuestion error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upsert_row', { table: 'questions', row: mapQuestionToDb(newQ) });
+    }
     setNotification('නව ප්‍රශ්නය ප්‍රශ්න බැංකුවට එක් කළා.');
   };
 
@@ -4309,13 +3502,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setQuestions((prev) => {
       const next = prev.map((q) => (q.id === id ? { ...q, ...updates } : q));
       const updated = next.find((q) => q.id === id);
-      if (updated) {
-        supabase
-          .from('questions')
-          .upsert(mapQuestionToDb(updated))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateQuestion error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'questions',
+          row: mapQuestionToDb(updated),
+        });
       }
       return next;
     });
@@ -4329,13 +3520,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dismissedUbtKeysRef.current.add(buildQuestionContentFingerprint(targetQ));
     }
     setQuestions((prev) => prev.filter((q) => q.id !== id));
-    supabase
-      .from('questions')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteQuestion error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', { table: 'questions', val: id });
+    }
     setNotification('ප්‍රශ්නය ඩිලීට් කරන ලදී.');
   };
 
@@ -4404,12 +3591,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `exam_${Date.now()}`,
     };
     setExams((prev) => [newExam, ...prev]);
-    supabase
-      .from('ubt_exams')
-      .insert(mapExamToDb(newExam))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] createExam error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upsert_row', { table: 'ubt_exams', row: mapExamToDb(newExam) });
+    }
     const syncedCount = syncExamQuestionsImmediate(newExam);
     setNotification(
       syncedCount > 0
@@ -4423,12 +3607,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updatedExamObj = existingExam ? { ...existingExam, ...updates } : undefined;
     setExams((prev) => prev.map((e) => (e.id === id ? { ...e, ...updates } : e)));
     if (updatedExamObj) {
-      supabase
-        .from('ubt_exams')
-        .upsert(mapExamToDb(updatedExamObj))
-        .then(({ error }) => {
-          if (error) console.error('[Supabase] updateExam error:', error);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'ubt_exams',
+          row: mapExamToDb(updatedExamObj),
         });
+      }
       syncExamQuestionsImmediate(updatedExamObj);
     }
     setNotification('විභාග පත්‍රය සහ ප්‍රශ්න බැංකුව යාවත්කාලීන කරන ලදී.');
@@ -4437,13 +3621,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteExam = (id: string) => {
     deletedExamIdsRef.current.add(id);
     setExams((prev) => prev.filter((e) => e.id !== id));
-    supabase
-      .from('ubt_exams')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteExam error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', { table: 'ubt_exams', val: id });
+    }
     setNotification('විභාග පත්‍රය ඉවත් කරන ලදී.');
   };
 
@@ -4454,35 +3634,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: new Date().toISOString(),
     };
     setExamAttempts((prev) => [newAttempt, ...prev]);
-    supabase
-      .from('exam_attempts')
-      .insert(mapAttemptToDb(newAttempt))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] recordExamAttempt error:', error);
-      });
+    if (currentUserRef.current && currentUserRef.current.role !== 'guest') {
+      void callGateway('record_exam_attempt', { attemptRow: mapAttemptToDb(newAttempt) }).catch(
+        () => {}
+      );
+    }
     return newAttempt;
   };
 
   const unlockAdminPaymentSession = useCallback(
     async (password: string): Promise<{ success: boolean; error?: string }> => {
-      const username = currentUserRef.current?.username || 'admin';
       if (!password) {
         return { success: false, error: 'කරුණාකර Admin මුරපදය ඇතුළත් කරන්න.' };
       }
       try {
-        const { data, error } = await supabase.rpc('admin_create_payment_session', {
-          p_username: username,
-          p_password: password,
-        });
-        if (!error && data?.success && typeof data.token === 'string') {
-          adminPaymentTokenRef.current = data.token;
+        const res = await callGateway<{ data?: { token?: string; error?: string } }>(
+          'admin_verify_payment_session',
+          { password }
+        );
+        if (res.ok) {
+          if (typeof res.data?.token === 'string') {
+            adminPaymentTokenRef.current = res.data.token;
+          }
+          hasAdminPaymentSessionRef.current = true;
           setNeedsAdminPaymentUnlock(false);
           setNotification('Admin ගෙවීම් ආරක්ෂණ සැසිය සාර්ථකව සක්‍රිය කරන ලදී!');
           return { success: true };
         }
         return {
           success: false,
-          error: data?.error || error?.message || 'Admin මුරපදය වැරදියි.',
+          error: res.error || res.data?.error || 'Admin මුරපදය වැරදියි.',
         };
       } catch (err: any) {
         return {
@@ -4497,25 +3678,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const verifyAdminActionPin = useCallback(
     async (pin: string): Promise<{ success: boolean; error?: string }> => {
       const cleanPin = pin.trim();
-      const username = currentUserRef.current?.username || 'admin';
       if (!cleanPin) {
         return { success: false, error: 'කරුණාකර ආරක්ෂක PIN අංකය ඇතුළත් කරන්න.' };
       }
       try {
-        const { data, error } = await supabase.rpc('verify_admin_action_pin', {
-          p_pin: cleanPin,
-          p_admin_username: username,
-        });
-        if (!error && data?.success) {
-          if (typeof data.token === 'string' && data.token) {
-            adminPaymentTokenRef.current = data.token;
-            setNeedsAdminPaymentUnlock(false);
+        const res = await callGateway<{ data?: { token?: string; error?: string } }>(
+          'admin_verify_payment_session',
+          { pin: cleanPin }
+        );
+        if (res.ok) {
+          if (typeof res.data?.token === 'string' && res.data.token) {
+            adminPaymentTokenRef.current = res.data.token;
           }
+          hasAdminPaymentSessionRef.current = true;
+          setNeedsAdminPaymentUnlock(false);
           return { success: true };
         }
         return {
           success: false,
-          error: data?.error || error?.message || 'ආරක්ෂක PIN අංකය වැරදියි.',
+          error: res.error || res.data?.error || 'ආරක්ෂක PIN අංකය වැරදියි.',
         };
       } catch (err: any) {
         return {
@@ -4531,6 +3712,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (adminPaymentTokenRef.current) {
       return adminPaymentTokenRef.current;
     }
+    if (hasAdminPaymentSessionRef.current) {
+      return '__COOKIE_SESSION__';
+    }
     setNeedsAdminPaymentUnlock(true);
     setNotification(
       'ආරක්ෂක පියවරක් ලෙස Admin මුරපදය තහවුරු කරන්න (වෙනස්කම් සුරැකීමට).'
@@ -4538,10 +3722,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return null;
   };
 
-  const handleSecuredRpcError = (error: any): boolean => {
-    const msg = String(error?.message || '');
+  const handleSecuredRpcError = (errorMsg?: string): boolean => {
+    const msg = String(errorMsg || '');
     if (msg.includes('ADMIN_SESSION_REQUIRED') || msg.includes('Unauthorized')) {
       adminPaymentTokenRef.current = null;
+      hasAdminPaymentSessionRef.current = false;
       setNeedsAdminPaymentUnlock(true);
       setNotification('Admin සැසිය කල් ඉකුත් වී ඇත. කරුණාකර Admin මුරපදය නැවත තහවුරු කරන්න.');
       void refreshData();
@@ -4569,60 +3754,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setBankSettings(nextSettings);
     }
 
-    if (hasDedicatedPayHereTableRef.current && adminToken) {
-      const { error } = await supabase.rpc('admin_save_bank_accounts', {
-        p_admin_token: adminToken,
-        p_accounts: nextAccounts,
-      });
-      if (error) {
-        if (!handleSecuredRpcError(error)) {
-          console.error('[Supabase] admin_save_bank_accounts error:', error);
-          setNotification(`බැංකු ගිණුම් ඩේටාබේස් යාවත්කාලීන දෝෂය: ${error.message}`);
-        }
-        return false;
-      }
-      return true;
-    }
+    const bankSettingsRow = primary
+      ? mapBankToDb({
+          bankName: primary.bankName,
+          accountName: primary.accountName,
+          accountNumber: primary.accountNumber,
+          branch: primary.branch,
+          qrCodeUrl: primaryQr?.qrCodeUrl || bankSettings.qrCodeUrl || primary.qrCodeUrl || '',
+          whatsappAdminNumber: '',
+          supportPhone: '',
+        })
+      : null;
 
-    let ok = true;
-    if (primary) {
-      const { error } = await supabase
-        .from('bank_settings')
-        .upsert(
-          mapBankToDb({
-            bankName: primary.bankName,
-            accountName: primary.accountName,
-            accountNumber: primary.accountNumber,
-            branch: primary.branch,
-            qrCodeUrl: primaryQr?.qrCodeUrl || bankSettings.qrCodeUrl || primary.qrCodeUrl || '',
-            whatsappAdminNumber: '',
-            supportPhone: '',
-          })
-        );
-      if (error) {
-        console.error('[Supabase] bank_settings sync error:', error);
-        ok = false;
-      }
-    } else {
-      await supabase.from('bank_settings').delete().eq('id', 'default');
-    }
-
-    const { error: storeErr } = await supabase.from('notification_ads').upsert({
-      id: 'eps_bank_accounts_store',
-      title: 'EPS Bank Accounts Store',
-      message: JSON.stringify(nextAccounts),
-      image_url: null,
-      action_text: null,
-      action_url: null,
-      target_placement: 'home',
-      type: 'info',
-      is_active: false,
+    const res = await callGateway('admin_save_bank_accounts', {
+      useRpc: Boolean(hasDedicatedPayHereTableRef.current && adminToken),
+      accounts: nextAccounts,
+      bankSettingsRow,
     });
-    if (storeErr) {
-      console.error('[Supabase] bank_accounts store error:', storeErr);
-      ok = false;
+
+    if (!res.ok) {
+      if (!handleSecuredRpcError(res.error)) {
+        setNotification(`බැංකු ගිණුම් ඩේටාබේස් යාවත්කාලීන දෝෂය: ${res.error || 'Error'}`);
+      }
+      return false;
     }
-    return ok;
+    return true;
   };
 
   const addBankAccount = async (account: Omit<BankAccount, 'id' | 'createdAt'>): Promise<boolean> => {
@@ -4707,46 +3863,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return nextSettings;
     });
 
-    if (hasDedicatedPayHereTableRef.current && adminToken) {
-      const { error } = await supabase.rpc('admin_save_payment_qr_methods', {
-        p_admin_token: adminToken,
-        p_qr_methods: nextQrs,
-      });
-      if (error) {
-        if (!handleSecuredRpcError(error)) {
-          console.error('[Supabase] admin_save_payment_qr_methods error:', error);
-          setNotification(`QR ගෙවීම් ක්‍රම ඩේටාබේස් යාවත්කාලීන දෝෂය: ${error.message}`);
-        }
-        return false;
-      }
-      return true;
-    }
-
-    let ok = true;
-    if (updatedSettings) {
-      const { error } = await supabase.from('bank_settings').upsert(mapBankToDb(updatedSettings));
-      if (error) {
-        console.error('[Supabase] bank_settings qr sync error:', error);
-        ok = false;
-      }
-    }
-
-    const { error: storeErr } = await supabase.from('notification_ads').upsert({
-      id: 'eps_payment_qr_store',
-      title: 'EPS Payment QR Store',
-      message: JSON.stringify(nextQrs),
-      image_url: null,
-      action_text: null,
-      action_url: null,
-      target_placement: 'home',
-      type: 'info',
-      is_active: false,
+    const res = await callGateway('admin_save_payment_qr_methods', {
+      useRpc: Boolean(hasDedicatedPayHereTableRef.current && adminToken),
+      qrMethods: nextQrs,
+      bankSettingsRow: updatedSettings ? mapBankToDb(updatedSettings) : null,
     });
-    if (storeErr) {
-      console.error('[Supabase] payment_qr store error:', storeErr);
-      ok = false;
+
+    if (!res.ok) {
+      if (!handleSecuredRpcError(res.error)) {
+        setNotification(`QR ගෙවීම් ක්‍රම ඩේටාබේස් යාවත්කාලීන දෝෂය: ${res.error || 'Error'}`);
+      }
+      return false;
     }
-    return ok;
+    return true;
   };
 
   const addPaymentQrMethod = async (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>): Promise<boolean> => {
@@ -4814,21 +3943,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  const persistPayHereFallbackStore = async (nextLinks: PayHerePaymentLink[]) => {
-    const { error } = await supabase.from('notification_ads').upsert({
-      id: 'eps_payhere_links_store',
-      title: 'EPS PayHere Links Store',
-      message: JSON.stringify(nextLinks),
-      image_url: null,
-      action_text: null,
-      action_url: null,
-      target_placement: 'home',
-      type: 'info',
-      is_active: false,
-    });
-    if (error) console.error('[Supabase] payhere fallback store error:', error);
-  };
-
   const addPayHerePaymentLink = async (
     link: Omit<PayHerePaymentLink, 'id' | 'createdAt' | 'updatedAt'>
   ): Promise<boolean> => {
@@ -4849,33 +3963,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (hasDedicatedPayHereTableRef.current) {
       const token = requireAdminTokenForSecuredWrite();
       if (!token) return false;
-      const { data, error } = await supabase.rpc('admin_upsert_payhere_link', {
-        p_admin_token: token,
-        p_id: newLink.id,
-        p_package_tier: newLink.packageTier,
-        p_title: newLink.title,
-        p_amount: newLink.amount,
-        p_payhere_url: newLink.payhereUrl,
-        p_description: newLink.description || null,
-        p_is_active: newLink.isActive,
-        p_sort_order: newLink.sortOrder,
-      });
-      if (error) {
-        if (!handleSecuredRpcError(error)) {
-          setNotification(`දෝෂයකි: ${error.message}`);
-        }
-        return false;
-      }
-      const savedRow = data?.link ? mapPayHereLinkFromDb(data.link) : newLink;
-      setPayherePaymentLinks((prev) => [...prev, savedRow]);
-      setNotification('නව PayHere Payment Link එක ආරක්ෂිතව ඩේටාබේස් එකට එක් කළා!');
-      return true;
     }
 
     const next = [...payherePaymentLinksRef.current, newLink];
-    setPayherePaymentLinks(next);
-    await persistPayHereFallbackStore(next);
-    setNotification('නව PayHere Payment Link එක එක් කළා (100% DB ආරක්ෂාව සඳහා SQL Run කරන්න).');
+    const res = await callGateway<{ data?: { link?: Record<string, unknown> } }>(
+      'admin_upsert_payhere_link',
+      {
+        useRpc: hasDedicatedPayHereTableRef.current,
+        id: newLink.id,
+        packageTier: newLink.packageTier,
+        title: newLink.title,
+        amount: newLink.amount,
+        payhereUrl: newLink.payhereUrl,
+        description: newLink.description || null,
+        isActive: newLink.isActive,
+        sortOrder: newLink.sortOrder,
+        allLinks: next,
+      }
+    );
+
+    if (!res.ok) {
+      if (!handleSecuredRpcError(res.error)) {
+        setNotification(`දෝෂයකි: ${res.error || 'Save failed'}`);
+      }
+      return false;
+    }
+
+    const savedRow = res.data?.link ? mapPayHereLinkFromDb(res.data.link) : newLink;
+    setPayherePaymentLinks((prev) => [...prev, savedRow]);
+    setNotification('නව PayHere Payment Link එක ආරක්ෂිතව ඩේටාබේස් එකට එක් කළා!');
     return true;
   };
 
@@ -4902,33 +4018,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (hasDedicatedPayHereTableRef.current) {
       const token = requireAdminTokenForSecuredWrite();
       if (!token) return false;
-      const { data, error } = await supabase.rpc('admin_upsert_payhere_link', {
-        p_admin_token: token,
-        p_id: merged.id,
-        p_package_tier: merged.packageTier,
-        p_title: merged.title,
-        p_amount: merged.amount,
-        p_payhere_url: merged.payhereUrl,
-        p_description: merged.description || null,
-        p_is_active: merged.isActive,
-        p_sort_order: merged.sortOrder,
-      });
-      if (error) {
-        if (!handleSecuredRpcError(error)) {
-          setNotification(`දෝෂයකි: ${error.message}`);
-        }
-        return false;
-      }
-      const savedRow = data?.link ? mapPayHereLinkFromDb(data.link) : merged;
-      setPayherePaymentLinks((prev) => prev.map((l) => (l.id === id ? savedRow : l)));
-      setNotification('PayHere Payment Link තොරතුරු ආරක්ෂිතව යාවත්කාලීන කරන ලදී.');
-      return true;
     }
 
     const next = payherePaymentLinksRef.current.map((l) => (l.id === id ? merged : l));
-    setPayherePaymentLinks(next);
-    await persistPayHereFallbackStore(next);
-    setNotification('PayHere Payment Link යාවත්කාලීන කරන ලදී.');
+    const res = await callGateway<{ data?: { link?: Record<string, unknown> } }>(
+      'admin_upsert_payhere_link',
+      {
+        useRpc: hasDedicatedPayHereTableRef.current,
+        id: merged.id,
+        packageTier: merged.packageTier,
+        title: merged.title,
+        amount: merged.amount,
+        payhereUrl: merged.payhereUrl,
+        description: merged.description || null,
+        isActive: merged.isActive,
+        sortOrder: merged.sortOrder,
+        allLinks: next,
+      }
+    );
+
+    if (!res.ok) {
+      if (!handleSecuredRpcError(res.error)) {
+        setNotification(`දෝෂයකි: ${res.error || 'Update failed'}`);
+      }
+      return false;
+    }
+
+    const savedRow = res.data?.link ? mapPayHereLinkFromDb(res.data.link) : merged;
+    setPayherePaymentLinks((prev) => prev.map((l) => (l.id === id ? savedRow : l)));
+    setNotification('PayHere Payment Link තොරතුරු ආරක්ෂිතව යාවත්කාලීන කරන ලදී.');
     return true;
   };
 
@@ -4936,37 +4054,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (hasDedicatedPayHereTableRef.current) {
       const token = requireAdminTokenForSecuredWrite();
       if (!token) return false;
-      const { error } = await supabase.rpc('admin_delete_payhere_link', {
-        p_admin_token: token,
-        p_id: id,
-      });
-      if (error) {
-        if (!handleSecuredRpcError(error)) {
-          setNotification(`දෝෂයකි: ${error.message}`);
-        }
-        return false;
-      }
-      setPayherePaymentLinks((prev) => prev.filter((l) => l.id !== id));
-      setNotification('PayHere Payment Link එක ඉවත් කරන ලදී.');
-      return true;
     }
 
     const next = payherePaymentLinksRef.current.filter((l) => l.id !== id);
+    const res = await callGateway('admin_delete_payhere_link', {
+      useRpc: hasDedicatedPayHereTableRef.current,
+      id,
+      allLinks: next,
+    });
+
+    if (!res.ok) {
+      if (!handleSecuredRpcError(res.error)) {
+        setNotification(`දෝෂයකි: ${res.error || 'Delete failed'}`);
+      }
+      return false;
+    }
+
     setPayherePaymentLinks(next);
-    await persistPayHereFallbackStore(next);
     setNotification('PayHere Payment Link එක ඉවත් කරන ලදී.');
     return true;
   };
 
   const refreshPayHereNotifications = useCallback(async () => {
-    if (!hasDedicatedPayHereTableRef.current || !adminPaymentTokenRef.current) return;
+    if (
+      !hasDedicatedPayHereTableRef.current ||
+      (!adminPaymentTokenRef.current && !hasAdminPaymentSessionRef.current)
+    ) {
+      return;
+    }
     try {
-      const { data, error } = await supabase.rpc('admin_list_payhere_notifications', {
-        p_admin_token: adminPaymentTokenRef.current,
-        p_limit: 50,
-      });
-      if (!error && data?.success && Array.isArray(data.items)) {
-        setPayhereNotifications(data.items.map(mapPayHereNotifFromDb));
+      const res = await callGateway<{
+        needsUnlock?: boolean;
+        data?: { success?: boolean; items?: any[] };
+      }>('admin_list_payhere_notifications', { limit: 50 });
+      if (res.ok && res.data?.success && Array.isArray(res.data.items)) {
+        setPayhereNotifications(res.data.items.map(mapPayHereNotifFromDb));
       }
     } catch {
       // ignore if RPC not ready
@@ -4998,42 +4120,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       discountAmount?: number;
     }): Promise<boolean> => {
       try {
-        const rpcParams: Record<string, unknown> = {
-          p_intent_token: payload.intentToken,
-          p_full_name: payload.fullName || 'EPS Student',
-          p_whatsapp: payload.whatsapp,
-          p_email: payload.email || null,
-          p_nic: payload.nic || null,
-          p_city: payload.city || null,
-          p_package_tier: payload.packageTier,
-          p_amount: payload.amount || 0,
-          p_link_id: payload.linkId || null,
-          p_link_title: payload.linkTitle || null,
-          p_pay_id: payload.payId || null,
-          p_promo_code: payload.promoCode || null,
-          p_publisher_id: payload.publisherId || null,
-          p_original_amount: payload.originalAmount ?? null,
-          p_discount_amount: payload.discountAmount ?? null,
-        };
-        const { data, error } = await supabase.rpc('register_payhere_checkout_intent', rpcParams);
-        if (error) {
-          // Legacy signature fallback if promo SQL hasn't been applied yet
-          const fallbackRes = await supabase.rpc('register_payhere_checkout_intent', {
-            p_intent_token: payload.intentToken,
-            p_full_name: payload.fullName || 'EPS Student',
-            p_whatsapp: payload.whatsapp,
-            p_email: payload.email || null,
-            p_nic: payload.nic || null,
-            p_city: payload.city || null,
-            p_package_tier: payload.packageTier,
-            p_amount: payload.amount || 0,
-            p_link_id: payload.linkId || null,
-            p_link_title: payload.linkTitle || null,
-            p_pay_id: payload.payId || null,
-          });
-          return Boolean(!fallbackRes.error && fallbackRes.data?.success);
-        }
-        return Boolean(data?.success);
+        const res = await callGateway<{ data?: { success?: boolean } }>(
+          'register_payhere_checkout_intent',
+          payload
+        );
+        return Boolean(res.ok && res.data?.success);
       } catch {
         return false;
       }
@@ -5053,15 +4144,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { valid: false, error: 'කරුණාකර Promo Code එක ඇතුළත් කරන්න.' };
       }
       try {
-        const { data, error } = await supabase.rpc('validate_promo_code_for_checkout', {
-          p_promo_code: clean,
-          p_package_tier: pkg,
-          p_base_price: basePrice ?? null,
+        const res = await callGateway<{ data?: any }>('validate_promo_code', {
+          code: clean,
+          packageTier: pkg,
+          basePrice: basePrice ?? null,
         });
-        if (error || !data) {
+        const data = res.data;
+        if (!res.ok || !data) {
           return {
             valid: false,
-            error: error?.message || 'Promo Code පරීක්ෂා කිරීමේදී දෝෂයක් ඇති විය.',
+            error: res.error || 'Promo Code පරීක්ෂා කිරීමේදී දෝෂයක් ඇති විය.',
           };
         }
         if (!data.valid) {
@@ -5087,38 +4179,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     []
   );
 
-  const broadcastPublisherLiveEvent = useCallback((publisherId?: string | null, eventType = 'admin_update') => {
-    if (!publisherId) return;
-    try {
-      const ch = supabase.channel(`eps-publisher-live-${publisherId}`);
-      ch.subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          void ch
-            .send({
-              type: 'broadcast',
-              event: 'publisher_refresh',
-              payload: { publisherId, eventType, ts: Date.now() },
-            })
-            .finally(() => {
-              setTimeout(() => {
-                void supabase.removeChannel(ch);
-              }, 300);
-            });
-        }
-      });
-    } catch {}
-  }, []);
-
   const loginPublisher = useCallback(
     async (email: string, nic: string): Promise<{ success: boolean; error?: string }> => {
       const cleanEmail = sanitizeMobileAuthInput(email).replace(/\s+/g, '').toLowerCase();
       const rawPass = sanitizeMobileAuthInput(nic);
-      const noSpacePass = rawPass.replace(/\s+/g, '');
-      const passCandidates = Array.from(
-        new Set([rawPass, noSpacePass, noSpacePass.toUpperCase(), noSpacePass.toLowerCase()].filter(Boolean))
-      );
 
-      if (!cleanEmail || passCandidates.length === 0) {
+      if (!cleanEmail || !rawPass.replace(/\s+/g, '')) {
         return {
           success: false,
           error: 'Please enter both your Username and Password.',
@@ -5126,32 +4192,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       try {
-        let matchedData: any = null;
-        let lastErrMsg = '';
+        const res = await callGateway<{ publisherToken?: string }>('login_publisher', {
+          email: cleanEmail,
+          password: rawPass,
+        });
 
-        for (const candidatePass of passCandidates) {
-          const { data, error } = await supabase.rpc('verify_publisher_login', {
-            p_email: cleanEmail,
-            p_password: candidatePass,
-          });
-          if (!error && data?.success && data?.token) {
-            matchedData = data;
-            break;
-          }
-          lastErrMsg = data?.error || error?.message || lastErrMsg;
-        }
-
-        if (!matchedData) {
+        if (!res.ok || !res.publisherToken) {
+          const msg = String(res.error || '');
           return {
             success: false,
             error:
-              lastErrMsg && !lastErrMsg.includes('හෝ')
-                ? lastErrMsg
+              msg && !msg.includes('හෝ')
+                ? msg
                 : 'Invalid Username or Password. Please check your credentials and try again.',
           };
         }
 
-        const token = String(matchedData.token);
+        const token = String(res.publisherToken);
         publisherTokenRef.current = token;
         savePersistedPublisher({ token, email: cleanEmail });
         setIsPublisherLoggedIn(true);
@@ -5168,6 +4225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     publisherTokenRef.current = null;
     clearPersistedPublisher();
     setIsPublisherLoggedIn(false);
+    void callGateway('logout_publisher', {}).catch(() => {});
     setNotification('Signed out from Publisher Portal.');
   }, []);
 
@@ -5175,11 +4233,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const token = publisherTokenRef.current;
     if (!token) return null;
     try {
-      const { data, error } = await supabase.rpc('get_publisher_dashboard', {
-        p_token: token,
-      });
-      if (error || !data?.success) {
-        const errCode = String(data?.error || error?.message || '');
+      const res = await callGateway<{ data?: any }>('fetch_publisher_dashboard', { token });
+      const data = res.data;
+      if (!res.ok || !data?.success) {
+        const errCode = String(data?.error || res.error || '');
         if (errCode.includes('SESSION_INVALID') || errCode.includes('SESSION_EXPIRED')) {
           publisherTokenRef.current = null;
           clearPersistedPublisher();
@@ -5329,13 +4386,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: 'Please sign in again to your Publisher account.' };
     }
     try {
-      const { data, error } = await supabase.rpc('request_publisher_withdrawal', {
-        p_token: token,
-      });
-      if (error || !data?.success) {
+      const res = await callGateway<{ data?: any }>('request_publisher_withdrawal', { token });
+      const data = res.data;
+      if (!res.ok || !data?.success) {
         return {
           success: false,
-          error: data?.error || error?.message || 'Failed to submit withdrawal request.',
+          error: data?.error || res.error || 'Failed to submit withdrawal request.',
         };
       }
       setNotification('Withdrawal request submitted! Your Main Balance has moved to Pending Payout.');
@@ -5352,21 +4408,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const markPublisherNotificationsRead = useCallback(async () => {
     const token = publisherTokenRef.current;
     if (!token) return;
-    await supabase.rpc('mark_publisher_notifications_read', { p_token: token });
+    await callGateway('mark_publisher_notifications_read', { token }).catch(() => {});
   }, []);
 
   const fetchAdminPublishersAndWithdrawals = useCallback(async () => {
-    const adminUsername = currentUserRef.current?.username || 'admin';
     try {
-      const { data, error } = await supabase.rpc('admin_list_publishers_and_withdrawals', {
-        p_admin_username: adminUsername,
+      const res = await callGateway<{ data?: any }>('admin_publishers_rpc', {
+        rpcName: 'admin_list_publishers_and_withdrawals',
+        params: {},
       });
-      if (error || !data?.success) {
+      const data = res.data;
+      if (!res.ok || !data?.success) {
         return {
           ok: false,
           publishers: [],
           withdrawals: [],
-          error: data?.error || error?.message || 'Publisher දත්ත පූරණය අසාර්ථකයි.',
+          error: data?.error || res.error || 'Publisher දත්ත පූරණය අසාර්ථකයි.',
         };
       }
       const publishers: PublisherProfile[] = Array.isArray(data?.publishers)
@@ -5471,43 +4528,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const saveAdminPublisher = useCallback(async (payload: any) => {
-    const adminUsername = currentUserRef.current?.username || 'admin';
     try {
-      const { data, error } = await supabase.rpc('admin_upsert_publisher', {
-        p_admin_username: adminUsername,
-        p_id: payload.id || null,
-        p_full_name: payload.fullName,
-        p_date_of_birth: payload.dateOfBirth || '',
-        p_nic_number: payload.nicNumber || '',
-        p_whatsapp: payload.whatsapp,
-        p_email: payload.email,
-        p_bank_name: payload.bankName || '',
-        p_bank_branch: payload.bankBranch || '',
-        p_bank_account_holder: payload.bankAccountHolder || '',
-        p_bank_account_number: payload.bankAccountNumber || '',
-        p_promo_code: payload.promoCode,
-        p_discount_type: payload.discountType,
-        p_discount_value: payload.discountValue,
-        p_commission_type: payload.commissionType,
-        p_commission_value: payload.commissionValue,
-        p_payhere_fee_percent: payload.payhereFeePercent,
-        p_commission_base: payload.commissionBase,
-        p_service_fee_type: payload.serviceFeeType || 'fixed',
-        p_service_fee_value: Number(payload.serviceFeeValue ?? 0),
-        p_transaction_fee_type: payload.transactionFeeType || 'fixed',
-        p_transaction_fee_value: Number(payload.transactionFeeValue ?? 0),
-        p_is_lifetime: payload.isLifetime,
-        p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
-        p_allowed_packages: payload.allowedPackages,
-        p_channel_url: payload.channelUrl || '',
-        p_notes: payload.notes || '',
-        p_is_active: payload.isActive,
-        p_approval_status: payload.approvalStatus || 'approved',
+      const res = await callGateway<{ data?: any }>('admin_publishers_rpc', {
+        rpcName: 'admin_upsert_publisher',
+        params: {
+          p_id: payload.id || null,
+          p_full_name: payload.fullName,
+          p_date_of_birth: payload.dateOfBirth || '',
+          p_nic_number: payload.nicNumber || '',
+          p_whatsapp: payload.whatsapp,
+          p_email: payload.email,
+          p_bank_name: payload.bankName || '',
+          p_bank_branch: payload.bankBranch || '',
+          p_bank_account_holder: payload.bankAccountHolder || '',
+          p_bank_account_number: payload.bankAccountNumber || '',
+          p_promo_code: payload.promoCode,
+          p_discount_type: payload.discountType,
+          p_discount_value: payload.discountValue,
+          p_commission_type: payload.commissionType,
+          p_commission_value: payload.commissionValue,
+          p_payhere_fee_percent: payload.payhereFeePercent,
+          p_commission_base: payload.commissionBase,
+          p_service_fee_type: payload.serviceFeeType || 'fixed',
+          p_service_fee_value: Number(payload.serviceFeeValue ?? 0),
+          p_transaction_fee_type: payload.transactionFeeType || 'fixed',
+          p_transaction_fee_value: Number(payload.transactionFeeValue ?? 0),
+          p_is_lifetime: payload.isLifetime,
+          p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
+          p_allowed_packages: payload.allowedPackages,
+          p_channel_url: payload.channelUrl || '',
+          p_notes: payload.notes || '',
+          p_is_active: payload.isActive,
+          p_approval_status: payload.approvalStatus || 'approved',
+        },
       });
-      if (error || !data?.success) {
-        return { ok: false, error: data?.error || error?.message || 'Publisher save failed' };
+      const data = res.data;
+      if (!res.ok || !data?.success) {
+        return { ok: false, error: data?.error || res.error || 'Publisher save failed' };
       }
-      broadcastPublisherLiveEvent(data.id, 'profile_saved');
       setNotification('Content Creator / Publisher සහ Promo Code ඩේටාබේස් එකේ සුරකින ලදී!');
       return {
         ok: true,
@@ -5517,7 +4575,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err: any) {
       return { ok: false, error: err?.message || 'Save failed' };
     }
-  }, [broadcastPublisherLiveEvent]);
+  }, []);
 
   const registerPendingPublisher = useCallback(
     async (payload: {
@@ -5535,27 +4593,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       notes?: string;
     }): Promise<{ success: boolean; error?: string; id?: string; requestedPromoCode?: string }> => {
       try {
-        const cleanEmail = sanitizeMobileAuthInput(payload.email).replace(/\s+/g, '').toLowerCase();
-        const cleanNic = sanitizeMobileAuthInput(payload.nicNumber).replace(/\s+/g, '').toUpperCase();
-        const cleanWa = sanitizeMobileAuthInput(payload.whatsapp);
-        const { data, error } = await supabase.rpc('register_pending_publisher', {
-          p_full_name: sanitizeMobileAuthInput(payload.fullName),
-          p_date_of_birth: payload.dateOfBirth?.trim() || '',
-          p_nic_number: cleanNic,
-          p_whatsapp: cleanWa,
-          p_email: cleanEmail,
-          p_bank_name: payload.bankName?.trim() || '',
-          p_bank_branch: payload.bankBranch?.trim() || '',
-          p_bank_account_holder: payload.bankAccountHolder?.trim() || '',
-          p_bank_account_number: payload.bankAccountNumber?.trim() || '',
-          p_channel_url: payload.channelUrl?.trim() || '',
-          p_requested_promo_code: payload.requestedPromoCode?.trim() || '',
-          p_notes: payload.notes?.trim() || '',
+        const res = await callGateway<{ data?: any }>('register_pending_publisher', {
+          fullName: sanitizeMobileAuthInput(payload.fullName),
+          dateOfBirth: payload.dateOfBirth?.trim() || '',
+          nicNumber: sanitizeMobileAuthInput(payload.nicNumber).replace(/\s+/g, '').toUpperCase(),
+          whatsapp: sanitizeMobileAuthInput(payload.whatsapp),
+          email: sanitizeMobileAuthInput(payload.email).replace(/\s+/g, '').toLowerCase(),
+          bankName: payload.bankName?.trim() || '',
+          bankBranch: payload.bankBranch?.trim() || '',
+          bankAccountHolder: payload.bankAccountHolder?.trim() || '',
+          bankAccountNumber: payload.bankAccountNumber?.trim() || '',
+          channelUrl: payload.channelUrl?.trim() || '',
+          requestedPromoCode: payload.requestedPromoCode?.trim() || '',
+          notes: payload.notes?.trim() || '',
         });
-        if (error || !data?.success) {
+        const data = res.data;
+        if (!res.ok || !data?.success) {
           return {
             success: false,
-            error: data?.error || error?.message || 'ලියාපදිංචි ඉල්ලීම යොමු කිරීම අසාර්ථකයි.',
+            error: data?.error || res.error || 'ලියාපදිංචි ඉල්ලීම යොමු කිරීම අසාර්ථකයි.',
           };
         }
         return {
@@ -5592,76 +4648,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       allowedPackages: string[];
       notes?: string;
     }): Promise<{ ok: boolean; promoCode?: string; error?: string }> => {
-      const adminUsername = currentUserRef.current?.username || 'admin';
       try {
-        const { data, error } = await supabase.rpc('admin_approve_pending_publisher', {
-          p_publisher_id: payload.publisherId,
-          p_promo_code: payload.promoCode.trim().toUpperCase(),
-          p_discount_type: payload.discountType,
-          p_discount_value: payload.discountValue,
-          p_commission_type: payload.commissionType,
-          p_commission_value: payload.commissionValue,
-          p_payhere_fee_percent: payload.payhereFeePercent,
-          p_commission_base: payload.commissionBase,
-          p_service_fee_type: payload.serviceFeeType || 'fixed',
-          p_service_fee_value: Number(payload.serviceFeeValue ?? 0),
-          p_transaction_fee_type: payload.transactionFeeType || 'fixed',
-          p_transaction_fee_value: Number(payload.transactionFeeValue ?? 0),
-          p_is_lifetime: payload.isLifetime,
-          p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
-          p_allowed_packages: payload.allowedPackages,
-          p_notes: payload.notes || null,
-          p_admin_username: adminUsername,
+        const res = await callGateway<{ data?: any }>('admin_publishers_rpc', {
+          rpcName: 'admin_approve_pending_publisher',
+          params: {
+            p_publisher_id: payload.publisherId,
+            p_promo_code: payload.promoCode.trim().toUpperCase(),
+            p_discount_type: payload.discountType,
+            p_discount_value: payload.discountValue,
+            p_commission_type: payload.commissionType,
+            p_commission_value: payload.commissionValue,
+            p_payhere_fee_percent: payload.payhereFeePercent,
+            p_commission_base: payload.commissionBase,
+            p_service_fee_type: payload.serviceFeeType || 'fixed',
+            p_service_fee_value: Number(payload.serviceFeeValue ?? 0),
+            p_transaction_fee_type: payload.transactionFeeType || 'fixed',
+            p_transaction_fee_value: Number(payload.transactionFeeValue ?? 0),
+            p_is_lifetime: payload.isLifetime,
+            p_valid_until: payload.isLifetime ? null : (payload.validUntil || null),
+            p_allowed_packages: payload.allowedPackages,
+            p_notes: payload.notes || null,
+          },
         });
-        if (error || !data?.success) {
+        const data = res.data;
+        if (!res.ok || !data?.success) {
           return {
             ok: false,
-            error: data?.error || error?.message || 'Creator අනුමත කිරීම අසාර්ථකයි.',
+            error: data?.error || res.error || 'Creator අනුමත කිරීම අසාර්ථකයි.',
           };
         }
-        broadcastPublisherLiveEvent(payload.publisherId, 'publisher_approved');
         setNotification(`Content Creator අනුමත කර Promo Code (${data.promo_code}) සක්‍රිය කරන ලදී!`);
         return { ok: true, promoCode: data.promo_code };
       } catch (err: any) {
         return { ok: false, error: err?.message || 'Creator අනුමත කිරීම අසාර්ථකයි.' };
       }
     },
-    [broadcastPublisherLiveEvent]
+    []
   );
 
   const rejectPendingPublisher = useCallback(
     async (publisherId: string, reason?: string): Promise<boolean> => {
-      const adminUsername = currentUserRef.current?.username || 'admin';
-      const { data, error } = await supabase.rpc('admin_reject_pending_publisher', {
-        p_publisher_id: publisherId,
-        p_reason: reason || '',
-        p_admin_username: adminUsername,
+      const res = await callGateway<{ data?: any }>('admin_publishers_rpc', {
+        rpcName: 'admin_reject_pending_publisher',
+        params: {
+          p_publisher_id: publisherId,
+          p_reason: reason || '',
+        },
       });
-      if (error || !data?.success) {
-        setNotification(data?.error || error?.message || 'Creator ඉල්ලීම ප්‍රතික්ෂේප කිරීම අසාර්ථකයි.');
+      const data = res.data;
+      if (!res.ok || !data?.success) {
+        setNotification(data?.error || res.error || 'Creator ඉල්ලීම ප්‍රතික්ෂේප කිරීම අසාර්ථකයි.');
         return false;
       }
-      broadcastPublisherLiveEvent(publisherId, 'publisher_rejected');
       setNotification('Pending Creator ඉල්ලීම ප්‍රතික්ෂේප කරන ලදී.');
       return true;
     },
-    [broadcastPublisherLiveEvent]
+    []
   );
 
   const deleteAdminPublisher = useCallback(async (id: string): Promise<boolean> => {
-    const adminUsername = currentUserRef.current?.username || 'admin';
-    const { data, error } = await supabase.rpc('admin_delete_publisher', {
-      p_publisher_id: id,
-      p_admin_username: adminUsername,
+    const res = await callGateway<{ data?: any }>('admin_publishers_rpc', {
+      rpcName: 'admin_delete_publisher',
+      params: { p_publisher_id: id },
     });
-    if (error || !data?.success) {
-      setNotification(data?.error || error?.message || 'Publisher ඉවත් කිරීම අසාර්ථකයි.');
+    const data = res.data;
+    if (!res.ok || !data?.success) {
+      setNotification(data?.error || res.error || 'Publisher ඉවත් කිරීම අසාර්ථකයි.');
       return false;
     }
-    broadcastPublisherLiveEvent(id, 'publisher_deleted');
     setNotification('Content Creator / Publisher ඉවත් කරන ලදී.');
     return true;
-  }, [broadcastPublisherLiveEvent]);
+  }, []);
 
   const updateAdminWithdrawalStatus = useCallback(
     async (
@@ -5670,24 +4727,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       bankReference?: string,
       adminNote?: string
     ): Promise<{ ok: boolean; error?: string }> => {
-      const adminUsername = currentUserRef.current?.username || 'admin';
-      const { data, error } = await supabase.rpc('admin_update_withdrawal_status', {
-        p_withdrawal_id: withdrawalId,
-        p_status: status,
-        p_bank_reference: bankReference || null,
-        p_admin_note: adminNote || null,
-        p_admin_username: adminUsername,
+      const res = await callGateway<{ data?: any }>('admin_publishers_rpc', {
+        rpcName: 'admin_update_withdrawal_status',
+        params: {
+          p_withdrawal_id: withdrawalId,
+          p_status: status,
+          p_bank_reference: bankReference || null,
+          p_admin_note: adminNote || null,
+        },
       });
-      if (error || !data?.success) {
-        return { ok: false, error: data?.error || error?.message || 'Status update failed' };
-      }
-      if (data?.publisher_id) {
-        broadcastPublisherLiveEvent(String(data.publisher_id), `withdrawal_${status}`);
+      const data = res.data;
+      if (!res.ok || !data?.success) {
+        return { ok: false, error: data?.error || res.error || 'Status update failed' };
       }
       setNotification('Withdrawal තත්ත්වය යාවත්කාලීන කර Publisher වෙත Notification යවන ලදී.');
       return { ok: true };
     },
-    [broadcastPublisherLiveEvent]
+    []
   );
 
   // ==================== LECTURER (TEACHER) PORTAL & VIDEO MARKETPLACE ACTIONS ====================
@@ -5698,120 +4754,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     setLecturerStore(stamped);
     lecturerStoreRef.current = stamped;
-    try {
-      localStorage.setItem(LECTURER_LOCAL_STORAGE_KEY, JSON.stringify(stamped));
-    } catch {}
-
-    try {
-      await supabase.from('notification_ads').upsert({
-        id: LECTURER_STORE_RECORD_ID,
-        title: 'EPS Lecturer Portal Store',
-        message: JSON.stringify(stamped),
-        image_url: null,
-        action_text: 'Lecturer Portal',
-        action_url: '/lecturer',
-        target_placement: 'all',
-        type: 'info',
-        is_active: false,
-      });
-    } catch {}
-
-    try {
-      const ch = supabase.channel('eps-live-db-sync');
-      void ch.send({
-        type: 'broadcast',
-        event: 'lecturer_sync',
-        payload: { snapshot: stamped },
-      });
-    } catch {}
   }, []);
 
   const loginLecturer = useCallback(
     async (email: string, nic: string): Promise<{ success: boolean; error?: string }> => {
       const cleanEmail = sanitizeMobileAuthInput(email).replace(/\s+/g, '').toLowerCase();
       const rawPass = sanitizeMobileAuthInput(nic);
-      const noSpacePass = rawPass.replace(/\s+/g, '').toUpperCase();
-      if (!cleanEmail || !noSpacePass) {
+      if (!cleanEmail || !rawPass.replace(/\s+/g, '')) {
         return { success: false, error: 'Please enter both your Username and Password.' };
       }
 
-      const localMatch = lecturerStoreRef.current.lecturers.find(
-        (l) => l.email.trim().toLowerCase() === cleanEmail
-      );
-
-      let matchedLecturer: LecturerProfile | undefined = undefined;
-      if (localMatch) {
-        const storedNic = (localMatch.nicNumber || '').replace(/\s+/g, '').toUpperCase();
-        if (storedNic === noSpacePass || (localMatch.nicNumber || '').trim() === rawPass.trim()) {
-          matchedLecturer = localMatch;
-        }
-      }
-
-      if (!matchedLecturer) {
-        try {
-          const { data } = await supabase.rpc('verify_lecturer_login', {
-            p_email: cleanEmail,
-            p_password: noSpacePass,
-          });
-          if (data?.success && data?.lecturer?.id) {
-            const lec = data.lecturer;
-            matchedLecturer = {
-              id: String(lec.id),
-              fullName: String(lec.fullName || ''),
-              photoUrl: lec.photoUrl || undefined,
-              whatsapp: String(lec.whatsapp || ''),
-              email: String(lec.email || cleanEmail),
-              bio: lec.bio || undefined,
-              bankName: String(lec.bankName || ''),
-              bankBranch: String(lec.bankBranch || ''),
-              bankAccountHolder: String(lec.bankAccountHolder || ''),
-              bankAccountNumber: String(lec.bankAccountNumber || ''),
-              commissionPercent: Number(lec.commissionPercent ?? 70),
-              isActive: Boolean(lec.isActive),
-              approvalStatus: (lec.approvalStatus as any) || 'approved',
-              createdAt: String(lec.createdAt || new Date().toISOString()),
-            };
-          }
-        } catch {}
-      }
-
-      if (!matchedLecturer) {
-        return {
-          success: false,
-          error: 'Invalid Username or Password. Please check your credentials and try again.',
-        };
-      }
-      if (matchedLecturer.approvalStatus === 'pending') {
-        return {
-          success: false,
-          error: 'Your lecturer account is currently pending Admin approval.',
-        };
-      }
-      if (matchedLecturer.approvalStatus === 'rejected' || !matchedLecturer.isActive) {
-        return {
-          success: false,
-          error: 'This lecturer account has been deactivated. Please contact the Administrator.',
-        };
-      }
-
-      setLoggedInLecturerId(matchedLecturer.id);
       try {
-        localStorage.setItem(
-          LECTURER_SESSION_STORAGE_KEY,
-          JSON.stringify({ lecturerId: matchedLecturer.id, email: matchedLecturer.email })
-        );
-      } catch {}
-      setNotification(`Welcome back, ${matchedLecturer.fullName}!`);
-      return { success: true };
+        const res = await callGateway<{ lecturer?: LecturerProfile }>('login_lecturer', {
+          email: cleanEmail,
+          password: rawPass,
+        });
+
+        if (!res.ok || !res.lecturer?.id) {
+          return {
+            success: false,
+            error:
+              res.error || 'Invalid Username or Password. Please check your credentials and try again.',
+          };
+        }
+
+        const matchedLecturer = res.lecturer;
+        setLecturerStore((prev) => {
+          const exists = prev.lecturers.some((l) => l.id === matchedLecturer.id);
+          const nextLecturers = exists
+            ? prev.lecturers.map((l) => (l.id === matchedLecturer.id ? { ...l, ...matchedLecturer } : l))
+            : [matchedLecturer, ...prev.lecturers];
+          const nextSnap = { ...prev, lecturers: nextLecturers };
+          lecturerStoreRef.current = nextSnap;
+          return nextSnap;
+        });
+        setLoggedInLecturerId(matchedLecturer.id);
+        setNotification(`Welcome back, ${matchedLecturer.fullName}!`);
+        return { success: true };
+      } catch {
+        return {
+          success: false,
+          error: 'Unable to reach the server. Please try again shortly.',
+        };
+      }
     },
     []
   );
 
   const logoutLecturer = useCallback(() => {
     setLoggedInLecturerId(null);
-    try {
-      localStorage.removeItem(LECTURER_SESSION_STORAGE_KEY);
-    } catch {}
+    void callGateway('logout_lecturer', {}).catch(() => {});
     setNotification('Signed out from the Lecturer Portal.');
   }, []);
 
@@ -5822,29 +4814,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       whatsapp: string;
       email: string;
       photoUrl?: string;
+      photoDataUrl?: string;
       bio?: string;
       bankName: string;
       bankBranch: string;
       bankAccountHolder: string;
       bankAccountNumber: string;
+      termsAccepted?: boolean;
+      privacyAccepted?: boolean;
     }): Promise<{ success: boolean; error?: string; id?: string }> => {
       const cleanEmail = sanitizeMobileAuthInput(payload.email).replace(/\s+/g, '').toLowerCase();
       const cleanNic = sanitizeMobileAuthInput(payload.nicNumber).replace(/\s+/g, '').toUpperCase();
       if (!cleanEmail || !cleanNic || !payload.fullName.trim()) {
         return { success: false, error: 'Full Name, Email, and NIC Number are required.' };
       }
-      const dup = lecturerStoreRef.current.lecturers.some(
-        (l) => l.email.trim().toLowerCase() === cleanEmail
-      );
-      if (dup) {
-        return { success: false, error: 'A lecturer account is already registered with this email address.' };
+
+      const res = await callGateway<{ id?: string; photoUrl?: string }>('register_lecturer', {
+        fullName: payload.fullName.trim(),
+        nicNumber: cleanNic,
+        whatsapp: payload.whatsapp.trim(),
+        email: cleanEmail,
+        photoDataUrl: payload.photoDataUrl,
+        photoUrl: payload.photoUrl?.trim() || undefined,
+        bio: payload.bio?.trim() || undefined,
+        bankName: payload.bankName.trim(),
+        bankBranch: payload.bankBranch.trim(),
+        bankAccountHolder: payload.bankAccountHolder.trim(),
+        bankAccountNumber: payload.bankAccountNumber.trim(),
+        termsAccepted: Boolean(payload.termsAccepted),
+        privacyAccepted: Boolean(payload.privacyAccepted),
+        fallbackSnapshot: lecturerStoreRef.current,
+      });
+
+      if (!res.ok) {
+        return { success: false, error: res.error || 'Registration failed. Please try again.' };
       }
 
+      const nowIso = new Date().toISOString();
       const newLec: LecturerProfile = {
-        id: `lec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        id: res.id || `lec_${Date.now()}`,
         fullName: payload.fullName.trim(),
-        photoUrl: payload.photoUrl?.trim() || undefined,
-        nicNumber: cleanNic,
+        photoUrl: res.photoUrl || payload.photoUrl?.trim() || undefined,
         whatsapp: payload.whatsapp.trim(),
         email: cleanEmail,
         bio: payload.bio?.trim() || undefined,
@@ -5855,34 +4865,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         commissionPercent: 70,
         isActive: false,
         approvalStatus: 'pending',
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        termsAccepted: Boolean(payload.termsAccepted),
+        privacyAccepted: Boolean(payload.privacyAccepted),
+        termsAcceptedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
 
-      const nextSnap: LecturerPortalStoreSnapshot = {
+      await persistLecturerStore({
         ...lecturerStoreRef.current,
         lecturers: [newLec, ...lecturerStoreRef.current.lecturers],
-      };
-      await persistLecturerStore(nextSnap);
-
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturers').upsert({
-          id: newLec.id,
-          full_name: newLec.fullName,
-          photo_url: newLec.photoUrl || null,
-          nic_number: newLec.nicNumber || '',
-          whatsapp: newLec.whatsapp,
-          email: newLec.email,
-          bio: newLec.bio || null,
-          bank_name: newLec.bankName,
-          bank_branch: newLec.bankBranch,
-          bank_account_holder: newLec.bankAccountHolder,
-          bank_account_number: newLec.bankAccountNumber,
-          commission_percent: newLec.commissionPercent,
-          is_active: newLec.isActive,
-          approval_status: newLec.approvalStatus,
-        });
-      }
+      });
 
       setNotification('Lecturer registration request submitted for Admin review.');
       return { success: true, id: newLec.id };
@@ -5963,7 +4956,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ): Promise<{ ok: boolean; lecturer?: LecturerProfile; error?: string }> => {
       const cleanEmail = sanitizeMobileAuthInput(payload.email).replace(/\s+/g, '').toLowerCase();
       if (!cleanEmail || !payload.fullName.trim()) {
-        return { ok: false, error: 'ගුරුවරයාගේ සම්පූර්ණ නම සහ Email අනිවාර්ය වේ.' };
+        return { ok: false, error: 'Lecturer Full Name and Email are required.' };
       }
 
       const existing = payload.id
@@ -5974,7 +4967,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (l) => l.email.trim().toLowerCase() === cleanEmail && l.id !== payload.id
       );
       if (duplicate) {
-        return { ok: false, error: 'මෙම Email ලිපිනය වෙනත් ගුරුවරයෙකු භාවිතා කරයි.' };
+        return { ok: false, error: 'Another lecturer is already using this email address.' };
       }
 
       const cleanNic = payload.nicNumber
@@ -6004,36 +4997,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? lecturerStoreRef.current.lecturers.map((l) => (l.id === saved.id ? saved : l))
         : [saved, ...lecturerStoreRef.current.lecturers];
 
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...lecturerStoreRef.current,
         lecturers: nextLecturers,
-      });
+      };
+      await persistLecturerStore(nextSnap);
 
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturers').upsert({
-          id: saved.id,
-          full_name: saved.fullName,
-          photo_url: saved.photoUrl || null,
-          nic_number: saved.nicNumber || '',
-          whatsapp: saved.whatsapp,
-          email: saved.email,
-          bio: saved.bio || null,
-          bank_name: saved.bankName,
-          bank_branch: saved.bankBranch,
-          bank_account_holder: saved.bankAccountHolder,
-          bank_account_number: saved.bankAccountNumber,
-          commission_percent: saved.commissionPercent,
-          is_active: saved.isActive,
-          approval_status: saved.approvalStatus,
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'upsert_lecturer',
+          lecturerRow: {
+            id: saved.id,
+            full_name: saved.fullName,
+            photo_url: saved.photoUrl || null,
+            nic_number: saved.nicNumber || '',
+            whatsapp: saved.whatsapp,
+            email: saved.email,
+            bio: saved.bio || null,
+            bank_name: saved.bankName,
+            bank_branch: saved.bankBranch,
+            bank_account_holder: saved.bankAccountHolder,
+            bank_account_number: saved.bankAccountNumber,
+            commission_percent: saved.commissionPercent,
+            is_active: saved.isActive,
+            approval_status: saved.approvalStatus,
+          },
+          fallbackStoreSnapshot: nextSnap,
         });
       }
 
       setNotification(
         existing
-          ? `${saved.fullName} ගුරුවරයාගේ තොරතුරු සජීවීව යාවත්කාලීන කරන ලදී!`
-          : `නව ගුරුවරයා (${saved.fullName}) සාර්ථකව එක් කරන ලදී!`
+          ? `Lecturer "${saved.fullName}" updated successfully.`
+          : `Lecturer "${saved.fullName}" added successfully.`
       );
       return { ok: true, lecturer: saved };
+    },
+    [persistLecturerStore]
+  );
+
+  const acceptRejectLecturer = useCallback(
+    async (
+      lecturerId: string,
+      decision: 'approved' | 'rejected',
+      note?: string
+    ): Promise<boolean> => {
+      const target = lecturerStoreRef.current.lecturers.find((l) => l.id === lecturerId);
+      if (!target) return false;
+      const nowIso = new Date().toISOString();
+      const nextLecturers = lecturerStoreRef.current.lecturers.map((l) =>
+        l.id === lecturerId
+          ? {
+              ...l,
+              approvalStatus: decision,
+              isActive: decision === 'approved',
+              approvalNote: note?.trim() || undefined,
+              updatedAt: nowIso,
+            }
+          : l
+      );
+      const nextSnap: LecturerPortalStoreSnapshot = {
+        ...lecturerStoreRef.current,
+        lecturers: nextLecturers,
+      };
+      await persistLecturerStore(nextSnap);
+      await callGateway('admin_lecturer_sync', {
+        op: 'accept_reject_lecturer',
+        id: lecturerId,
+        decision,
+        note: note?.trim() || null,
+        fallbackStoreSnapshot: nextSnap,
+      });
+      setNotification(
+        decision === 'approved'
+          ? `Lecturer "${target.fullName}" approved and activated.`
+          : `Lecturer "${target.fullName}" registration rejected.`
+      );
+      return true;
     },
     [persistLecturerStore]
   );
@@ -6046,10 +5086,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         courses: lecturerStoreRef.current.courses.filter((c) => c.lecturerId !== id),
       };
       await persistLecturerStore(nextSnap);
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturers').delete().eq('id', id);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'delete_lecturer',
+          id,
+          fallbackStoreSnapshot: nextSnap,
+        });
       }
-      setNotification('ගුරුවරයා ඉවත් කරන ලදී.');
+      setNotification('Lecturer removed.');
       return true;
     },
     [persistLecturerStore]
@@ -6060,7 +5104,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payload: Omit<LecturerCoursePackage, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
     ): Promise<{ ok: boolean; course?: LecturerCoursePackage; error?: string }> => {
       if (!payload.lecturerId || !payload.title.trim()) {
-        return { ok: false, error: 'කරුණාකර ගුරුවරයෙකු සහ පාඨමාලා නාමය තෝරන්න.' };
+        return { ok: false, error: 'Please select a lecturer and enter a course title.' };
       }
 
       const existing = payload.id
@@ -6103,49 +5147,48 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? lecturerStoreRef.current.courses.map((c) => (c.id === savedCourse.id ? savedCourse : c))
         : [savedCourse, ...lecturerStoreRef.current.courses];
 
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...lecturerStoreRef.current,
         courses: nextCourses,
-      });
+      };
+      await persistLecturerStore(nextSnap);
 
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturer_courses').upsert({
-          id: savedCourse.id,
-          lecturer_id: savedCourse.lecturerId,
-          title: savedCourse.title,
-          korean_title: savedCourse.koreanTitle || null,
-          description_sinhala: savedCourse.descriptionSinhala,
-          thumbnail_url: savedCourse.thumbnailUrl || null,
-          package_price: savedCourse.packagePrice,
-          youtube_playlist_url: savedCourse.youtubePlaylistUrl || null,
-          payhere_url: savedCourse.payhereUrl || null,
-          payhere_code: savedCourse.payhereCode || null,
-          allow_single_lesson_purchase: savedCourse.allowSingleLessonPurchase,
-          is_active: savedCourse.isActive,
-        });
-        void supabase.from('lecturer_course_lessons').delete().eq('course_id', savedCourse.id).then(() => {
-          if (savedCourse.lessons.length > 0) {
-            void supabase.from('lecturer_course_lessons').insert(
-              savedCourse.lessons.map((l) => ({
-                id: l.id,
-                course_id: savedCourse.id,
-                lesson_number: l.lessonNumber,
-                title: l.title,
-                description: l.description || null,
-                youtube_url: l.youtubeUrl,
-                price: l.price,
-                duration_text: l.durationText || null,
-                payhere_url: l.payhereUrl || null,
-                payhere_code: l.payhereCode || null,
-                is_free_preview: Boolean(l.isFreePreview),
-                is_active: l.isActive,
-              }))
-            );
-          }
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'upsert_course',
+          courseRow: {
+            id: savedCourse.id,
+            lecturer_id: savedCourse.lecturerId,
+            title: savedCourse.title,
+            korean_title: savedCourse.koreanTitle || null,
+            description_sinhala: savedCourse.descriptionSinhala,
+            thumbnail_url: savedCourse.thumbnailUrl || null,
+            package_price: savedCourse.packagePrice,
+            youtube_playlist_url: savedCourse.youtubePlaylistUrl || null,
+            payhere_url: savedCourse.payhereUrl || null,
+            payhere_code: savedCourse.payhereCode || null,
+            allow_single_lesson_purchase: savedCourse.allowSingleLessonPurchase,
+            is_active: savedCourse.isActive,
+          },
+          lessonRows: savedCourse.lessons.map((l) => ({
+            id: l.id,
+            course_id: savedCourse.id,
+            lesson_number: l.lessonNumber,
+            title: l.title,
+            description: l.description || null,
+            youtube_url: l.youtubeUrl,
+            price: l.price,
+            duration_text: l.durationText || null,
+            payhere_url: l.payhereUrl || null,
+            payhere_code: l.payhereCode || null,
+            is_free_preview: Boolean(l.isFreePreview),
+            is_active: l.isActive,
+          })),
+          fallbackStoreSnapshot: nextSnap,
         });
       }
 
-      setNotification('ගුරුවරයාගේ වීඩියෝ පාඨමාලාව සහ පාඩම් සජීවීව සුරකින ලදී!');
+      setNotification('Course package and lessons saved successfully.');
       return { ok: true, course: savedCourse };
     },
     [persistLecturerStore]
@@ -6153,14 +5196,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteAdminLecturerCourse = useCallback(
     async (id: string): Promise<boolean> => {
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...lecturerStoreRef.current,
         courses: lecturerStoreRef.current.courses.filter((c) => c.id !== id),
-      });
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturer_courses').delete().eq('id', id);
+      };
+      await persistLecturerStore(nextSnap);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'delete_course',
+          id,
+          fallbackStoreSnapshot: nextSnap,
+        });
       }
-      setNotification('ගුරුවරයාගේ පාඨමාලාව ඉවත් කරන ලදී.');
+      setNotification('Lecturer course removed.');
       return true;
     },
     [persistLecturerStore]
@@ -6176,22 +5224,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         taxValue: Math.max(0, Number(settings.taxValue ?? 0)),
         updatedAt: new Date().toISOString(),
       };
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...lecturerStoreRef.current,
         payoutSettings: nextSettings,
-      });
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturer_payout_settings').upsert({
-          id: 'default',
-          payhere_fee_percent: nextSettings.payhereFeePercent,
-          service_fee_type: nextSettings.serviceFeeType,
-          service_fee_value: nextSettings.serviceFeeValue,
-          tax_type: nextSettings.taxType,
-          tax_value: nextSettings.taxValue,
-          updated_at: nextSettings.updatedAt,
+      };
+      await persistLecturerStore(nextSnap);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'upsert_payout_settings',
+          settingsRow: {
+            id: 'default',
+            payhere_fee_percent: nextSettings.payhereFeePercent,
+            service_fee_type: nextSettings.serviceFeeType,
+            service_fee_value: nextSettings.serviceFeeValue,
+            tax_type: nextSettings.taxType,
+            tax_value: nextSettings.taxValue,
+            updated_at: nextSettings.updatedAt,
+          },
+          fallbackStoreSnapshot: nextSnap,
         });
       }
-      setNotification('ගුරු සේවා ගාස්තු, PayHere 4% හා බදු සැකසුම් සුරකින ලදී!');
+      setNotification('Lecturer payout fees and tax settings saved.');
       return true;
     },
     [persistLecturerStore]
@@ -6261,15 +5314,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: nowIso,
     };
 
-    await persistLecturerStore({
+    const nextSnap: LecturerPortalStoreSnapshot = {
       ...snap,
       sales: nextSales,
       withdrawals: [newWithdrawal, ...snap.withdrawals],
       notifications: [notif, ...snap.notifications],
-    });
+    };
+    await persistLecturerStore(nextSnap);
 
-    if (hasDedicatedLecturerTablesRef.current) {
-      void supabase.from('lecturer_withdrawals').insert({
+    const res = await callGateway('request_lecturer_withdrawal', {
+      dbWithdrawalRow: {
         id: newWithdrawal.id,
         lecturer_id: newWithdrawal.lecturerId,
         lecturer_name: newWithdrawal.lecturerName,
@@ -6286,11 +5340,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bank_account_holder: newWithdrawal.bankAccountHolder,
         bank_account_number: newWithdrawal.bankAccountNumber,
         requested_at: newWithdrawal.requestedAt,
-      });
-      void supabase
-        .from('lecturer_sales')
-        .update({ withdrawal_id: withdrawalId })
-        .in('id', Array.from(eligibleIds));
+      },
+      saleIds: Array.from(eligibleIds),
+      withdrawalId,
+      fallbackStoreSnapshot: nextSnap,
+    });
+
+    if (!res.ok) {
+      return { success: false, error: res.error || 'Failed to submit withdrawal request.' };
     }
 
     setNotification('Withdrawal request submitted to Admin!');
@@ -6342,16 +5399,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: nowIso,
       };
 
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...snap,
         withdrawals: snap.withdrawals.map((w) => (w.id === withdrawalId ? updated : w)),
         notifications: [notif, ...snap.notifications],
-      });
+      };
+      await persistLecturerStore(nextSnap);
 
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase
-          .from('lecturer_withdrawals')
-          .update({
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'advance_withdrawal',
+          id: updated.id,
+          withdrawalPatch: {
             status: updated.status,
             bank_reference: updated.bankReference || null,
             admin_note: updated.adminNote || null,
@@ -6359,8 +5418,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             checking_at: updated.checkingAt || null,
             pending_bank_at: updated.pendingBankAt || null,
             completed_at: updated.completedAt || null,
-          })
-          .eq('id', updated.id);
+          },
+          fallbackStoreSnapshot: nextSnap,
+        });
       }
 
       setNotification(`Lecturer withdrawal status updated to "${status}".`);
@@ -6376,12 +5436,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const snap = lecturerStoreRef.current;
       const hasUnread = snap.notifications.some((n) => n.lecturerId === targetId && !n.isRead);
       if (!hasUnread) return;
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...snap,
         notifications: snap.notifications.map((n) =>
           n.lecturerId === targetId ? { ...n, isRead: true } : n
         ),
-      });
+      };
+      await persistLecturerStore(nextSnap);
+      void callGateway('mark_lecturer_notifications_read', {
+        lecturerId: targetId,
+        fallbackStoreSnapshot: nextSnap,
+      }).catch(() => {});
     },
     [loggedInLecturerId, persistLecturerStore]
   );
@@ -6401,26 +5466,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const hasLecturerItemAccess = useCallback(
     (courseId: string, lessonId?: string): boolean => {
       if (currentUser?.role === 'admin') return true;
-      const allKey = `${courseId}::ALL`;
-      const lessonKey = lessonId ? `${courseId}::${lessonId}` : '';
-      if (studentLecturerUnlocks.includes(allKey)) return true;
-      if (lessonKey && studentLecturerUnlocks.includes(lessonKey)) return true;
+      if (!currentUser || currentUser.role === 'guest') {
+        const allKey = `${courseId}::ALL`;
+        const lessonKey = lessonId ? `${courseId}::${lessonId}` : '';
+        if (studentLecturerUnlocks.includes(allKey)) return true;
+        if (lessonKey && studentLecturerUnlocks.includes(lessonKey)) return true;
+        return false;
+      }
 
-      const userId = currentUser?.id;
-      const userEmail = currentUser?.email?.trim().toLowerCase();
-      if (!userId && !userEmail) return false;
+      if (currentUser.isActive !== true) return false;
+      const userId = currentUser.id;
+      const userEmail = (currentUser.email || '').trim().toLowerCase();
+      const userPhone = normalizeFullPhone(currentUser.whatsapp);
 
       return lecturerStore.sales.some((s) => {
         if (s.status !== 'approved' || s.courseId !== courseId) return false;
         const ownerMatch =
-          (userId && s.studentUserId === userId) ||
-          (userEmail && (s.studentEmail || '').trim().toLowerCase() === userEmail);
+          Boolean(userId && s.studentUserId === userId) ||
+          (!s.studentUserId &&
+            Boolean(userEmail) &&
+            (s.studentEmail || '').trim().toLowerCase() === userEmail &&
+            Boolean(userPhone) &&
+            normalizeFullPhone(s.studentWhatsapp) === userPhone);
         if (!ownerMatch) return false;
         if (s.purchaseScope === 'full_package') return true;
         return Boolean(lessonId && s.lessonId === lessonId);
       });
     },
-    [currentUser?.email, currentUser?.id, currentUser?.role, lecturerStore.sales, studentLecturerUnlocks]
+    [currentUser, lecturerStore.sales, studentLecturerUnlocks]
   );
 
   const submitLecturerCourseOrder = useCallback(
@@ -6439,11 +5512,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const snap = lecturerStoreRef.current;
       const course = snap.courses.find((c) => c.id === payload.courseId);
       if (!course) {
-        return { success: false, error: 'තෝරාගත් පාඨමාලාව හමු නොවීය.' };
+        return { success: false, error: 'Selected course not found.' };
       }
       const lecturer = snap.lecturers.find((l) => l.id === course.lecturerId);
       if (!lecturer) {
-        return { success: false, error: 'පාඨමාලා ගුරුවරයා හමු නොවීය.' };
+        return { success: false, error: 'Course lecturer not found.' };
       }
 
       const lesson =
@@ -6452,7 +5525,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : undefined;
 
       if (payload.purchaseScope === 'single_lesson' && !lesson) {
-        return { success: false, error: 'තෝරාගත් පාඩම හමු නොවීය.' };
+        return { success: false, error: 'Selected lesson not found.' };
       }
 
       const grossAmount =
@@ -6470,23 +5543,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const saleId = `ls_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const orderId = `LCO-${Date.now().toString().slice(-6)}`;
 
-      let uploadedSlipUrl = payload.slipUrl;
+      let slipDataUrl: string | undefined;
       if (payload.slipRawFile) {
         try {
-          const ext = payload.slipRawFile.name.split('.').pop() || 'png';
-          const path = `lecturer-slips/${saleId}.${ext}`;
-          const { error: upErr } = await supabase.storage
-            .from('payment-slips')
-            .upload(path, payload.slipRawFile, { upsert: true });
-          if (!upErr) {
-            const { data: pubData } = supabase.storage.from('payment-slips').getPublicUrl(path);
-            if (pubData?.publicUrl) uploadedSlipUrl = pubData.publicUrl;
-          }
+          slipDataUrl = await fileToDataUrl(payload.slipRawFile);
         } catch {}
       }
 
       const nowIso = new Date().toISOString();
-
       const newSale: LecturerSaleRecord = {
         id: saleId,
         orderId,
@@ -6508,19 +5572,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         commissionPercent: breakdown.commissionPercent,
         lecturerEarningAmount: breakdown.lecturerEarningAmount,
         status: 'pending',
-        slipUrl: uploadedSlipUrl,
+        slipUrl: payload.slipUrl,
         transactionId: payload.transactionId.trim() || orderId,
         purchasedAt: nowIso,
         approvedAt: undefined,
       };
 
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...snap,
         sales: [newSale, ...snap.sales],
-      });
+      };
 
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturer_sales').insert({
+      const res = await callGateway<{ slipUrl?: string }>('submit_lecturer_course_order', {
+        saleId,
+        slipUrl: payload.slipUrl,
+        slipDataUrl,
+        dbSaleRow: {
           id: newSale.id,
           order_id: newSale.orderId,
           lecturer_id: newSale.lecturerId,
@@ -6541,19 +5608,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           commission_percent: newSale.commissionPercent,
           lecturer_earning_amount: newSale.lecturerEarningAmount,
           status: newSale.status,
-          slip_url: newSale.slipUrl || null,
           transaction_id: newSale.transactionId || null,
           purchased_at: newSale.purchasedAt,
           approved_at: null,
-        });
-      }
+        },
+        fallbackStoreSnapshot: nextSnap,
+      });
+
+      const finalSale: LecturerSaleRecord = res.slipUrl ? { ...newSale, slipUrl: res.slipUrl } : newSale;
+      await persistLecturerStore({
+        ...snap,
+        sales: [finalSale, ...snap.sales],
+      });
 
       setNotification(
         payload.paymentMethod === 'payhere'
           ? 'Your PayHere payment reference has been submitted for admin verification. Access will unlock once approved.'
           : 'ඔබගේ බැංකු / QR ගෙවීම් විස්තර Admin පරීක්ෂාවට යොමු කෙරුණි!'
       );
-      return { success: true, sale: newSale };
+      return { success: true, sale: finalSale };
     },
     [persistLecturerStore]
   );
@@ -6580,17 +5653,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createdAt: nowIso,
       };
 
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...snap,
         sales: snap.sales.map((s) => (s.id === saleId ? updated : s)),
         notifications: [notif, ...snap.notifications],
-      });
+      };
+      await persistLecturerStore(nextSnap);
 
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase
-          .from('lecturer_sales')
-          .update({ status: 'approved', approved_at: nowIso })
-          .eq('id', saleId);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'sale_decision',
+          saleId,
+          salePatch: { status: 'approved', approved_at: nowIso },
+          fallbackStoreSnapshot: nextSnap,
+        });
       }
 
       setNotification('Lecturer course order approved and earnings credited to Main Balance!');
@@ -6602,14 +5678,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const rejectLecturerSaleOrder = useCallback(
     async (saleId: string): Promise<boolean> => {
       const snap = lecturerStoreRef.current;
-      await persistLecturerStore({
+      const nextSnap: LecturerPortalStoreSnapshot = {
         ...snap,
         sales: snap.sales.map((s) => (s.id === saleId ? { ...s, status: 'rejected' } : s)),
-      });
-      if (hasDedicatedLecturerTablesRef.current) {
-        void supabase.from('lecturer_sales').update({ status: 'rejected' }).eq('id', saleId);
+      };
+      await persistLecturerStore(nextSnap);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'sale_decision',
+          saleId,
+          salePatch: { status: 'rejected' },
+          fallbackStoreSnapshot: nextSnap,
+        });
       }
-      setNotification('ගුරු වීඩියෝ ඇණවුම ප්‍රතික්ෂේප කරන ලදී.');
+      setNotification('Lecturer course order rejected.');
       return true;
     },
     [persistLecturerStore]
@@ -6620,7 +5702,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payload: Record<string, unknown>
     ): Promise<{ ok: boolean; status?: number; error?: string; [key: string]: unknown }> => {
       const token = adminPaymentTokenRef.current;
-      if (!token) {
+      if (!token && !hasAdminPaymentSessionRef.current) {
         setNeedsAdminPaymentUnlock(true);
         return {
           ok: false,
@@ -6630,17 +5712,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const authTok = token || getGatewayToken();
+        if (authTok) headers.Authorization = `Bearer ${authTok}`;
+
         const res = await fetch('/api/payhere/merchant-api', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers,
           body: JSON.stringify(payload),
         });
         const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
         if (res.status === 401) {
           adminPaymentTokenRef.current = null;
+          hasAdminPaymentSessionRef.current = false;
           setNeedsAdminPaymentUnlock(true);
           return {
             ok: false,
@@ -6676,13 +5761,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const updateBankSettings = (settings: Partial<BankSettings>) => {
     setBankSettings((prev) => {
       const next = { ...prev, ...settings, whatsappAdminNumber: '', supportPhone: '' };
-      if (!hasDedicatedPayHereTableRef.current) {
-        supabase
-          .from('bank_settings')
-          .upsert(mapBankToDb(next))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateBankSettings error:', error);
-          });
+      if (!hasDedicatedPayHereTableRef.current && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'bank_settings',
+          row: mapBankToDb(next),
+        });
       }
       return next;
     });
@@ -6695,25 +5778,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!trimmed) return;
     if (!dictionaryCategories.includes(trimmed)) {
       setDictionaryCategories((prev) => [...prev, trimmed]);
-      supabase
-        .from('dictionary_categories')
-        .upsert({ name: trimmed })
-        .then(({ error }) => {
-          if (error) console.error('[Supabase] addDictionaryCategory error:', error);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'dictionary_categories',
+          row: { name: trimmed },
         });
+      }
       setNotification(`'${trimmed}' නව කාණ්ඩය සාර්ථකව එක් කළා.`);
     }
   };
 
   const deleteDictionaryCategory = (category: string) => {
     setDictionaryCategories((prev) => prev.filter((c) => c !== category));
-    supabase
-      .from('dictionary_categories')
-      .delete()
-      .eq('name', category)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteDictionaryCategory error:', error);
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', {
+        table: 'dictionary_categories',
+        col: 'name',
+        val: category,
       });
+    }
     setNotification(`'${category}' කාණ්ඩය ඉවත් කරන ලදී.`);
   };
 
@@ -6722,13 +5805,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setUsers((prev) => {
       const next = prev.map((u) => (u.id === id ? { ...u, ...updates } : u));
       const updated = next.find((u) => u.id === id);
-      if (updated) {
-        supabase
-          .from('students')
-          .upsert(mapStudentToDb(updated, hasStudentsVideoColumnRef.current))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateStudentUser error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_update_student', {
+          studentRow: mapStudentToDb(updated, hasStudentsVideoColumnRef.current),
+        });
       }
       return next;
     });
@@ -6740,13 +5820,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteStudentUser = (id: string) => {
     setUsers((prev) => prev.filter((u) => u.id !== id));
-    supabase
-      .from('students')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteStudentUser error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_student', { studentId: id });
+    }
     if (currentUser?.id === id) {
       setCurrentUser(null);
     }
@@ -6763,6 +5839,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (durationDays <= 0 || durationDays === -1
         ? 'unlimited'
         : new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0]);
+    const nowIso = new Date().toISOString();
 
     setUsers((prev) =>
       prev.map((u) =>
@@ -6771,17 +5848,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...u,
               packageTier: tier,
               packageValidUntil: validity,
+              isActive: true,
+              approvalStatus: 'approved',
+              activatedAt: nowIso,
             }
           : u
       )
     );
-    supabase
-      .from('students')
-      .update({ package_tier: tier, package_valid_until: validity })
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] upgradeStudentPackage error:', error);
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upgrade_student_package', {
+        studentId: id,
+        tier,
+        validUntil: validity,
       });
+    }
 
     if (currentUser?.id === id) {
       setCurrentUser((prev) =>
@@ -6790,6 +5870,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...prev,
               packageTier: tier,
               packageValidUntil: validity,
+              isActive: true,
+              approvalStatus: 'approved',
+              activatedAt: nowIso,
             }
           : null
       );
@@ -6797,27 +5880,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotification(`සිසුවාගේ පැකේජය ${tier.toUpperCase()} දක්වා සාර්ථකව මාරු කරන ලදී.`);
   };
 
+  const toggleStudentActivation = async (id: string, active: boolean): Promise<boolean> => {
+    const target = users.find((u) => u.id === id);
+    if (!target) return false;
+    const nowIso = new Date().toISOString();
+    const res = await callGateway<{
+      isActive?: boolean;
+      approvalStatus?: 'pending' | 'approved' | 'rejected';
+      packageValidUntil?: string;
+      activatedAt?: string;
+    }>('admin_set_student_activation', { studentId: id, active });
+
+    if (!res.ok) {
+      setNotification(`සිසු ගිණුම යාවත්කාලීන කිරීම අසාර්ථකයි: ${res.error || 'Error'}`);
+      return false;
+    }
+
+    const nextPatch: Partial<User> = {
+      isActive: res.isActive ?? active,
+      approvalStatus: res.approvalStatus ?? (active ? 'approved' : 'pending'),
+      packageValidUntil:
+        res.packageValidUntil ??
+        (active && target.packageValidUntil === 'pending' && target.packageTier === 'free'
+          ? 'unlimited'
+          : !active && target.packageTier === 'free'
+          ? 'pending'
+          : target.packageValidUntil),
+      activatedAt: active ? res.activatedAt || nowIso : undefined,
+    };
+
+    setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, ...nextPatch } : u)));
+    if (currentUser?.id === id) {
+      setCurrentUser((prev) => (prev ? { ...prev, ...nextPatch } : null));
+    }
+    setNotification(
+      active
+        ? `${target.name} ගේ ගිණුම සක්‍රිය (Active) කරන ලදී.`
+        : `${target.name} ගේ ගිණුම අක්‍රිය (Pending Approval) කරන ලදී.`
+    );
+    return true;
+  };
+
   // ==================== SEPARATE PAID 60-LESSON VIDEO PACKAGE ACCESS HELPERS ====================
   const studentHasVideoAccess = useCallback(
     (user: User | null | undefined): boolean => {
       if (!user) return false;
       if (user.role === 'admin') return true;
+      if (user.role === 'student' && user.isActive !== true) return false;
       if (user.videoPackageActive) return true;
-      const phoneTail = (user.whatsapp || '').replace(/\D/g, '').slice(-9);
-      const email = (user.email || '').trim().toLowerCase();
-      const username = (user.username || '').trim().toLowerCase();
-      return orders.some((o) => {
-        if (o.status !== 'approved' || o.packageTier !== 'video_course') return false;
-        const oTail = (o.whatsapp || '').replace(/\D/g, '').slice(-9);
-        const oEmail = (o.email || '').trim().toLowerCase();
-        const oUsername = (o.assignedUsername || '').trim().toLowerCase();
-        const oNic = (o.nic || '').trim().toLowerCase();
-        return (
-          (phoneTail && oTail === phoneTail) ||
-          (email && oEmail === email) ||
-          (username && (oUsername === username || oNic === username))
-        );
-      });
+      return orders.some(
+        (o) =>
+          o.status === 'approved' &&
+          o.packageTier === 'video_course' &&
+          doesStudentOwnOrder(user, o)
+      );
     },
     [orders]
   );
@@ -6828,6 +5944,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!currentUser) return false;
     if (currentUser.role === 'admin') return true;
     if (currentUser.role !== 'student') return false;
+    if (currentUser.isActive !== true) return false;
     if (!['silver', 'gold', 'premium'].includes(currentUser.packageTier)) return false;
     const validUntil = currentUser.packageValidUntil;
     if (validUntil === 'expired' || validUntil === 'pending') return false;
@@ -6840,40 +5957,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const hasPendingVideoOrder = Boolean(
     currentUser &&
       currentUser.role === 'student' &&
-      orders.some((o) => {
-        if (o.status !== 'pending' || o.packageTier !== 'video_course') return false;
-        const phoneTail = (currentUser.whatsapp || '').replace(/\D/g, '').slice(-9);
-        const email = (currentUser.email || '').trim().toLowerCase();
-        const username = (currentUser.username || '').trim().toLowerCase();
-        const oTail = (o.whatsapp || '').replace(/\D/g, '').slice(-9);
-        const oEmail = (o.email || '').trim().toLowerCase();
-        const oUsername = (o.assignedUsername || '').trim().toLowerCase();
-        const oNic = (o.nic || '').trim().toLowerCase();
-        return (
-          (phoneTail && oTail === phoneTail) ||
-          (email && oEmail === email) ||
-          (username && (oUsername === username || oNic === username))
-        );
-      })
+      orders.some(
+        (o) =>
+          o.status === 'pending' &&
+          o.packageTier === 'video_course' &&
+          doesStudentOwnOrder(currentUser, o)
+      )
   );
 
   const grantStudentVideoAccess = async (id: string, active: boolean) => {
     const target = users.find((u) => u.id === id);
     if (!target) return;
 
-    setUsers((prev) => prev.map((u) => (u.id === id ? { ...u, videoPackageActive: active } : u)));
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === id
+          ? {
+              ...u,
+              videoPackageActive: active,
+              ...(active ? { isActive: true, approvalStatus: 'approved' as const } : {}),
+            }
+          : u
+      )
+    );
     if (currentUser?.id === id) {
-      setCurrentUser((prev) => (prev ? { ...prev, videoPackageActive: active } : null));
-    }
-
-    // Try updating dedicated column on students table (succeeds once SQL migration is run)
-    const { error: colErr } = await supabase
-      .from('students')
-      .update({ video_package_active: active })
-      .eq('id', id);
-
-    if (!colErr) {
-      hasStudentsVideoColumnRef.current = true;
+      setCurrentUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              videoPackageActive: active,
+              ...(active ? { isActive: true, approvalStatus: 'approved' as const } : {}),
+            }
+          : null
+      );
     }
 
     const adminGrantOrderId = `ord_vid_admin_${id}`;
@@ -6889,6 +6005,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const nowIso = new Date().toISOString();
       const adminGrantOrder: PaymentOrder = {
         id: adminGrantOrderId,
+        studentId: target.id,
         fullName: target.name,
         whatsapp: target.whatsapp,
         email: target.email || `${target.whatsapp.replace(/\D/g, '')}@epssrilanka.lk`,
@@ -6909,35 +6026,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return [adminGrantOrder, ...filtered];
       });
       const payload = mapOrderToDb(adminGrantOrder);
-      const { error: ordErr } = await supabase.from('payment_orders').upsert(payload);
-      if (ordErr) {
-        const fbTier =
-          target.packageTier === 'silver' || target.packageTier === 'gold' || target.packageTier === 'premium'
-            ? target.packageTier
-            : 'silver';
-        await supabase.from('payment_orders').upsert({ ...payload, package_tier: fbTier });
-      }
+      const fbTier =
+        target.packageTier === 'silver' || target.packageTier === 'gold' || target.packageTier === 'premium'
+          ? target.packageTier
+          : 'silver';
+      await callGateway('admin_grant_student_video_access', {
+        studentId: id,
+        active: true,
+        orderRow: payload,
+        fallbackTier: fbTier,
+      });
       setNotification(`${target.name} හට පාඩම් 60 වීඩියෝ පැකේජය (Lifetime) සක්‍රිය කරන ලදී!`);
     } else {
-      // Revoke manual grant & approved video orders for this student
-      const phoneTail = (target.whatsapp || '').replace(/\D/g, '').slice(-9);
       const matchingIds = orders
         .filter(
           (o) =>
             o.packageTier === 'video_course' &&
             o.status === 'approved' &&
-            (o.id === adminGrantOrderId || (phoneTail && o.whatsapp.replace(/\D/g, '').slice(-9) === phoneTail))
+            (o.id === adminGrantOrderId || doesStudentOwnOrder(target, o))
         )
         .map((o) => o.id);
       if (matchingIds.length > 0) {
         setOrders((prev) =>
           prev.map((o) => (matchingIds.includes(o.id) ? { ...o, status: 'rejected' } : o))
         );
-        await supabase
-          .from('payment_orders')
-          .update({ status: 'rejected', admin_notes: `${VIDEO_ORDER_MARKER} Revoked by admin` })
-          .in('id', matchingIds);
       }
+      await callGateway('admin_grant_student_video_access', {
+        studentId: id,
+        active: false,
+        revokeOrderIds: matchingIds,
+      });
       setNotification(`${target.name} ගේ පාඩම් 60 වීඩියෝ පැකේජ ප්‍රවේශය ඉවත් කරන ලදී.`);
     }
   };
@@ -6950,12 +6068,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: new Date().toISOString().split('T')[0],
     };
     setReviews((prev) => [newRev, ...prev]);
-    supabase
-      .from('student_reviews')
-      .insert(mapReviewToDb(newRev))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] addReview error:', error);
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upsert_row', {
+        table: 'student_reviews',
+        row: mapReviewToDb(newRev),
       });
+    }
     setNotification('ඔබගේ ඇගයීම සාර්ථකව ඇතුළත් කරන ලදී. ස්තූතියි!');
   };
 
@@ -6963,13 +6081,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setReviews((prev) => {
       const next = prev.map((r) => (r.id === id ? { ...r, ...updates } : r));
       const updated = next.find((r) => r.id === id);
-      if (updated) {
-        supabase
-          .from('student_reviews')
-          .upsert(mapReviewToDb(updated))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateReview error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'student_reviews',
+          row: mapReviewToDb(updated),
+        });
       }
       return next;
     });
@@ -6978,13 +6094,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteReview = (id: string) => {
     setReviews((prev) => prev.filter((r) => r.id !== id));
-    supabase
-      .from('student_reviews')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteReview error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', { table: 'student_reviews', val: id });
+    }
     setNotification('ඇගයීම ඉවත් කරන ලදී.');
   };
 
@@ -6992,14 +6104,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setReviews((prev) => {
       const next = prev.map((r) => (r.id === id ? { ...r, isVisible: !r.isVisible } : r));
       const updated = next.find((r) => r.id === id);
-      if (updated) {
-        supabase
-          .from('student_reviews')
-          .update({ is_visible: updated.isVisible })
-          .eq('id', id)
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] toggleReviewVisibility error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_patch_row', {
+          table: 'student_reviews',
+          id,
+          patch: { is_visible: updated.isVisible },
+        });
       }
       return next;
     });
@@ -7007,19 +6117,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const persistReviewMetaMap = useCallback(async (nextMap: Record<string, StudentReviewMeta>) => {
     reviewMetaMapRef.current = nextMap;
-    try {
-      await supabase.from('notification_ads').upsert({
-        id: STUDENT_REVIEWS_META_RECORD_ID,
-        title: 'EPS Student Reviews Meta',
-        message: JSON.stringify(nextMap),
-        image_url: null,
-        action_text: null,
-        action_url: null,
-        target_placement: 'all',
-        type: 'info',
-        is_active: false,
-      });
-    } catch {}
+    if (currentUserRef.current?.role === 'admin') {
+      await callGateway('admin_upsert_row', {
+        table: 'notification_ads',
+        row: {
+          id: STUDENT_REVIEWS_META_RECORD_ID,
+          title: 'EPS Student Reviews Meta',
+          message: JSON.stringify(nextMap),
+          image_url: null,
+          action_text: null,
+          action_url: null,
+          target_placement: 'all',
+          type: 'info',
+          is_active: false,
+        },
+      }).catch(() => {});
+    }
   }, []);
 
   const submitStudentReview = async (payload: {
@@ -7032,19 +6145,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!user || (user.role !== 'student' && user.role !== 'admin')) {
       return { ok: false, error: 'කරුණාකර පළමුව ඔබගේ ශිෂ්‍ය ගිණුමට පිවිසෙන්න.' };
     }
+    if (user.role === 'student' && user.isActive !== true) {
+      return { ok: false, error: 'Your account is awaiting Admin activation.' };
+    }
     const isPaidStudent =
       user.role === 'admin' ||
       (user.packageTier !== 'free' &&
         user.packageValidUntil !== 'expired' &&
         user.packageValidUntil !== 'pending') ||
       Boolean(user.videoPackageActive) ||
-      orders.some(
-        (o) =>
-          o.status === 'approved' &&
-          ((user.whatsapp && o.whatsapp.replace(/\D/g, '').slice(-9) === user.whatsapp.replace(/\D/g, '').slice(-9)) ||
-            (user.email && o.email.toLowerCase() === user.email.toLowerCase()) ||
-            (user.username && o.assignedUsername?.toLowerCase() === user.username.toLowerCase()))
-      );
+      orders.some((o) => o.status === 'approved' && doesStudentOwnOrder(user, o));
 
     if (!isPaidStudent) {
       return {
@@ -7092,31 +6202,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     };
 
+    const res = await callGateway('submit_student_review', {
+      reviewRow: mapReviewToDb(newRev),
+      reviewMetaColumns: {
+        student_id: newRev.studentId || null,
+        student_username: newRev.studentUsername || null,
+        package_tier: newRev.packageTier || null,
+        approval_status: 'pending',
+        notified_accepted: false,
+        submitted_at: nowIso,
+      },
+      metaMap: nextMetaMap,
+    });
+
+    if (!res.ok) {
+      return { ok: false, error: res.error || 'ඇගයීම යොමු කිරීම අසාර්ථකයි.' };
+    }
+
+    reviewMetaMapRef.current = nextMetaMap;
     setReviews((prev) => [newRev, ...prev]);
-
-    try {
-      const { error: baseErr } = await supabase
-        .from('student_reviews')
-        .insert(mapReviewToDb(newRev));
-      if (baseErr) {
-        console.error('[Supabase] submitStudentReview error:', baseErr);
-      } else {
-        await supabase
-          .from('student_reviews')
-          .update({
-            student_id: newRev.studentId || null,
-            student_username: newRev.studentUsername || null,
-            package_tier: newRev.packageTier || null,
-            approval_status: 'pending',
-            notified_accepted: false,
-            submitted_at: nowIso,
-          })
-          .eq('id', newRev.id)
-          .then(() => {});
-      }
-    } catch {}
-
-    await persistReviewMetaMap(nextMetaMap);
     setNotification('ඔබගේ ඇගයීම Admin අනුමැතිය සඳහා යොමු කරන ලදී. අනුමත වූ පසු වෙබ් අඩවියේ දිස්වනු ඇත!');
     return { ok: true, review: newRev };
   };
@@ -7150,20 +6254,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    await supabase
-      .from('student_reviews')
-      .update({ is_verified: true, is_visible: true })
-      .eq('id', id);
-
-    await supabase
-      .from('student_reviews')
-      .update({
-        approval_status: 'approved',
-        notified_accepted: false,
-        reviewed_at: nowIso,
-      })
-      .eq('id', id)
-      .then(() => {});
+    await callGateway('admin_patch_row', {
+      table: 'student_reviews',
+      id,
+      patch: { is_verified: true, is_visible: true },
+    });
+    void callGateway('admin_patch_row', {
+      table: 'student_reviews',
+      id,
+      patch: { approval_status: 'approved', notified_accepted: false, reviewed_at: nowIso },
+    }).catch(() => {});
 
     await persistReviewMetaMap({
       ...reviewMetaMapRef.current,
@@ -7202,20 +6302,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       )
     );
 
-    await supabase
-      .from('student_reviews')
-      .update({ is_verified: false, is_visible: false })
-      .eq('id', id);
-
-    await supabase
-      .from('student_reviews')
-      .update({
-        approval_status: 'rejected',
-        notified_accepted: true,
-        reviewed_at: nowIso,
-      })
-      .eq('id', id)
-      .then(() => {});
+    await callGateway('admin_patch_row', {
+      table: 'student_reviews',
+      id,
+      patch: { is_verified: false, is_visible: false },
+    });
+    void callGateway('admin_patch_row', {
+      table: 'student_reviews',
+      id,
+      patch: { approval_status: 'rejected', notified_accepted: true, reviewed_at: nowIso },
+    }).catch(() => {});
 
     await persistReviewMetaMap({
       ...reviewMetaMapRef.current,
@@ -7241,14 +6337,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notifiedAccepted: true,
       };
     }
+    reviewMetaMapRef.current = nextMap;
 
-    await persistReviewMetaMap(nextMap);
-
-    await supabase
-      .from('student_reviews')
-      .update({ notified_accepted: true })
-      .in('id', reviewIds)
-      .then(() => {});
+    await callGateway('acknowledge_review_notifications', {
+      reviewIds,
+      metaMap: nextMap,
+    }).catch(() => {});
   };
 
   // ==================== BANNER ADS HANDLERS ====================
@@ -7258,12 +6352,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `banner_${Date.now()}`,
     };
     setBannerAds((prev) => [...prev, newAd]);
-    supabase
-      .from('banner_ads')
-      .insert(mapBannerToDb(newAd))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] addBannerAd error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upsert_row', { table: 'banner_ads', row: mapBannerToDb(newAd) });
+    }
     setNotification('බැනර් දැන්වීම සාර්ථකව එක් කරන ලදී.');
   };
 
@@ -7271,13 +6362,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBannerAds((prev) => {
       const next = prev.map((b) => (b.id === id ? { ...b, ...updates } : b));
       const updated = next.find((b) => b.id === id);
-      if (updated) {
-        supabase
-          .from('banner_ads')
-          .upsert(mapBannerToDb(updated))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateBannerAd error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'banner_ads',
+          row: mapBannerToDb(updated),
+        });
       }
       return next;
     });
@@ -7286,13 +6375,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteBannerAd = (id: string) => {
     setBannerAds((prev) => prev.filter((b) => b.id !== id));
-    supabase
-      .from('banner_ads')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteBannerAd error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', { table: 'banner_ads', val: id });
+    }
     setNotification('බැනර් දැන්වීම ඉවත් කරන ලදී.');
   };
 
@@ -7300,14 +6385,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setBannerAds((prev) => {
       const next = prev.map((b) => (b.id === id ? { ...b, isActive: !b.isActive } : b));
       const updated = next.find((b) => b.id === id);
-      if (updated) {
-        supabase
-          .from('banner_ads')
-          .update({ is_active: updated.isActive })
-          .eq('id', id)
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] toggleBannerAdActive error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_patch_row', {
+          table: 'banner_ads',
+          id,
+          patch: { is_active: updated.isActive },
+        });
       }
       return next;
     });
@@ -7320,12 +6403,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `popup_${Date.now()}`,
     };
     setPopupAds((prev) => [...prev, newPopup]);
-    supabase
-      .from('popup_ads')
-      .insert(mapPopupToDb(newPopup))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] addPopupAd error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upsert_row', { table: 'popup_ads', row: mapPopupToDb(newPopup) });
+    }
     setNotification('Popup දැන්වීම සාර්ථකව එක් කරන ලදී.');
   };
 
@@ -7333,13 +6413,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPopupAds((prev) => {
       const next = prev.map((p) => (p.id === id ? { ...p, ...updates } : p));
       const updated = next.find((p) => p.id === id);
-      if (updated) {
-        supabase
-          .from('popup_ads')
-          .upsert(mapPopupToDb(updated))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updatePopupAd error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', { table: 'popup_ads', row: mapPopupToDb(updated) });
       }
       return next;
     });
@@ -7348,13 +6423,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deletePopupAd = (id: string) => {
     setPopupAds((prev) => prev.filter((p) => p.id !== id));
-    supabase
-      .from('popup_ads')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deletePopupAd error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', { table: 'popup_ads', val: id });
+    }
     setNotification('Popup දැන්වීම ඉවත් කරන ලදී.');
   };
 
@@ -7362,14 +6433,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPopupAds((prev) => {
       const next = prev.map((p) => (p.id === id ? { ...p, isActive: !p.isActive } : p));
       const updated = next.find((p) => p.id === id);
-      if (updated) {
-        supabase
-          .from('popup_ads')
-          .update({ is_active: updated.isActive })
-          .eq('id', id)
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] togglePopupAdActive error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_patch_row', {
+          table: 'popup_ads',
+          id,
+          patch: { is_active: updated.isActive },
+        });
       }
       return next;
     });
@@ -7382,12 +6451,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: `notif_${Date.now()}`,
     };
     setNotificationAds((prev) => [...prev, newNotif]);
-    supabase
-      .from('notification_ads')
-      .insert(mapNotifToDb(newNotif))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] addNotificationAd error:', error);
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_upsert_row', {
+        table: 'notification_ads',
+        row: mapNotifToDb(newNotif),
       });
+    }
     setNotification('දැනුම්දීමේ දැන්වීම සාර්ථකව එක් කරන ලදී.');
   };
 
@@ -7395,13 +6464,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotificationAds((prev) => {
       const next = prev.map((n) => (n.id === id ? { ...n, ...updates } : n));
       const updated = next.find((n) => n.id === id);
-      if (updated) {
-        supabase
-          .from('notification_ads')
-          .upsert(mapNotifToDb(updated))
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] updateNotificationAd error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_upsert_row', {
+          table: 'notification_ads',
+          row: mapNotifToDb(updated),
+        });
       }
       return next;
     });
@@ -7410,13 +6477,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteNotificationAd = (id: string) => {
     setNotificationAds((prev) => prev.filter((n) => n.id !== id));
-    supabase
-      .from('notification_ads')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteNotificationAd error:', error);
-      });
+    if (currentUserRef.current?.role === 'admin') {
+      void callGateway('admin_delete_row', { table: 'notification_ads', val: id });
+    }
     setNotification('දැනුම්දීමේ දැන්වීම ඉවත් කරන ලදී.');
   };
 
@@ -7424,14 +6487,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setNotificationAds((prev) => {
       const next = prev.map((n) => (n.id === id ? { ...n, isActive: !n.isActive } : n));
       const updated = next.find((n) => n.id === id);
-      if (updated) {
-        supabase
-          .from('notification_ads')
-          .update({ is_active: updated.isActive })
-          .eq('id', id)
-          .then(({ error }) => {
-            if (error) console.error('[Supabase] toggleNotificationAdActive error:', error);
-          });
+      if (updated && currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_patch_row', {
+          table: 'notification_ads',
+          id,
+          patch: { is_active: updated.isActive },
+        });
       }
       return next;
     });
@@ -7439,30 +6500,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // ==================== STUDY RESOURCES (PDF + AUDIO + ACCESS TIERS) HANDLERS ====================
   const syncStudyResourceUpsert = (item: StudyResource) => {
+    if (currentUserRef.current?.role !== 'admin') return;
     if (hasDedicatedResourceTableRef.current) {
-      supabase
-        .from('study_resources')
-        .upsert(mapStudyResourceToTable(item, hasResourceCategoryColumnRef.current))
-        .then(({ error }) => {
-          if (error) {
-            if (hasResourceCategoryColumnRef.current && String(error.message || '').includes('category')) {
-              hasResourceCategoryColumnRef.current = false;
-              supabase
-                .from('study_resources')
-                .upsert(mapStudyResourceToTable(item, false))
-                .then(() => {});
-            } else {
-              console.error('[Supabase] study_resources upsert error:', error);
-            }
-          }
-        });
-    }
-    supabase
-      .from('notification_ads')
-      .upsert(mapStudyResourceToDb(item))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] studyResource sync error:', error);
+      void callGateway('admin_upsert_row', {
+        table: 'study_resources',
+        row: mapStudyResourceToTable(item, hasResourceCategoryColumnRef.current),
+      }).then((res) => {
+        if (!res.ok && hasResourceCategoryColumnRef.current && String(res.error || '').includes('category')) {
+          hasResourceCategoryColumnRef.current = false;
+          void callGateway('admin_upsert_row', {
+            table: 'study_resources',
+            row: mapStudyResourceToTable(item, false),
+          });
+        }
       });
+    }
+    void callGateway('admin_upsert_row', {
+      table: 'notification_ads',
+      row: mapStudyResourceToDb(item),
+    });
   };
 
   const addStudyResource = (res: Omit<StudyResource, 'id' | 'dateAdded'>) => {
@@ -7488,16 +6544,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteStudyResource = (id: string) => {
     setStudyResources((prev) => prev.filter((r) => r.id !== id));
-    if (hasDedicatedResourceTableRef.current) {
-      supabase.from('study_resources').delete().eq('id', id).then(() => {});
+    if (currentUserRef.current?.role === 'admin') {
+      if (hasDedicatedResourceTableRef.current) {
+        void callGateway('admin_delete_row', { table: 'study_resources', val: id });
+      }
+      void callGateway('admin_delete_row', { table: 'notification_ads', val: id });
     }
-    supabase
-      .from('notification_ads')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteStudyResource error:', error);
-      });
     setNotification('PDF සහ ශබ්ද පට සම්පත ඉවත් කරන ලදී.');
   };
 
@@ -7512,20 +6564,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // ==================== 60-LESSON VIDEO PACKAGES (GOOGLE DRIVE + TIER ACCESS) HANDLERS ====================
   const syncVideoPackageUpsert = (item: VideoPackage) => {
+    if (currentUserRef.current?.role !== 'admin') return;
     if (hasDedicatedVideoTableRef.current) {
-      supabase
-        .from('video_packages')
-        .upsert(mapVideoPackageToTable(item))
-        .then(({ error }) => {
-          if (error) console.error('[Supabase] video_packages upsert error:', error);
-        });
-    }
-    supabase
-      .from('notification_ads')
-      .upsert(mapVideoPackageToDb(item))
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] videoPackage sync error:', error);
+      void callGateway('admin_upsert_row', {
+        table: 'video_packages',
+        row: mapVideoPackageToTable(item),
       });
+    }
+    void callGateway('admin_upsert_row', {
+      table: 'notification_ads',
+      row: mapVideoPackageToDb(item),
+    });
   };
 
   const addVideoPackage = (pkg: Omit<VideoPackage, 'id' | 'dateAdded'>) => {
@@ -7551,16 +6600,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteVideoPackage = (id: string) => {
     setVideoPackages((prev) => prev.filter((v) => v.id !== id));
-    if (hasDedicatedVideoTableRef.current) {
-      supabase.from('video_packages').delete().eq('id', id).then(() => {});
+    if (currentUserRef.current?.role === 'admin') {
+      if (hasDedicatedVideoTableRef.current) {
+        void callGateway('admin_delete_row', { table: 'video_packages', val: id });
+      }
+      void callGateway('admin_delete_row', { table: 'notification_ads', val: id });
     }
-    supabase
-      .from('notification_ads')
-      .delete()
-      .eq('id', id)
-      .then(({ error }) => {
-        if (error) console.error('[Supabase] deleteVideoPackage error:', error);
-      });
     setNotification('වීඩියෝ පැකේජය ඉවත් කරන ලදී.');
   };
 
@@ -7573,32 +6618,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  // ==================== FREE PLAN SUPPORT TICKETS (SUPABASE STORAGE UPLOAD + PERMANENT DELETE) ====================
+  // ==================== FREE PLAN SUPPORT TICKETS (GATEWAY UPLOAD + PERMANENT DELETE) ====================
   const submitSupportTicket = async (
     payload: SubmitSupportTicketPayload
   ): Promise<SupportTicket> => {
-    const ticketId = `tkt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    let attachmentName = payload.attachmentName;
-    let attachmentType = payload.attachmentType;
-    let attachmentData = payload.attachmentData;
-
-    if (attachmentData && attachmentData.startsWith('data:')) {
-      const uploaded = await uploadSupportAttachmentToStorage({
-        folder: 'support-tickets',
-        entityId: ticketId,
-        prepared: {
-          attachmentName: attachmentName || 'attachment',
-          attachmentType: attachmentType || 'application/octet-stream',
-          attachmentData,
-        },
-      });
-      attachmentName = uploaded.attachmentName;
-      attachmentType = uploaded.attachmentType;
-      attachmentData = uploaded.attachmentData;
-    }
-
-    const ticket: SupportTicket = {
-      id: ticketId,
+    const res = await callGateway<{ ticket?: SupportTicket }>('submit_support_ticket', {
       studentId: payload.studentId,
       studentUsername: payload.studentUsername,
       packageTier: payload.packageTier || 'free',
@@ -7608,31 +6632,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       email: payload.email.trim(),
       title: payload.title.trim(),
       description: payload.description.trim(),
-      attachmentName,
-      attachmentType,
-      attachmentData,
+      attachmentName: payload.attachmentName,
+      attachmentType: payload.attachmentType,
+      attachmentData: payload.attachmentData,
+    });
+
+    const ticket: SupportTicket = res.ticket || {
+      id: `tkt_${Date.now()}`,
+      studentId: payload.studentId,
+      studentUsername: payload.studentUsername,
+      packageTier: payload.packageTier || 'free',
+      fullName: payload.fullName.trim(),
+      nic: payload.nic.trim(),
+      whatsapp: payload.whatsapp.trim(),
+      email: payload.email.trim(),
+      title: payload.title.trim(),
+      description: payload.description.trim(),
+      attachmentName: payload.attachmentName,
+      attachmentType: payload.attachmentType,
+      attachmentData: payload.attachmentData,
       status: 'open',
       createdAt: new Date().toISOString(),
     };
-
-    const { error: tableErr } = await supabase
-      .from('support_tickets')
-      .insert(mapSupportTicketToDb(ticket));
-    if (!tableErr) {
-      hasDedicatedTicketTableRef.current = true;
-    } else {
-      await supabase.from('notification_ads').upsert({
-        id: `ticket_${ticket.id}`,
-        title: ticket.title,
-        message: JSON.stringify(ticket),
-        image_url: null,
-        action_text: 'Support Ticket',
-        action_url: '/support',
-        target_placement: 'all',
-        type: 'info',
-        is_active: false,
-      });
-    }
 
     setSupportTickets((prev) => [ticket, ...prev]);
     setNotification('ඔබගේ පැමිණිල්ල සාර්ථකව Admin කණ්ඩායම වෙත යොමු කරන ලදී!');
@@ -7640,72 +6661,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const endAndDeleteSupportTicket = async (ticketId: string): Promise<void> => {
-    const urlsToDelete: Array<string | null | undefined> = [];
     const localMatch = supportTicketsRef.current.find((t) => t.id === ticketId);
-    if (localMatch?.attachmentData) {
-      urlsToDelete.push(localMatch.attachmentData);
-    }
-
-    try {
-      const { data: dbRow } = await supabase
-        .from('support_tickets')
-        .select('attachment_data')
-        .eq('id', ticketId)
-        .maybeSingle();
-      if (dbRow?.attachment_data) {
-        urlsToDelete.push(dbRow.attachment_data);
-      }
-    } catch {}
-
-    await deleteSupportAttachmentsFromStorage(urlsToDelete);
-
     setSupportTickets((prev) => prev.filter((t) => t.id !== ticketId));
-    await Promise.all([
-      supabase.from('support_tickets').delete().eq('id', ticketId),
-      supabase.from('notification_ads').delete().eq('id', `ticket_${ticketId}`),
-    ]);
+    await callGateway('admin_end_delete_support_ticket', {
+      ticketId,
+      attachmentData: localMatch?.attachmentData,
+    }).catch(() => {});
     setNotification(
-      'පැමිණිල්ල විසඳා අවසන් කර සියලුම දත්ත සහ PDF/Screenshot ගොනු Supabase Storage සහ ඩේටාබේස් එකෙන් ස්ථිරවම ඉවත් කරන ලදී.'
+      'පැමිණිල්ල විසඳා අවසන් කර සියලුම දත්ත සහ PDF/Screenshot ගොනු ස්ථිරවම ඉවත් කරන ලදී.'
     );
   };
 
-  // ==================== LIVE LEGAL POLICIES (/terms, /privacy, /refund) HANDLERS ====================
+  // ==================== LIVE LEGAL POLICIES (/terms, /privacy, /refund, /lecturer/*) HANDLERS ====================
   const persistLegalPolicyMap = async (
     key: LegalPolicyKey,
     nextEntry: { en: LegalPolicyDocument; si: LegalPolicyDocument; updatedAt: string },
     nextMap: LegalPoliciesMap
   ): Promise<boolean> => {
-    let ok = false;
-
     const resolvedPath = getLegalPolicyPath(key);
-    const { error: tableErr } = await supabase.from('legal_policies').upsert({
-      id: key,
+    const res = await callGateway('admin_persist_legal_policy', {
+      key,
       path: resolvedPath,
-      en_doc: nextEntry.en,
-      si_doc: nextEntry.si,
-      updated_at: nextEntry.updatedAt,
+      entry: nextEntry,
+      fullMap: nextMap,
     });
-    if (!tableErr) {
-      hasDedicatedLegalTableRef.current = true;
-      ok = true;
-    }
-
-    const { error: fallbackErr } = await supabase.from('notification_ads').upsert({
-      id: 'eps_legal_policies_store',
-      title: 'EPS Legal Policies Store',
-      message: JSON.stringify(nextMap),
-      image_url: null,
-      action_text: 'Legal Policies',
-      action_url: resolvedPath,
-      target_placement: 'all',
-      type: 'info',
-      is_active: false,
-    });
-    if (!fallbackErr) {
-      ok = true;
-    }
-
-    return ok;
+    return Boolean(res.ok);
   };
 
   const updateLegalPolicy = async (
@@ -7723,7 +6703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (saved) {
       setNotification('නීතිමය ප්‍රතිපත්තිය සුරකින ලද අතර වෙබ් අඩවියේ සජීවීව යාවත්කාලීන විය!');
     } else {
-      setNotification('දේශීයව සුරකින ලදී — Supabase සම්බන්ධතාවය පරීක්ෂා කරන්න.');
+      setNotification('දේශීයව සුරකින ලදී — සේවාදායක සම්බන්ධතාවය පරීක්ෂා කරන්න.');
     }
     return saved;
   };
@@ -7810,6 +6790,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         registerLecturer,
         fetchLecturerDashboard,
         saveAdminLecturer,
+        acceptRejectLecturer,
         deleteAdminLecturer,
         saveAdminLecturerCourse,
         deleteAdminLecturerCourse,
@@ -7878,6 +6859,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         hasSearchedWordToday,
         canSearchDictionary,
         canSolveQuestionToday,
+        canStartUbtExamToday,
         recordQuestionSolved,
         login,
         registerStudent,
@@ -7909,6 +6891,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateStudentUser,
         deleteStudentUser,
         upgradeStudentPackage,
+        toggleStudentActivation,
         grantStudentVideoAccess,
         legalPolicies,
         updateLegalPolicy,

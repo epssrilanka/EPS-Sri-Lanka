@@ -1,7 +1,7 @@
 import type { IncomingMessage } from 'http';
 import type http from 'http';
 import type express from 'express';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { WebSocketServer, WebSocket } from 'ws';
 import type {
   PackageTier,
@@ -33,13 +33,35 @@ interface AttachedSocketMeta {
   studentId?: string;
 }
 
-const SUPABASE_URL =
-  process.env.VITE_SUPABASE_URL || 'https://nouuxmyguxacbovetdwf.supabase.co';
-const SUPABASE_KEY =
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
 const STORAGE_BUCKET = 'payment-slips';
-const supabaseServerClient = createClient(SUPABASE_URL, SUPABASE_KEY);
+
+function getSupabaseUrl(): string {
+  return (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+}
+
+function getSupabaseKey(): string {
+  return (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+}
+
+let cachedSupabaseServerClient: SupabaseClient | null = null;
+let cachedSupabaseClientKey = '';
+
+function getSupabaseServerClient(): SupabaseClient | null {
+  const url = getSupabaseUrl();
+  const key = getSupabaseKey();
+  if (!url || !key) return null;
+  const sig = `${url}::${key}`;
+  if (!cachedSupabaseServerClient || cachedSupabaseClientKey !== sig) {
+    cachedSupabaseServerClient = createClient(url, key);
+    cachedSupabaseClientKey = sig;
+  }
+  return cachedSupabaseServerClient;
+}
 
 function extractChatStoragePath(urlOrPath?: string | null): string | null {
   if (!urlOrPath || typeof urlOrPath !== 'string') return null;
@@ -88,7 +110,10 @@ async function uploadChatAttachmentToStorage(params: {
   const safeName = buildSafeChatFileName(params.attachmentName, contentType);
   const storagePath = `live-chat/${safeSession}/${params.msgId}_${safeName}`;
 
-  const { error } = await supabaseServerClient.storage
+  const client = getSupabaseServerClient();
+  if (!client) return null;
+
+  const { error } = await client.storage
     .from(STORAGE_BUCKET)
     .upload(storagePath, buffer, {
       contentType,
@@ -99,7 +124,7 @@ async function uploadChatAttachmentToStorage(params: {
     console.warn('[SupportChat Storage] Upload error:', error.message);
     return null;
   }
-  const { data } = supabaseServerClient.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath);
+  const { data } = client.storage.from(STORAGE_BUCKET).getPublicUrl(storagePath);
   return data?.publicUrl || null;
 }
 
@@ -107,6 +132,8 @@ async function deleteChatAttachmentsFromStorage(
   sessionId: string,
   urls: Array<string | null | undefined>
 ): Promise<void> {
+  const client = getSupabaseServerClient();
+  if (!client) return;
   const paths = new Set<string>();
   for (const u of urls) {
     const p = extractChatStoragePath(u);
@@ -114,7 +141,7 @@ async function deleteChatAttachmentsFromStorage(
   }
   const safeSession = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
   try {
-    const { data: listed } = await supabaseServerClient.storage
+    const { data: listed } = await client.storage
       .from(STORAGE_BUCKET)
       .list(`live-chat/${safeSession}`);
     if (Array.isArray(listed)) {
@@ -127,7 +154,7 @@ async function deleteChatAttachmentsFromStorage(
   }
 
   if (paths.size === 0) return;
-  const { error } = await supabaseServerClient.storage
+  const { error } = await client.storage
     .from(STORAGE_BUCKET)
     .remove(Array.from(paths));
   if (error) {
@@ -161,9 +188,10 @@ const DEMO_PAID_FALLBACKS: Record<string, VerifiedStudentRecord> = {
 };
 
 function sbHeaders(extra?: Record<string, string>): Record<string, string> {
+  const key = getSupabaseKey();
   return {
-    apikey: SUPABASE_KEY,
-    Authorization: `Bearer ${SUPABASE_KEY}`,
+    apikey: key,
+    Authorization: `Bearer ${key}`,
     'Content-Type': 'application/json',
     ...extra,
   };
@@ -205,8 +233,11 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
   let loggedMissingSchema = false;
 
   async function sbFetch(pathAndQuery: string, init?: RequestInit): Promise<Response | null> {
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
+    if (!sbUrl || !sbKey) return null;
     try {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/${pathAndQuery}`, {
+      const res = await fetch(`${sbUrl}/rest/v1/${pathAndQuery}`, {
         ...init,
         headers: {
           ...sbHeaders(),
@@ -236,28 +267,31 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
     const cleanId = studentId.trim();
     if (!cleanId) return null;
 
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
     try {
-      const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/students?select=*&id=eq.${encodeURIComponent(cleanId)}&limit=1`,
-        { headers: sbHeaders() }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as Array<Record<string, unknown>>;
-        if (rows.length > 0) {
-          const row = rows[0];
-          const tier = (String(row.package_tier || 'free') as PackageTier) || 'free';
-          const validUntil = String(row.package_valid_until || 'unlimited');
-          let hasVideo = Boolean(row.video_package_active);
-          const phone = String(row.whatsapp || '');
-          const phoneTail = phone.replace(/\D/g, '').slice(-9);
-          const email = String(row.email || '');
-          const username = String(row.username || phone || cleanId);
+      if (sbUrl && sbKey) {
+        const res = await fetch(
+          `${sbUrl}/rest/v1/students?select=*&id=eq.${encodeURIComponent(cleanId)}&limit=1`,
+          { headers: sbHeaders() }
+        );
+        if (res.ok) {
+          const rows = (await res.json()) as Array<Record<string, unknown>>;
+          if (rows.length > 0) {
+            const row = rows[0];
+            const tier = (String(row.package_tier || 'free') as PackageTier) || 'free';
+            const validUntil = String(row.package_valid_until || 'unlimited');
+            let hasVideo = Boolean(row.video_package_active);
+            const phone = String(row.whatsapp || '');
+            const phoneTail = phone.replace(/\D/g, '').slice(-9);
+            const email = String(row.email || '');
+            const username = String(row.username || phone || cleanId);
 
-          if (phoneTail || email) {
-            const ordRes = await fetch(
-              `${SUPABASE_URL}/rest/v1/payment_orders?select=package_tier,whatsapp,email,admin_notes,status,submitted_at&status=eq.approved&order=submitted_at.desc&limit=300`,
-              { headers: sbHeaders() }
-            );
+            if (phoneTail || email) {
+              const ordRes = await fetch(
+                `${sbUrl}/rest/v1/payment_orders?select=package_tier,whatsapp,email,admin_notes,status,submitted_at&status=eq.approved&order=submitted_at.desc&limit=300`,
+                { headers: sbHeaders() }
+              );
             if (ordRes.ok) {
               const ordRows = (await ordRes.json()) as Array<Record<string, unknown>>;
               const matchesStudent = (o: Record<string, unknown>) => {
@@ -287,17 +321,18 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
               lastSeenAt: String(row.last_seen_at),
             });
           }
-          return {
-            id: cleanId,
-            name: String(row.name || 'සිසුවා'),
-            username,
-            email,
-            whatsapp: phone,
-            packageTier: tier,
-            packageValidUntil: validUntil,
-            hasVideoPackageAccess: hasVideo,
-            isPaidEligible: eligible,
-          };
+            return {
+              id: cleanId,
+              name: String(row.name || 'සිසුවා'),
+              username,
+              email,
+              whatsapp: phone,
+              packageTier: tier,
+              packageValidUntil: validUntil,
+              hasVideoPackageAccess: hasVideo,
+              isPaidEligible: eligible,
+            };
+          }
         }
       }
     } catch {
@@ -439,12 +474,16 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
   }
 
   async function syncStudentPresenceToDb(studentId: string, isOnline: boolean, lastSeenAt: string) {
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
     // Best-effort update on public.students if columns exist
-    fetch(`${SUPABASE_URL}/rest/v1/students?id=eq.${encodeURIComponent(studentId)}`, {
-      method: 'PATCH',
-      headers: { ...sbHeaders(), Prefer: 'return=minimal' },
-      body: JSON.stringify({ is_online: isOnline, last_seen_at: lastSeenAt }),
-    }).catch(() => {});
+    if (sbUrl && sbKey) {
+      fetch(`${sbUrl}/rest/v1/students?id=eq.${encodeURIComponent(studentId)}`, {
+        method: 'PATCH',
+        headers: { ...sbHeaders(), Prefer: 'return=minimal' },
+        body: JSON.stringify({ is_online: isOnline, last_seen_at: lastSeenAt }),
+      }).catch(() => {});
+    }
 
     const active = getStudentActiveSession(studentId);
     if (active && supabaseChatTablesAvailable) {
@@ -480,8 +519,12 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
       if (res && res.ok) return;
     }
 
+    const sbUrl = getSupabaseUrl();
+    const sbKey = getSupabaseKey();
+    if (!sbUrl || !sbKey) return;
+
     // Also mirror safely in notification_ads fallback until support_chat_feedback SQL is executed
-    await fetch(`${SUPABASE_URL}/rest/v1/notification_ads`, {
+    await fetch(`${sbUrl}/rest/v1/notification_ads`, {
       method: 'POST',
       headers: { ...sbHeaders(), Prefer: 'resolution=merge-duplicates,return=minimal' },
       body: JSON.stringify({
@@ -598,10 +641,15 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
         }
       }
 
-      const fallbackFbRes = await fetch(
-        `${SUPABASE_URL}/rest/v1/notification_ads?select=id,message&id=like.chatfb_*&limit=100`,
-        { headers: sbHeaders() }
-      ).catch(() => null);
+      const sbUrl = getSupabaseUrl();
+      const sbKey = getSupabaseKey();
+      const fallbackFbRes =
+        sbUrl && sbKey
+          ? await fetch(
+              `${sbUrl}/rest/v1/notification_ads?select=id,message&id=like.chatfb_*&limit=100`,
+              { headers: sbHeaders() }
+            ).catch(() => null)
+          : null;
       if (fallbackFbRes && fallbackFbRes.ok) {
         const rows = (await fallbackFbRes.json()) as Array<{ id: string; message: string }>;
         for (const r of rows) {
@@ -693,9 +741,11 @@ export function attachSupportChatServer(app: express.Application, httpServer: ht
       typeof params.attachmentData === 'string' &&
       params.attachmentData.startsWith('data:') &&
       params.attachmentData.length <= 6_000_000;
+    const sbUrl = getSupabaseUrl();
     const isStorageUrl =
+      Boolean(sbUrl) &&
       typeof params.attachmentData === 'string' &&
-      params.attachmentData.startsWith(`${SUPABASE_URL}/storage/v1/object/public/${STORAGE_BUCKET}/`);
+      params.attachmentData.startsWith(`${sbUrl}/storage/v1/object/public/${STORAGE_BUCKET}/`);
     const hasAttachment = isDataUri || isStorageUrl;
     if (!cleanMessage && !hasAttachment) return null;
 

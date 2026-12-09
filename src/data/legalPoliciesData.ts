@@ -1,4 +1,11 @@
-export type LegalPolicyKey = 'terms' | 'privacy' | 'refund' | 'publisher_terms' | 'publisher_privacy';
+export type LegalPolicyKey =
+  | 'terms'
+  | 'privacy'
+  | 'refund'
+  | 'publisher_terms'
+  | 'publisher_privacy'
+  | 'lecturer_terms'
+  | 'lecturer_privacy';
 export type LegalLanguage = 'en' | 'si';
 
 export interface LegalSubsection {
@@ -826,6 +833,105 @@ const ENGLISH_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
       },
     ],
   },
+  lecturer_terms: {
+    key: 'lecturer_terms',
+    path: '/lecturer/terms',
+    navLabel: 'Lecturer Terms & Conditions',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — Lecturer Program',
+    title: 'LECTURER TERMS & CONDITIONS',
+    effectiveDateLabel: 'Effective Date: 02 December 2026',
+    sections: [
+      {
+        id: 'lec-terms-en-1',
+        heading: '1. Lecturer Eligibility & Onboarding',
+        paragraphs: [
+          'This Lecturer Agreement governs instructors who apply to publish and teach EPS-TOPIK Korean language video courses through EPS Sri Lanka (EPSSL).',
+          'All lecturer registrations submitted via /lecturer/register remain in Pending Review status until verified and approved by the EPS Sri Lanka Administrator.',
+        ],
+        bullets: [
+          'Lecturers must submit accurate identity records (Full Name, NIC Number, WhatsApp, Email), profile photo, qualifications, and verified Sri Lankan bank account details.',
+          'Teaching content must be original or fully licensed by the submitting lecturer and must not infringe any third-party copyrights.',
+        ],
+      },
+      {
+        id: 'lec-terms-en-2',
+        heading: '2. Course Publishing & Quality Standards',
+        paragraphs: [
+          'Approved lecturers partner with EPS Sri Lanka to structure video modules, free preview lessons, and full-course or single-lesson packages.',
+        ],
+        bullets: [
+          'Course videos and descriptions must accurately reflect EPS-TOPIK curriculum topics and maintain high audio/visual clarity.',
+          'Sharing unapproved external payment links or bypassing platform checkout to collect direct private student fees is strictly prohibited.',
+        ],
+      },
+      {
+        id: 'lec-terms-en-3',
+        heading: '3. Commission Structure, Gateway Deductions & Payouts',
+        paragraphs: [
+          'Lecturers earn the agreed percentage commission (default 70%) calculated on net verified enrollment revenue.',
+        ],
+        bullets: [
+          'For online PayHere orders, standard payment gateway fees (default 4%) are deducted before calculating the lecturer commission share.',
+          'When submitting a bank withdrawal from Main Balance, applicable platform service charges and statutory tax deductions configured by Admin apply to determine Net Bank Payout.',
+          'Completed payouts are transferred only to the verified Sri Lankan bank account registered under the lecturer profile.',
+        ],
+      },
+      {
+        id: 'lec-terms-en-4',
+        heading: '4. Account Suspension & Termination',
+        paragraphs: [
+          'EPS Sri Lanka reserves the right to pause, deactivate, or reject lecturer accounts that violate copyright rules, submit misleading credentials, or breach student trust.',
+        ],
+        highlights: [
+          { label: 'Organization', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'Address', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
+        ],
+      },
+    ],
+  },
+  lecturer_privacy: {
+    key: 'lecturer_privacy',
+    path: '/lecturer/privacy',
+    navLabel: 'Lecturer Privacy Policy',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — Lecturer Program',
+    title: 'LECTURER PRIVACY POLICY',
+    effectiveDateLabel: 'Effective Date: 02 December 2026',
+    sections: [
+      {
+        id: 'lec-privacy-en-1',
+        heading: '1. Scope & Data Protection Commitment',
+        paragraphs: [
+          'This Lecturer Privacy Policy explains how EPS Sri Lanka (EPSSL) collects, stores, and secures personal, identity, photo, and banking records submitted by Korean language lecturers.',
+        ],
+      },
+      {
+        id: 'lec-privacy-en-2',
+        heading: '2. Information Collected During Lecturer Onboarding',
+        bullets: [
+          'Full Name, National Identity Card (NIC) Number (used strictly for identity verification and secure portal authentication), Email Address, and WhatsApp Number.',
+          'Lecturer Profile Photo uploaded during registration (displayed alongside public course cards once approved).',
+          'Qualifications, short biography, and Sri Lankan bank account details (Bank Name, Branch, Account Holder, Account Number) for royalty payouts.',
+        ],
+      },
+      {
+        id: 'lec-privacy-en-3',
+        heading: '3. How Lecturer Records Are Protected & Isolated',
+        orderedItems: [
+          'Lecturers, students, and content creators never have direct client-side database table access; all queries pass exclusively through verified server-side API endpoints.',
+          'NIC numbers, email addresses, and bank account numbers are strictly restricted to authenticated Admin review and verified settlement workflows.',
+          'Student personal phone numbers, NICs, and private credentials are isolated and never disclosed on public pages.',
+        ],
+        highlights: [
+          { label: 'Organization', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'Address', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
+        ],
+      },
+    ],
+  },
 };
 
 const SINHALA_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
@@ -1509,6 +1615,51 @@ const SINHALA_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
       },
     ],
   },
+  lecturer_terms: {
+    key: 'lecturer_terms',
+    path: '/lecturer/terms',
+    navLabel: 'Lecturer Terms & Conditions',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — කථිකාචාර්ය වැඩසටහන',
+    title: 'කථිකාචාර්ය (LECTURER) නියමයන් සහ කොන්දේසි',
+    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 02',
+    sections: [
+      {
+        id: 'lec-terms-si-1',
+        heading: '1. සුදුසුකම් සහ ලියාපදිංචි අනුමැතිය',
+        paragraphs: [
+          'EPS Sri Lanka (EPSSL) හරහා කොරියානු භාෂා වීඩියෝ පාඨමාලා ප්‍රකාශයට පත් කරන ගුරුවරුන් / කථිකාචාර්යවරුන් සඳහා මෙම කොන්දේසි බලපායි.',
+          '/lecturer/register හරහා ඉදිරිපත් කරන සියලුම අයදුම්පත් පරිපාලක (Admin) පරීක්ෂාවෙන් අනුමත වන තෙක් Pending තත්ත්වයේ පවතී.',
+        ],
+      },
+      {
+        id: 'lec-terms-si-2',
+        heading: '2. කොමිස් මුදල් සහ බැංකු ගෙවීම්',
+        bullets: [
+          'අනුමත පාඨමාලා අලෙවියෙන් ගිවිසගත් කොමිස් ප්‍රතිශතය (සාමාන්‍යයෙන් 70%) ගුරු ගිණුමට බැර වේ.',
+          'PayHere හරහා සිදුවන ගනුදෙනු සඳහා ගේට්වේ ගාස්තු (4%) අඩු කිරීමෙන් පසු කොමිස් ගණනය කෙරේ.',
+          'මුදල් ආපසු ලබාගැනීමේදී (Withdrawal) අදාළ සේවා හා බදු ගාස්තු අඩු කර ලියාපදිංචි ශ්‍රී ලංකා බැංකු ගිණුමට මුදල් බැර කෙරේ.',
+        ],
+      },
+    ],
+  },
+  lecturer_privacy: {
+    key: 'lecturer_privacy',
+    path: '/lecturer/privacy',
+    navLabel: 'Lecturer Privacy Policy',
+    brandTitle: 'EPS Sri Lanka (EPSSL) — කථිකාචාර්ය වැඩසටහන',
+    title: 'කථිකාචාර්ය (LECTURER) පෞද්ගලිකත්ව ප්‍රතිපත්තිය',
+    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 02',
+    sections: [
+      {
+        id: 'lec-privacy-si-1',
+        heading: '1. රැස් කරන තොරතුරු සහ ආරක්ෂාව',
+        paragraphs: [
+          'ඔබගේ සම්පූර්ණ නම, NIC අංකය, ඊමේල් ලිපිනය, WhatsApp අංකය, ඡායාරූපය සහ බැංකු ගිණුම් විස්තර අනන්‍යතාව තහවුරු කිරීම සහ ගෙවීම් සඳහා පමණක් ආරක්ෂිත සේවාදායක (Server-Side Gateway) හරහා සුරැකේ.',
+          'සිසුන්ට, Content Creatorsලාට හෝ කථිකාචාර්යවරුන්ට කිසිවිටෙකත් ඩේටාබේස් එකට සෘජු ප්‍රවේශයක් ලබා නොදේ.',
+        ],
+      },
+    ],
+  },
 };
 
 export type LegalPoliciesMap = Record<
@@ -1526,6 +1677,8 @@ export const ALL_LEGAL_POLICY_KEYS: LegalPolicyKey[] = [
   'refund',
   'publisher_terms',
   'publisher_privacy',
+  'lecturer_terms',
+  'lecturer_privacy',
 ];
 
 export function getLegalPolicyPath(key: LegalPolicyKey): string {
@@ -1534,6 +1687,10 @@ export function getLegalPolicyPath(key: LegalPolicyKey): string {
       return '/publisher/terms';
     case 'publisher_privacy':
       return '/publisher/privacy';
+    case 'lecturer_terms':
+      return '/lecturer/terms';
+    case 'lecturer_privacy':
+      return '/lecturer/privacy';
     default:
       return `/${key}`;
   }
@@ -1560,6 +1717,14 @@ export function createDefaultLegalPolicies(): LegalPoliciesMap {
     publisher_privacy: {
       en: JSON.parse(JSON.stringify(ENGLISH_DOCUMENTS.publisher_privacy)),
       si: JSON.parse(JSON.stringify(SINHALA_DOCUMENTS.publisher_privacy)),
+    },
+    lecturer_terms: {
+      en: JSON.parse(JSON.stringify(ENGLISH_DOCUMENTS.lecturer_terms)),
+      si: JSON.parse(JSON.stringify(SINHALA_DOCUMENTS.lecturer_terms)),
+    },
+    lecturer_privacy: {
+      en: JSON.parse(JSON.stringify(ENGLISH_DOCUMENTS.lecturer_privacy)),
+      si: JSON.parse(JSON.stringify(SINHALA_DOCUMENTS.lecturer_privacy)),
     },
   };
 }
@@ -1681,9 +1846,29 @@ export const PUBLISHER_LEGAL_POLICY_LINKS: Array<{
   },
 ];
 
+export const LECTURER_LEGAL_POLICY_LINKS: Array<{
+  key: 'lecturer_terms' | 'lecturer_privacy';
+  path: '/lecturer/terms' | '/lecturer/privacy';
+  labelEn: string;
+  labelSi: string;
+}> = [
+  {
+    key: 'lecturer_terms',
+    path: '/lecturer/terms',
+    labelEn: 'Lecturer Terms & Conditions',
+    labelSi: 'Lecturer නියමයන් සහ කොන්දේසි',
+  },
+  {
+    key: 'lecturer_privacy',
+    path: '/lecturer/privacy',
+    labelEn: 'Lecturer Privacy Policy',
+    labelSi: 'Lecturer පෞද්ගලිකත්ව ප්‍රතිපත්තිය',
+  },
+];
+
 export const ALL_LEGAL_POLICY_LINKS: Array<{
   key: LegalPolicyKey;
   path: string;
   labelEn: string;
   labelSi: string;
-}> = [...LEGAL_POLICY_LINKS, ...PUBLISHER_LEGAL_POLICY_LINKS];
+}> = [...LEGAL_POLICY_LINKS, ...PUBLISHER_LEGAL_POLICY_LINKS, ...LECTURER_LEGAL_POLICY_LINKS];

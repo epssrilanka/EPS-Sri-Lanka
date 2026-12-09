@@ -78,6 +78,7 @@ export const UBTExamSimulator: React.FC = () => {
     currentUser,
     examAttempts,
     recordExamAttempt,
+    canStartUbtExamToday,
     setActiveModal,
     setSelectedCheckoutPackage,
     setNotification,
@@ -145,15 +146,18 @@ export const UBTExamSimulator: React.FC = () => {
   );
   const [unlockedForCurrentAttempt, setUnlockedForCurrentAttempt] = useState<boolean>(true);
 
+  const isInactiveStudent = currentUser?.role === 'student' && currentUser.isActive !== true;
   const userTier: PackageTier = currentUser?.packageTier || 'free';
   const isPaidMember = Boolean(
     currentUser &&
+      currentUser.isActive === true &&
       userTier !== 'free' &&
       currentUser.packageValidUntil !== 'expired' &&
       currentUser.packageValidUntil !== 'pending'
   );
   const isPaidOrAdmin = currentUser?.role === 'admin' || isPaidMember;
   const canViewExamResults = isPaidOrAdmin || unlockedForCurrentAttempt;
+  const ubtQuota = canStartUbtExamToday();
 
   // Eagerly preload question & option images around the active question index for instant transitions
   useEffect(() => {
@@ -445,14 +449,50 @@ export const UBTExamSimulator: React.FC = () => {
   };
 
   const handleStartExamClick = (ex: UBTExam) => {
+    if (isInactiveStudent) {
+      setNotification('ඔබගේ ගිණුම Admin අනුමැතිය බලාපොරොත්තුවෙන් පවතී.');
+      return;
+    }
     if (!hasExamAccess(ex)) {
       setNotification('මෙම විභාග පත්‍රය විවෘත කිරීමට ඔබගේ පැකේජය Upgrade කරන්න.');
       setSelectedCheckoutPackage('silver');
       setActiveModal('checkout');
       return;
     }
+    const latestUbtQuota = canStartUbtExamToday();
+    if (!latestUbtQuota.allowed) {
+      setNotification(
+        `අද දින UBT විභාග සීමාව (${latestUbtQuota.max} / දිනකට) සම්පූර්ණයි. වැඩි විභාග ප්‍රමාණයක් සඳහා පැකේජය Upgrade කරන්න.`
+      );
+      setSelectedCheckoutPackage(userTier === 'free' ? 'silver' : 'gold');
+      setActiveModal('checkout');
+      return;
+    }
     setActiveExamId(ex.id);
   };
+
+  if (isInactiveStudent) {
+    return (
+      <section className="py-16 bg-slate-50 min-h-[500px]">
+        <div className="max-w-2xl mx-auto px-4">
+          <div className="bg-white rounded-2xl border border-amber-200 p-6 sm:p-8 text-center space-y-4 shadow-xs">
+            <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 mx-auto flex items-center justify-center">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div className="inline-block px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black uppercase tracking-wider">
+              Pending Admin Activation
+            </div>
+            <h2 className="text-lg sm:text-xl font-black text-slate-900">
+              UBT විභාග සඳහා Admin අනුමැතිය අවශ්‍යයි
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+              ඔබගේ ගිණුම Admin විසින් සක්‍රිය කළ පසු ඔබගේ පැකේජයට අදාළ දෛනික UBT විභාග ආරම්භ කළ හැක.
+            </p>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   // ==================== EXAM SELECTION LOBBY ====================
   if (!exam) {
@@ -466,7 +506,7 @@ export const UBTExamSimulator: React.FC = () => {
       <section className="py-16 bg-slate-50 min-h-[700px]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
           <div className="text-center max-w-3xl mx-auto space-y-3">
-            <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-full border border-blue-200">
+            <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-md border border-blue-200">
               <Laptop className="w-3.5 h-3.5 text-blue-700" />
               <span>UBT & OMR Online Exams</span>
             </div>
@@ -476,6 +516,14 @@ export const UBTExamSimulator: React.FC = () => {
             <p className="text-slate-600 text-sm">
               කොරියාවේ EPS-TOPIK UBT පරිගණක විභාග මෙන්ම PDF ප්‍රශ්න පත්‍ර + OMR Answer Sheet විභාග අත්හදා බලන්න.
             </p>
+            {currentUser?.role === 'student' && ubtQuota.max < 9999 && (
+              <div className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 bg-white border border-slate-200 px-3.5 py-1.5 rounded-lg tabular-nums">
+                <span>අද දින ඉතිරි UBT විභාග:</span>
+                <strong className={ubtQuota.allowed ? 'text-[#092B63]' : 'text-red-700'}>
+                  {ubtQuota.remaining} / {ubtQuota.max}
+                </strong>
+              </div>
+            )}
           </div>
 
           {/* Section Switcher Tabs */}
@@ -695,7 +743,7 @@ export const UBTExamSimulator: React.FC = () => {
                     <Lock className="w-8 h-8" />
                   </div>
                   <div className="space-y-2">
-                    <span className="inline-block text-[11px] font-black uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-full">
+                    <span className="inline-block text-[11px] font-black uppercase bg-emerald-100 text-emerald-800 px-3 py-1 rounded-md">
                       ✓ OMR විභාගය ({answeredCount}/{totalQs}) හා වර්ණ අන්ධතා පරීක්ෂණය (10/10) සම්පූර්ණයි
                     </span>
                     <h3 className="text-xl sm:text-2xl font-black text-slate-900 pt-1">

@@ -1,3 +1,4 @@
+import 'dotenv/config';
 process.env.DISABLE_HMR = 'true';
 process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING = 'true';
 
@@ -18,6 +19,12 @@ import {
   processPayHereNotification,
   verifyPayHerePaymentAndActivate,
 } from './functions/_shared/payhere';
+import {
+  handleGatewayAction,
+  handleGatewayBootstrap,
+  resolveRequestClaims,
+  type GatewayEnv,
+} from './functions/_shared/gateway';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1508,6 +1515,52 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  const buildGatewayEnv = (): GatewayEnv => ({
+    VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    GATEWAY_SESSION_SECRET: process.env.GATEWAY_SESSION_SECRET,
+    ADMIN_PAYMENT_SECRET: process.env.ADMIN_PAYMENT_SECRET,
+    PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+  });
+
+  app.get('/api/bootstrap', async (req, res) => {
+    try {
+      const env = buildGatewayEnv();
+      const claims = await resolveRequestClaims(req, env);
+      const result = await handleGatewayBootstrap(env, claims);
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ ok: false, error: 'Failed to load portal data' });
+    }
+  });
+
+  app.post('/api/gateway', express.json({ limit: '15mb' }), async (req, res) => {
+    try {
+      const env = buildGatewayEnv();
+      const claims = await resolveRequestClaims(req, env);
+      const body =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+        .split(',')[0]
+        .trim()
+        .toLowerCase();
+      const isHttps = req.secure || forwardedProto === 'https';
+
+      const result = await handleGatewayAction(body, env, claims, isHttps);
+      res.setHeader('Cache-Control', 'no-store');
+      if (result.setCookie) {
+        res.setHeader('Set-Cookie', result.setCookie);
+      }
+      res.status(result.status).json(result.body);
+    } catch {
+      res.status(500).json({ ok: false, error: 'Gateway request failed' });
+    }
+  });
+
   // PayHere Notify URL endpoints (/api/payhere/notify and alias /notify)
   const payHereParsers = [express.urlencoded({ extended: false }), express.json()];
   const handlePayHereNotify = async (req: express.Request, res: express.Response) => {
@@ -1585,13 +1638,19 @@ async function createApp() {
     express.json(),
     async (req: express.Request, res: express.Response) => {
     try {
+      const gwEnv = buildGatewayEnv();
+      const claims = await resolveRequestClaims(req, gwEnv);
       const authHeader = req.headers.authorization || '';
       const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
         ? authHeader.slice(7).trim()
         : '';
+      const effectiveToken =
+        claims?.role === 'admin' && claims.adminPaymentToken
+          ? claims.adminPaymentToken
+          : bearerToken;
       const rawBody =
         req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-      const result = await handleAdminPayHereMerchantApi(rawBody, bearerToken, {
+      const result = await handleAdminPayHereMerchantApi(rawBody, effectiveToken, {
         PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
         PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
         PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
@@ -3193,11 +3252,14 @@ async function createApp() {
     // Silently pre-warm Supabase study PDFs shortly after boot so even the first student click is instant (< 1s)
     setTimeout(async () => {
       try {
-        const sbUrl =
-          process.env.VITE_SUPABASE_URL || 'https://nouuxmyguxacbovetdwf.supabase.co';
-        const sbKey =
+        const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+        const sbKey = (
+          process.env.SUPABASE_SERVICE_ROLE_KEY ||
+          process.env.SUPABASE_ANON_KEY ||
           process.env.VITE_SUPABASE_ANON_KEY ||
-          'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+          ''
+        ).trim();
+        if (!sbUrl || !sbKey) return;
         const r = await fetch(
           `${sbUrl}/rest/v1/study_resources?select=pdf_url&is_active=eq.true`,
           {
@@ -3222,11 +3284,14 @@ async function createApp() {
     // Server-side 3-day payment slip auto-deletion sweep (boot + every 5 minutes)
     const sweepExpiredPaymentSlips = async () => {
       try {
-        const sbUrl =
-          process.env.VITE_SUPABASE_URL || 'https://nouuxmyguxacbovetdwf.supabase.co';
-        const sbKey =
+        const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+        const sbKey = (
+          process.env.SUPABASE_SERVICE_ROLE_KEY ||
+          process.env.SUPABASE_ANON_KEY ||
           process.env.VITE_SUPABASE_ANON_KEY ||
-          'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5vdXV4bXlndXhhY2JvdmV0ZHdmIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0ODQ2NjAsImV4cCI6MjExMDA2MDY2MH0.XF-qUNf8OUcz5IzK5YR_P80Y89JD_mU4xEaQdSHhYGs';
+          ''
+        ).trim();
+        if (!sbUrl || !sbKey) return;
         const headers = {
           apikey: sbKey,
           Authorization: `Bearer ${sbKey}`,

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
-import { supabase } from '../lib/supabase';
 import {
   PublisherDashboardPayload,
   PublisherNotification,
@@ -303,45 +302,10 @@ export const PublisherPortalPage: React.FC = () => {
     }
   }, [isPublisherLoggedIn, loadDashboard]);
 
-  // Instant Real-Time Sync: non-PII live signals + table events + Broadcast + visibility/focus + 12s poll
+  // Live Sync via gateway polling + visibility/focus refresh
   useEffect(() => {
     const pubId = dashboard?.publisher?.id;
     if (!isPublisherLoggedIn || !pubId) return;
-
-    const channel = supabase
-      .channel(`eps-publisher-live-${pubId}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publisher_live_signals', filter: `publisher_id=eq.${pubId}` },
-        () => {
-          void loadDashboard(true);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publisher_withdrawals', filter: `publisher_id=eq.${pubId}` },
-        () => {
-          void loadDashboard(true);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publisher_commissions', filter: `publisher_id=eq.${pubId}` },
-        () => {
-          void loadDashboard(true);
-        }
-      )
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'publisher_notifications', filter: `publisher_id=eq.${pubId}` },
-        () => {
-          void loadDashboard(true);
-        }
-      )
-      .on('broadcast', { event: 'publisher_sync' }, () => {
-        void loadDashboard(true);
-      })
-      .subscribe();
 
     const interval = window.setInterval(() => {
       void loadDashboard(true);
@@ -360,7 +324,6 @@ export const PublisherPortalPage: React.FC = () => {
     window.addEventListener('focus', onFocus);
 
     return () => {
-      supabase.removeChannel(channel);
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);

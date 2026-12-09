@@ -19,20 +19,25 @@ import { parsePayHereLinkOrCode } from '../utils/payhereUtils';
 import {
   Building,
   Check,
+  Copy,
   CreditCard,
   Edit,
   Eye,
   GraduationCap,
+  Link2,
   Plus,
+  Send,
   Settings,
   Trash2,
   UserCheck,
+  UserX,
   Users,
   Video,
   Wallet,
   X,
   XCircle,
 } from 'lucide-react';
+import { formatWhatsAppDirectUrl } from '../utils/chatAttachments';
 import { PaymentSlipPreviewModal } from './PaymentSlipPreviewModal';
 
 const NEXT_WITHDRAWAL_ACTION: Record<
@@ -54,6 +59,7 @@ export const AdminLecturerSection: React.FC = () => {
     lecturerWithdrawals,
     lecturerPayoutSettings,
     saveAdminLecturer,
+    acceptRejectLecturer,
     deleteAdminLecturer,
     saveAdminLecturerCourse,
     deleteAdminLecturerCourse,
@@ -65,6 +71,7 @@ export const AdminLecturerSection: React.FC = () => {
 
   const [subTab, setSubTab] = useState<'lecturers' | 'courses' | 'orders_withdrawals' | 'fees'>('lecturers');
   const [slipPreview, setSlipPreview] = useState<string | null>(null);
+  const [copiedInviteLink, setCopiedInviteLink] = useState(false);
 
   // Lecturer Modal State
   const [lecModalOpen, setLecModalOpen] = useState(false);
@@ -177,7 +184,7 @@ export const AdminLecturerSection: React.FC = () => {
       approvalStatus: lecApproval,
     });
     if (!res.ok) {
-      setLecError(res.error || 'සුරැකීම අසාර්ථකයි.');
+      setLecError(res.error || 'Failed to save lecturer profile.');
       return;
     }
     setLecModalOpen(false);
@@ -200,7 +207,7 @@ export const AdminLecturerSection: React.FC = () => {
         id: `ll_${Date.now()}_1`,
         courseId: '',
         lessonNumber: 1,
-        title: 'Lesson 01 — හැඳින්වීම',
+        title: 'Lesson 01 — Introduction',
         youtubeUrl: '',
         price: 500,
         durationText: '30 min',
@@ -287,7 +294,7 @@ export const AdminLecturerSection: React.FC = () => {
       lessons: preparedLessons,
     });
     if (!res.ok) {
-      setCError(res.error || 'පාඨමාලාව සුරැකීම අසාර්ථකයි.');
+      setCError(res.error || 'Failed to save course.');
       return;
     }
     setCourseModalOpen(false);
@@ -320,8 +327,56 @@ export const AdminLecturerSection: React.FC = () => {
     updatedAt: '',
   });
 
+  const lecturerInviteUrl = `${
+    typeof window !== 'undefined' ? window.location.origin : ''
+  }/lecturer/register`;
+
+  const handleCopyInviteLink = () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      void navigator.clipboard.writeText(lecturerInviteUrl).then(() => {
+        setCopiedInviteLink(true);
+        setTimeout(() => setCopiedInviteLink(false), 2500);
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
+      {/* Lecturer Registration Invite Link Bar */}
+      <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
+        <div className="space-y-1 min-w-0">
+          <div className="font-black text-[#092B63] flex items-center gap-1.5">
+            <Link2 className="w-4 h-4 shrink-0" />
+            <span>Lecturer Onboarding Invite Link (Share privately via WhatsApp)</span>
+          </div>
+          <div className="font-mono text-[11px] text-slate-700 bg-white border border-blue-200 rounded-lg px-3 py-1.5 truncate">
+            {lecturerInviteUrl}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleCopyInviteLink}
+            className="px-3.5 py-2 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>{copiedInviteLink ? 'Copied!' : 'Copy Invite Link'}</span>
+          </button>
+          <a
+            href={formatWhatsAppDirectUrl(
+              '',
+              `EPS Sri Lanka Lecturer Registration Form: ${lecturerInviteUrl}`
+            )}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 transition-colors"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>Share on WhatsApp</span>
+          </a>
+        </div>
+      </div>
+
       {/* Sub-navigation */}
       <div className="bg-white rounded-2xl border border-slate-200 p-2 flex flex-wrap gap-2 text-xs font-bold">
         <button
@@ -334,7 +389,7 @@ export const AdminLecturerSection: React.FC = () => {
           }`}
         >
           <GraduationCap className="w-4 h-4" />
-          <span>ගුරුවරු ({lecturers.length})</span>
+          <span>Lecturers ({lecturers.length})</span>
         </button>
 
         <button
@@ -347,7 +402,7 @@ export const AdminLecturerSection: React.FC = () => {
           }`}
         >
           <Video className="w-4 h-4" />
-          <span>ගුරු පාඨමාලා & පාඩම් ({lecturerCourses.length})</span>
+          <span>Courses &amp; Lessons ({lecturerCourses.length})</span>
         </button>
 
         <button
@@ -361,7 +416,7 @@ export const AdminLecturerSection: React.FC = () => {
         >
           <Wallet className="w-4 h-4" />
           <span>
-            ඇණවුම් & Withdrawals ({pendingSalesCount + pendingWithdrawalsCount} Pending)
+            Orders &amp; Withdrawals ({pendingSalesCount + pendingWithdrawalsCount} Pending)
           </span>
         </button>
 
@@ -375,7 +430,7 @@ export const AdminLecturerSection: React.FC = () => {
           }`}
         >
           <Settings className="w-4 h-4" />
-          <span>PayHere 4%, Service Charge & Tax</span>
+          <span>PayHere Fee, Service Charge &amp; Tax</span>
         </button>
       </div>
 
@@ -385,10 +440,10 @@ export const AdminLecturerSection: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
               <h3 className="text-base font-black text-slate-900">
-                කොරියානු භාෂා ගුරුවරුන් (Lecturers Management)
+                Lecturers Management
               </h3>
               <p className="text-xs text-slate-500">
-                ගුරුවරයාගේ නම, ඡායාරූපය, NIC (Login මුරපදය), Email, බැංකු ගිණුම සහ කොමිස් ප්‍රතිශතය මෙතැනින් පාලනය කරන්න.
+                Review lecturer registrations, verify profile photos and legal agreements, manage bank details, and configure commission shares.
               </p>
             </div>
             <button
@@ -397,19 +452,20 @@ export const AdminLecturerSection: React.FC = () => {
               className="px-4 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4 text-amber-300" />
-              <span>නව ගුරුවරයෙකු එක් කරන්න</span>
+              <span>Add New Lecturer</span>
             </button>
           </div>
 
           {lecturers.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-2xl">
-              තවමත් ගුරුවරුන් එක් කර නොමැත. "නව ගුරුවරයෙකු එක් කරන්න" ඔබා ආරම්භ කරන්න.
+              No lecturers registered yet. Share the onboarding link above or click &quot;Add New Lecturer&quot; to get started.
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {lecturers.map((l) => {
                 const photo = getSafeMediaImageUrl(l.photoUrl);
                 const lecCoursesCount = lecturerCourses.filter((c) => c.lecturerId === l.id).length;
+                const consentAccepted = Boolean(l.termsAccepted && l.privacyAccepted);
                 return (
                   <div
                     key={l.id}
@@ -431,13 +487,17 @@ export const AdminLecturerSection: React.FC = () => {
                         <div className="min-w-0">
                           <div className="font-black text-sm text-slate-900 truncate">{l.fullName}</div>
                           <div className="text-[11px] text-slate-600 truncate">{l.email}</div>
-                          <div className="text-[11px] text-slate-500">WhatsApp: {l.whatsapp}</div>
+                          <div className="text-[11px] text-slate-500">
+                            WhatsApp: {l.whatsapp} {l.nicNumber ? `· NIC: ${l.nicNumber}` : ''}
+                          </div>
                         </div>
                       </div>
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                        className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase shrink-0 ${
                           l.approvalStatus === 'pending'
                             ? 'bg-amber-100 text-amber-900'
+                            : l.approvalStatus === 'rejected'
+                            ? 'bg-rose-100 text-rose-800'
                             : l.isActive
                             ? 'bg-emerald-100 text-emerald-800'
                             : 'bg-slate-200 text-slate-700'
@@ -445,6 +505,8 @@ export const AdminLecturerSection: React.FC = () => {
                       >
                         {l.approvalStatus === 'pending'
                           ? 'Pending Approval'
+                          : l.approvalStatus === 'rejected'
+                          ? 'Rejected'
                           : l.isActive
                           ? 'Active'
                           : 'Disabled'}
@@ -453,35 +515,61 @@ export const AdminLecturerSection: React.FC = () => {
 
                     <div className="grid grid-cols-3 gap-2 bg-white border border-slate-200 rounded-xl p-2.5 text-[11px]">
                       <div>
-                        <span className="text-slate-500 block">කොමිස් %</span>
+                        <span className="text-slate-500 block">Commission</span>
                         <span className="font-black text-emerald-700">{l.commissionPercent}%</span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block">පාඨමාලා</span>
+                        <span className="text-slate-500 block">Courses</span>
                         <span className="font-black text-slate-900">{lecCoursesCount}</span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block">බැංකුව</span>
+                        <span className="text-slate-500 block">Bank</span>
                         <span className="font-bold text-slate-800 truncate block">{l.bankName || '-'}</span>
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-end gap-2">
-                      {l.approvalStatus === 'pending' && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void saveAdminLecturer({
-                              ...l,
-                              approvalStatus: 'approved',
-                              isActive: true,
-                            })
-                          }
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1 cursor-pointer"
+                    <div className="bg-white border border-slate-200 rounded-xl p-2.5 text-[11px] text-slate-600 space-y-1">
+                      <div>
+                        <span className="text-slate-500">Payout Account:</span>{' '}
+                        <strong className="text-slate-800">
+                          {l.bankBranch || '-'} · {l.bankAccountHolder || '-'} ·{' '}
+                          <span className="font-mono">{l.bankAccountNumber || '-'}</span>
+                        </strong>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500">Legal Agreements:</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            consentAccepted
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : 'bg-amber-50 text-amber-900 border border-amber-200'
+                          }`}
                         >
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>Approve</span>
-                        </button>
+                          {consentAccepted ? 'Terms & Privacy Accepted' : 'Consent Not Recorded'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {l.approvalStatus === 'pending' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void acceptRejectLecturer(l.id, 'approved')}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>Accept</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void acceptRejectLecturer(l.id, 'rejected')}
+                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <UserX className="w-3.5 h-3.5" />
+                            <span>Reject</span>
+                          </button>
+                        </>
                       )}
                       <button
                         type="button"
@@ -489,12 +577,13 @@ export const AdminLecturerSection: React.FC = () => {
                         className="px-3 py-1.5 rounded-lg bg-blue-50 text-[#092B63] border border-blue-200 font-bold flex items-center gap-1 cursor-pointer"
                       >
                         <Edit className="w-3.5 h-3.5" />
-                        <span>සංස්කරණය</span>
+                        <span>Edit</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => void deleteAdminLecturer(l.id)}
                         className="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-bold cursor-pointer"
+                        title="Delete Lecturer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -513,10 +602,10 @@ export const AdminLecturerSection: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
             <div>
               <h3 className="text-base font-black text-slate-900">
-                ගුරුවරුන්ගේ වීඩියෝ පාඨමාලා සහ පාඩම් (Real-time Sync)
+                Lecturer Video Courses &amp; Lessons (Real-time Sync)
               </h3>
               <p className="text-xs text-slate-500">
-                YouTube පාඩම් ලැයිස්තුව, තනි පාඩම් මිල, සම්පූර්ණ පැකේජ මිල සහ PayHere Links/Codes මෙහි එක් කරන්න.
+                Manage YouTube lesson lists, single-lesson pricing, full-course package pricing, and PayHere links or codes.
               </p>
             </div>
             <button
@@ -526,15 +615,15 @@ export const AdminLecturerSection: React.FC = () => {
               className="px-4 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4 text-amber-300" />
-              <span>නව පාඨමාලාවක් එක් කරන්න</span>
+              <span>Add New Course</span>
             </button>
           </div>
 
           {lecturerCourses.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-2xl">
               {lecturers.length === 0
-                ? 'පළමුව "ගුරුවරු" ටැබ් එකෙන් ගුරුවරයෙකු එක් කරන්න.'
-                : 'තවමත් ගුරු පාඨමාලා එක් කර නොමැත.'}
+                ? 'Please add or approve a lecturer in the Lecturers tab first.'
+                : 'No lecturer courses have been added yet.'}
             </div>
           ) : (
             <div className="space-y-4">
@@ -549,7 +638,7 @@ export const AdminLecturerSection: React.FC = () => {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-black text-sm text-slate-900">{c.title}</span>
                         <span className="px-2 py-0.5 rounded-md bg-blue-100 text-[#092B63] text-[10px] font-black">
-                          ගුරුවරයා: {lec?.fullName || 'Unknown'}
+                          Lecturer: {lec?.fullName || 'Unknown'}
                         </span>
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
@@ -560,9 +649,9 @@ export const AdminLecturerSection: React.FC = () => {
                         </span>
                       </div>
                       <div className="text-slate-600 flex flex-wrap gap-3">
-                        <span>පැකේජ මිල: <strong>{formatLkrCurrency(c.packagePrice)}</strong></span>
-                        <span>පාඩම් ගණන: <strong>{c.lessons.length}</strong></span>
-                        <span>තනි පාඩම් විකිණීම: <strong>{c.allowSingleLessonPurchase ? 'ඔව්' : 'නැත'}</strong></span>
+                        <span>Package Price: <strong>{formatLkrCurrency(c.packagePrice)}</strong></span>
+                        <span>Lessons: <strong>{c.lessons.length}</strong></span>
+                        <span>Single Lesson Sales: <strong>{c.allowSingleLessonPurchase ? 'Enabled' : 'Disabled'}</strong></span>
                         {c.payhereCode && <span className="font-mono text-indigo-700">PayHere: {c.payhereCode}</span>}
                       </div>
                     </div>
@@ -574,12 +663,13 @@ export const AdminLecturerSection: React.FC = () => {
                         className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-blue-50 text-[#092B63] font-bold flex items-center gap-1 cursor-pointer"
                       >
                         <Edit className="w-3.5 h-3.5" />
-                        <span>සංස්කරණය & පාඩම්</span>
+                        <span>Edit &amp; Lessons</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => void deleteAdminLecturerCourse(c.id)}
                         className="p-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 cursor-pointer"
+                        title="Delete Course"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -599,10 +689,10 @@ export const AdminLecturerSection: React.FC = () => {
           <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-4">
             <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
               <CreditCard className="w-5 h-5 text-[#092B63]" />
-              <span>වීඩියෝ පාඨමාලා ඇණවුම් ({lecturerSales.length})</span>
+              <span>Video Course Orders ({lecturerSales.length})</span>
             </h3>
             {lecturerSales.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">ඇණවුම් කිසිවක් නොමැත.</div>
+              <div className="p-8 text-center text-xs text-slate-500">No course orders recorded yet.</div>
             ) : (
               <div className="space-y-3">
                 {lecturerSales.map((s) => {
@@ -621,10 +711,10 @@ export const AdminLecturerSection: React.FC = () => {
                           <span className="text-slate-500 font-mono">{s.orderId}</span>
                         </div>
                         <div className="text-slate-600 flex flex-wrap gap-3">
-                          <span>ගුරුවරයා: <strong>{lec?.fullName || s.lecturerId}</strong></span>
-                          <span>ගෙවීම: <strong className="uppercase">{s.paymentMethod}</strong> ({formatLkrCurrency(s.grossAmount)})</span>
+                          <span>Lecturer: <strong>{lec?.fullName || s.lecturerId}</strong></span>
+                          <span>Method: <strong className="uppercase">{s.paymentMethod}</strong> ({formatLkrCurrency(s.grossAmount)})</span>
                           <span>PayHere 4% Fee: <strong className="text-rose-700">{formatLkrCurrency(s.payhereFeeAmount)}</strong></span>
-                          <span>ගුරු බැර: <strong className="text-emerald-700">{formatLkrCurrency(s.lecturerEarningAmount)}</strong></span>
+                          <span>Lecturer Credit: <strong className="text-emerald-700">{formatLkrCurrency(s.lecturerEarningAmount)}</strong></span>
                         </div>
                       </div>
 
@@ -647,7 +737,7 @@ export const AdminLecturerSection: React.FC = () => {
                               className="px-3.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1 cursor-pointer"
                             >
                               <Check className="w-3.5 h-3.5" />
-                              <span>Approve & Credit</span>
+                              <span>Approve &amp; Credit</span>
                             </button>
                             <button
                               type="button"
@@ -681,10 +771,10 @@ export const AdminLecturerSection: React.FC = () => {
           <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-4">
             <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
               <Users className="w-5 h-5 text-amber-600" />
-              <span>ගුරු මුදල් ආපසු ගැනීමේ ඉල්ලීම් ({lecturerWithdrawals.length})</span>
+              <span>Lecturer Withdrawal Requests ({lecturerWithdrawals.length})</span>
             </h3>
             {lecturerWithdrawals.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">ඉල්ලීම් කිසිවක් නොමැත.</div>
+              <div className="p-8 text-center text-xs text-slate-500">No withdrawal requests submitted yet.</div>
             ) : (
               <div className="space-y-3">
                 {lecturerWithdrawals.map((w) => {
@@ -697,13 +787,13 @@ export const AdminLecturerSection: React.FC = () => {
                       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                         <div className="space-y-1">
                           <div className="font-black text-sm text-slate-900">
-                            {w.lecturerName || w.lecturerId} · ශුද්ධ ගෙවීම: {formatLkrCurrency(w.netPayoutAmount)}
+                            {w.lecturerName || w.lecturerId} · Net Payout: {formatLkrCurrency(w.netPayoutAmount)}
                           </div>
                           <div className="text-slate-600">
                             Gross {formatLkrCurrency(w.grossAmount)} · Service -{formatLkrCurrency(w.serviceFeeAmount)} · Tax -{formatLkrCurrency(w.taxAmount)}
                           </div>
                           <div className="text-[11px] text-slate-600">
-                            බැංකුව: <strong>{w.bankName}</strong> ({w.bankBranch}) · {w.bankAccountHolder} ·{' '}
+                            Bank: <strong>{w.bankName}</strong> ({w.bankBranch}) · {w.bankAccountHolder} ·{' '}
                             <span className="font-mono font-bold">{w.bankAccountNumber}</span>
                           </div>
                         </div>
@@ -754,10 +844,10 @@ export const AdminLecturerSection: React.FC = () => {
         <form onSubmit={handleSaveFees} className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 space-y-5 text-xs">
           <div className="border-b border-slate-100 pb-4">
             <h3 className="text-base font-black text-slate-900">
-              PayHere Gateway %, Service Charge සහ Tax ගාස්තු සැකසුම්
+              PayHere Gateway %, Service Charge &amp; Tax Settings
             </h3>
             <p className="text-slate-500 mt-0.5">
-              සිසුවෙකු PayHere හරහා ගෙවන විට කැපෙන 4% ගාස්තුව හා ගුරුවරයා මුදල් ආපසු ගැනීමේදී අඩු වන Service Charge / Tax අගයන් මෙහි පාලනය කරන්න.
+              Configure the PayHere gateway fee deducted on online course sales along with the withdrawal Service Charge and Tax settings.
             </p>
           </div>
 
@@ -773,7 +863,7 @@ export const AdminLecturerSection: React.FC = () => {
                 onChange={(e) => setPhFeePct(Number(e.target.value))}
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
               />
-              <p className="text-[11px] text-slate-500">සාමාන්‍යයෙන් 4% වේ. ගුරු කොමිස් ගණනයට පෙර අඩු වේ.</p>
+              <p className="text-[11px] text-slate-500">Typically 4%. Deducted prior to computing lecturer commission share.</p>
             </div>
 
             <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
@@ -796,7 +886,7 @@ export const AdminLecturerSection: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
                 />
               </div>
-              <p className="text-[11px] text-slate-500">මුදල් ආපසු ගැනීමේදී අඩු වන සේවා ගාස්තුව.</p>
+              <p className="text-[11px] text-slate-500">Service charge applied when processing a bank withdrawal.</p>
             </div>
 
             <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
@@ -819,23 +909,23 @@ export const AdminLecturerSection: React.FC = () => {
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
                 />
               </div>
-              <p className="text-[11px] text-slate-500">මුදල් ආපසු ගැනීමේදී අඩු වන බදු ගාස්තුව.</p>
+              <p className="text-[11px] text-slate-500">Tax deduction applied when processing a bank withdrawal.</p>
             </div>
           </div>
 
           {/* Live Math Simulator */}
           <div className="p-4 rounded-2xl bg-blue-50 border border-blue-200 space-y-1.5">
             <div className="font-black text-[#092B63]">
-              සජීවී ගණනය කිරීමේ උදාහරණය (රු. 10,000 PayHere විකුණුමක් & 70% කොමිස්):
+              Live Calculation Preview (LKR 10,000 PayHere Sale at 70% Commission):
             </div>
             <div className="text-slate-700 flex flex-wrap gap-x-5 gap-y-1 tabular-nums">
               <span>PayHere {phFeePct}%: <strong>- {formatLkrCurrency(sampleSale.payhereFeeAmount)}</strong></span>
-              <span>ශුද්ධ ඉතිරිය: <strong>{formatLkrCurrency(sampleSale.netAfterGateway)}</strong></span>
-              <span>ගුරු Main Balance (70%): <strong>{formatLkrCurrency(sampleSale.lecturerEarningAmount)}</strong></span>
+              <span>Net After Gateway: <strong>{formatLkrCurrency(sampleSale.netAfterGateway)}</strong></span>
+              <span>Lecturer Main Balance (70%): <strong>{formatLkrCurrency(sampleSale.lecturerEarningAmount)}</strong></span>
               <span>Service: <strong className="text-rose-700">- {formatLkrCurrency(sampleWithdraw.serviceFeeAmount)}</strong></span>
               <span>Tax: <strong className="text-rose-700">- {formatLkrCurrency(sampleWithdraw.taxAmount)}</strong></span>
               <span className="text-emerald-700 font-black">
-                ගුරුවරයාගේ බැංකු ගිණුමට: {formatLkrCurrency(sampleWithdraw.netPayoutAmount)}
+                Net Bank Payout: {formatLkrCurrency(sampleWithdraw.netPayoutAmount)}
               </span>
             </div>
           </div>
@@ -844,7 +934,7 @@ export const AdminLecturerSection: React.FC = () => {
             type="submit"
             className="px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-black cursor-pointer"
           >
-            ගාස්තු සහ බදු සැකසුම් සුරකින්න
+            Save Fee &amp; Tax Settings
           </button>
         </form>
       )}
@@ -855,7 +945,7 @@ export const AdminLecturerSection: React.FC = () => {
           <div className="w-full max-w-2xl bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-6">
             <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between">
               <h3 className="font-black text-base">
-                {editingLecId ? 'ගුරු තොරතුරු සංස්කරණය' : 'නව ගුරුවරයෙකු එක් කරන්න'}
+                {editingLecId ? 'Edit Lecturer Profile' : 'Add New Lecturer'}
               </h3>
               <button
                 type="button"
@@ -874,7 +964,7 @@ export const AdminLecturerSection: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Full Name *</label>
                   <input
                     type="text"
                     required
@@ -904,7 +994,7 @@ export const AdminLecturerSection: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">WhatsApp අංකය *</label>
+                  <label className="block font-bold text-slate-700 mb-1">WhatsApp Number *</label>
                   <input
                     type="text"
                     required
@@ -914,7 +1004,7 @@ export const AdminLecturerSection: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">කොමිස් ප්‍රතිශතය (%)</label>
+                  <label className="block font-bold text-slate-700 mb-1">Commission Percentage (%)</label>
                   <input
                     type="number"
                     min={1}
@@ -926,7 +1016,7 @@ export const AdminLecturerSection: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">ඡායාරූප සබැඳිය (Photo URL)</label>
+                  <label className="block font-bold text-slate-700 mb-1">Photo URL</label>
                   <input
                     type="url"
                     value={lecPhoto}
@@ -938,7 +1028,7 @@ export const AdminLecturerSection: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">හැඳින්වීම (Bio)</label>
+                <label className="block font-bold text-slate-700 mb-1">Bio &amp; Qualifications</label>
                 <textarea
                   rows={2}
                   value={lecBio}
@@ -950,7 +1040,7 @@ export const AdminLecturerSection: React.FC = () => {
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
                 <div className="font-bold text-slate-800 flex items-center gap-1.5">
                   <Building className="w-4 h-4 text-[#092B63]" />
-                  <span>බැංකු ගිණුම් විස්තර</span>
+                  <span>Bank Account Details</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <input
@@ -990,7 +1080,7 @@ export const AdminLecturerSection: React.FC = () => {
                   checked={lecActive}
                   onChange={(e) => setLecActive(e.target.checked)}
                 />
-                <span>මෙම ගුරු ගිණුම සක්‍රියව තබන්න (Active)</span>
+                <span>Keep this lecturer account active</span>
               </label>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
@@ -999,13 +1089,13 @@ export const AdminLecturerSection: React.FC = () => {
                   onClick={() => setLecModalOpen(false)}
                   className="px-4 py-2 rounded-xl text-slate-600 font-bold cursor-pointer"
                 >
-                  අවලංගු කරන්න
+                  Cancel
                 </button>
                 <button
                   type="submit"
                   className="px-5 py-2.5 rounded-xl bg-[#092B63] text-white font-black cursor-pointer"
                 >
-                  සුරකින්න
+                  Save Lecturer
                 </button>
               </div>
             </form>
@@ -1019,7 +1109,7 @@ export const AdminLecturerSection: React.FC = () => {
           <div className="w-full max-w-4xl bg-white rounded-3xl border border-slate-200 shadow-2xl overflow-hidden my-6">
             <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between">
               <h3 className="font-black text-base">
-                {editingCourseId ? 'පාඨමාලාව සහ පාඩම් සංස්කරණය' : 'නව ගුරු වීඩියෝ පාඨමාලාවක් එක් කරන්න'}
+                {editingCourseId ? 'Edit Course & Lessons' : 'Add New Lecturer Video Course'}
               </h3>
               <button
                 type="button"
@@ -1039,7 +1129,7 @@ export const AdminLecturerSection: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">ගුරුවරයා තෝරන්න *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Select Lecturer *</label>
                   <select
                     required
                     value={cLecturerId}
@@ -1054,18 +1144,18 @@ export const AdminLecturerSection: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">පාඨමාලා නාමය *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Course Title *</label>
                   <input
                     type="text"
                     required
                     value={cTitle}
                     onChange={(e) => setCTitle(e.target.value)}
-                    placeholder="උදා: EPS-TOPIK 2026 සම්පූර්ණ ව්‍යාකරණ පාඨමාලාව"
+                    placeholder="e.g., EPS-TOPIK 2026 Complete Grammar Course"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">කොරියානු නාමය (විකල්ප)</label>
+                  <label className="block font-bold text-slate-700 mb-1">Korean Title (Optional)</label>
                   <input
                     type="text"
                     value={cKoreanTitle}
@@ -1074,7 +1164,7 @@ export const AdminLecturerSection: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ පැකේජ මිල (LKR) *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Full Course Package Price (LKR) *</label>
                   <input
                     type="number"
                     min={0}
@@ -1086,13 +1176,13 @@ export const AdminLecturerSection: React.FC = () => {
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block font-bold text-slate-700 mb-1">
-                    සම්පූර්ණ පැකේජය සඳහා PayHere Link හෝ PayHere Code (Snippet)
+                    PayHere Link or Embed Code for Full Package
                   </label>
                   <textarea
                     rows={2}
                     value={cPayhereInput}
                     onChange={(e) => setCPayhereInput(e.target.value)}
-                    placeholder="https://sandbox.payhere.lk/pay/... හෝ PayHere Embed Code ඇතුළත් කරන්න"
+                    placeholder="https://sandbox.payhere.lk/pay/... or PayHere embed snippet"
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]"
                   />
                 </div>
@@ -1106,7 +1196,7 @@ export const AdminLecturerSection: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Thumbnail Image URL (විකල්ප)</label>
+                  <label className="block font-bold text-slate-700 mb-1">Thumbnail Image URL (Optional)</label>
                   <input
                     type="url"
                     value={cThumb}
@@ -1115,7 +1205,7 @@ export const AdminLecturerSection: React.FC = () => {
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block font-bold text-slate-700 mb-1">විස්තරය *</label>
+                  <label className="block font-bold text-slate-700 mb-1">Description *</label>
                   <textarea
                     rows={2}
                     required
@@ -1133,7 +1223,7 @@ export const AdminLecturerSection: React.FC = () => {
                     checked={cAllowSingle}
                     onChange={(e) => setCAllowSingle(e.target.checked)}
                   />
-                  <span>තනි පාඩම් වශයෙන්ද මිලදී ගැනීමට ඉඩ දෙන්න (Single Lesson Purchase)</span>
+                  <span>Allow single-lesson purchases</span>
                 </label>
                 <label className="flex items-center gap-2 font-bold text-emerald-800 cursor-pointer">
                   <input
@@ -1141,21 +1231,21 @@ export const AdminLecturerSection: React.FC = () => {
                     checked={cActive}
                     onChange={(e) => setCActive(e.target.checked)}
                   />
-                  <span>ප්‍රකාශිතයි (Active / Published)</span>
+                  <span>Active / Published</span>
                 </label>
               </div>
 
               {/* Lessons Builder */}
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="font-black text-slate-900">වීඩියෝ පාඩම් ලැයිස්තුව ({cLessons.length})</span>
+                  <span className="font-black text-slate-900">Video Lessons List ({cLessons.length})</span>
                   <button
                     type="button"
                     onClick={handleAddLessonRow}
                     className="px-3 py-1.5 rounded-lg bg-[#092B63] text-white font-bold flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>පාඩමක් එක් කරන්න</span>
+                    <span>Add Lesson</span>
                   </button>
                 </div>
 
@@ -1180,7 +1270,7 @@ export const AdminLecturerSection: React.FC = () => {
                         required
                         value={lesson.title}
                         onChange={(e) => handleUpdateLessonField(idx, { title: e.target.value })}
-                        placeholder="පාඩමේ නම *"
+                        placeholder="Lesson Title *"
                         className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
                       />
                       <input
@@ -1190,7 +1280,7 @@ export const AdminLecturerSection: React.FC = () => {
                         onChange={(e) =>
                           handleUpdateLessonField(idx, { price: Number(e.target.value) })
                         }
-                        placeholder="තනි මිල LKR"
+                        placeholder="Single Price LKR"
                         className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
                       />
                       <input
@@ -1199,7 +1289,7 @@ export const AdminLecturerSection: React.FC = () => {
                         onChange={(e) =>
                           handleUpdateLessonField(idx, { durationText: e.target.value })
                         }
-                        placeholder="කාලය (30m)"
+                        placeholder="Duration (30m)"
                         className="px-2.5 py-1.5 rounded-lg border border-slate-300"
                       />
                     </div>
@@ -1223,7 +1313,7 @@ export const AdminLecturerSection: React.FC = () => {
                             payhereCode: e.target.value,
                           })
                         }
-                        placeholder="තනි පාඩම සඳහා PayHere Link / Code"
+                        placeholder="PayHere Link / Code for Single Lesson"
                         className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-[11px]"
                       />
                     </div>
@@ -1257,7 +1347,7 @@ export const AdminLecturerSection: React.FC = () => {
                         }
                         className="text-rose-600 hover:underline font-bold cursor-pointer"
                       >
-                        ඉවත් කරන්න
+                        Remove
                       </button>
                     </div>
                   </div>
@@ -1270,13 +1360,13 @@ export const AdminLecturerSection: React.FC = () => {
                   onClick={() => setCourseModalOpen(false)}
                   className="px-4 py-2 rounded-xl text-slate-600 font-bold cursor-pointer"
                 >
-                  අවලංගු කරන්න
+                  Cancel
                 </button>
                 <button
                   type="submit"
                   className="px-5 py-2.5 rounded-xl bg-[#092B63] text-white font-black cursor-pointer"
                 >
-                  පාඨමාලාව සහ පාඩම් සුරකින්න (Live Sync)
+                  Save Course &amp; Lessons (Live Sync)
                 </button>
               </div>
             </form>

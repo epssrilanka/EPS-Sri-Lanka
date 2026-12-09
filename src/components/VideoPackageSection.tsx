@@ -1839,6 +1839,25 @@ export const VideoPackageSection: React.FC = () => {
     );
   }
 
+  if (currentUser?.isActive !== true) {
+    return (
+      <div className="bg-white rounded-2xl border border-amber-200 p-6 sm:p-8 text-center space-y-4 shadow-xs">
+        <div className="w-12 h-12 rounded-xl bg-amber-50 border border-amber-200 text-amber-700 mx-auto flex items-center justify-center">
+          <Lock className="w-6 h-6" />
+        </div>
+        <div className="inline-block px-2.5 py-1 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black uppercase tracking-wider">
+          Pending Admin Activation
+        </div>
+        <h2 className="text-lg sm:text-xl font-black text-slate-900">
+          වීඩියෝ පාඨමාලා විවෘත කිරීමට Admin අනුමැතිය අවශ්‍යයි
+        </h2>
+        <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
+          ඔබගේ ගිණුම Admin විසින් සක්‍රිය කළ පසු වීඩියෝ පාඨමාලා මිලදී ගැනීම හා නැරඹීම සිදු කළ හැක.
+        </p>
+      </div>
+    );
+  }
+
   const tierPricingList: { tier: PackageTier; label: string; price: number }[] = [
     { tier: 'free', label: 'නොමිලේ (Free)', price: VIDEO_COURSE_PRICES.free },
     { tier: 'silver', label: 'Silver සිසුන්', price: VIDEO_COURSE_PRICES.silver },
@@ -1871,12 +1890,12 @@ export const VideoPackageSection: React.FC = () => {
                 පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලා (Video Categories)
               </h2>
               {hasVideoPackageAccess ? (
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-black flex items-center gap-1">
+                <span className="px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-black flex items-center gap-1">
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span>Lifetime Active</span>
                 </span>
               ) : (
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[11px] font-black">
+                <span className="px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black">
                   වෙනම Lifetime පැකේජයකි · රු. {studentVideoPrice.toLocaleString()}
                 </span>
               )}
@@ -1907,7 +1926,7 @@ export const VideoPackageSection: React.FC = () => {
         <div className="bg-white rounded-2xl border border-amber-200 p-4 sm:p-8 space-y-6 shadow-xs">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-3 max-w-2xl">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-xs font-black">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-xs font-black">
                 <Lock className="w-3.5 h-3.5 text-amber-600" />
                 <span>වෙනම මිලදී ගත යුතු Life Time වීඩියෝ පැකේජය</span>
               </div>

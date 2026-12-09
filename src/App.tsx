@@ -67,7 +67,9 @@ const MainContent: React.FC = () => {
     activeView === 'privacy' ||
     activeView === 'refund' ||
     activeView === 'publisher_terms' ||
-    activeView === 'publisher_privacy';
+    activeView === 'publisher_privacy' ||
+    activeView === 'lecturer_terms' ||
+    activeView === 'lecturer_privacy';
   const isThankYouView = activeView === 'thankyou';
   const isPublisherView =
     activeView === 'publisher' ||
@@ -75,7 +77,10 @@ const MainContent: React.FC = () => {
     activeView === 'publisher_terms' ||
     activeView === 'publisher_privacy';
   const isLecturerView =
-    activeView === 'lecturer' || activeView === 'lecturer_register';
+    activeView === 'lecturer' ||
+    activeView === 'lecturer_register' ||
+    activeView === 'lecturer_terms' ||
+    activeView === 'lecturer_privacy';
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">

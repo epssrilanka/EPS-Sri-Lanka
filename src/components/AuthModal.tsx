@@ -297,9 +297,9 @@ export const AuthModal: React.FC = () => {
               </div>
 
               <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl text-[11px] text-amber-900 leading-relaxed">
-                <span className="font-bold">⭐ ඔබට Premium හෝ Silver/Gold පැකේජයක් අවශ්‍යද?</span>
+                <span className="font-bold">⭐ Admin අනුමැතිය හා පැකේජ සක්‍රිය කිරීම:</span>
                 <p className="mt-1">
-                  පැකේජයක් ලබා ගැනීමට ගෙවීම් පියවර වෙත කෙලින්ම පිවිසිය හැක.
+                  ලියාපදිංචි වූ පසු Admin විසින් ඔබගේ ගිණුම සක්‍රිය කළ විට අධ්‍යයන පහසුකම් විවෘත වේ. Silver, Gold හෝ Premium පැකේජයක් මිලදී ගැනීමට කෙලින්ම ගෙවීම් පිටුවට පිවිසිය හැක.
                 </p>
                 <button
                   type="button"

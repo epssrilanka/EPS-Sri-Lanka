@@ -174,6 +174,7 @@ export const AdminPanel: React.FC = () => {
     updateStudentUser,
     deleteStudentUser,
     upgradeStudentPackage,
+    toggleStudentActivation,
     studentHasVideoAccess,
     grantStudentVideoAccess,
     setViewingSlipUrl,
@@ -4000,6 +4001,15 @@ export const AdminPanel: React.FC = () => {
                       >
                         {u.packageTier} Package
                       </span>
+                      <span
+                        className={`text-[10px] uppercase font-black px-2 py-0.5 rounded-md border ${
+                          u.isActive === true
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
+                        }`}
+                      >
+                        {u.isActive === true ? 'Active' : 'Pending Approval'}
+                      </span>
                       {hasVid && (
                         <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded">
                           60 Videos: Lifetime ✓
@@ -4032,6 +4042,20 @@ export const AdminPanel: React.FC = () => {
 
                   {/* Actions for Student */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {u.role === 'student' && (
+                      <button
+                        type="button"
+                        onClick={() => void toggleStudentActivation(u.id, !(u.isActive === true))}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                          u.isActive === true
+                            ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-200'
+                            : 'text-white bg-emerald-600 hover:bg-emerald-700 border-emerald-600'
+                        }`}
+                      >
+                        {u.isActive === true ? 'Deactivate' : 'Activate Account'}
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => grantStudentVideoAccess(u.id, !hasVid)}
