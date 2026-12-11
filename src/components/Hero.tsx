@@ -42,7 +42,7 @@ export const Hero: React.FC = () => {
             </h1>
 
             <p className="text-base sm:text-lg text-slate-600 max-w-2xl font-normal leading-relaxed">
-              EPS-TOPIK විභාගය ඉහළින්ම සමත් වීමට අවශ්‍ය නිල සම්මත පොත් 2ක PDF (නොමිලේ), සම්පූර්ණ ශබ්ද පැකේජය, දිනපතා කොරියානු-සිංහල ඩික්ෂනරිය, ප්‍රශ්න 2,000+ බැංකුව සහ සැබෑ විභාග පරිගණක රටාවට සමීප UBT Online Exams 100+ එකම තැනකින් ලබාගන්න.
+              EPS-TOPIK විභාගය ඉහළින්ම සමත් වීමට අවශ්‍ය නිල සම්මත පොත් 2ක PDF (ඔන්ලයින් නොමිලේ කියවීම), සම්පූර්ණ ශබ්ද පැකේජය, දිනපතා කොරියානු-සිංහල ඩික්ෂනරිය, ප්‍රශ්න 2,000+ බැංකුව සහ සැබෑ විභාග පරිගණක රටාවට සමීප UBT Online Exams 100+ එකම තැනකින් ලබාගන්න.
             </p>
 
             {/* CTAs */}
@@ -82,11 +82,11 @@ export const Hero: React.FC = () => {
             <div className="pt-4 flex flex-wrap items-center gap-6 text-xs font-semibold text-slate-500">
               <div className="flex items-center gap-1.5 text-slate-700">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>පොත් දෙකේ PDF නොමිලේ Download</span>
+                <span>පොත් දෙකේ PDF ඔන්ලයින් නොමිලේ</span>
               </div>
               <div className="flex items-center gap-1.5 text-slate-700">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                <span>නොමිලේ Audio Pack (MP3)</span>
+                <span>Audio Pack දිනපතා සවන්දීම</span>
               </div>
               <div className="flex items-center gap-1.5 text-slate-700">
                 <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -168,7 +168,7 @@ export const Hero: React.FC = () => {
                   <BookMarked className="w-4 h-4 text-blue-700 shrink-0" />
                   <div>
                     <div className="font-bold text-slate-800 text-[11px] group-hover:text-blue-900">පොත් 1 & 2 PDF</div>
-                    <div className="text-[10px] text-emerald-700 font-semibold">නොමිලේ Download</div>
+                    <div className="text-[10px] text-emerald-700 font-semibold">ඔන්ලයින් නොමිලේ කියවන්න</div>
                   </div>
                 </button>
 
@@ -180,7 +180,7 @@ export const Hero: React.FC = () => {
                   <Search className="w-4 h-4 text-amber-700 shrink-0" />
                   <div>
                     <div className="font-bold text-slate-800 text-[11px] group-hover:text-amber-900">දිනපතා ඩික්ෂනරි</div>
-                    <div className="text-[10px] text-slate-600 font-medium">දවසට වචන 20ක් Free</div>
+                    <div className="text-[10px] text-slate-600 font-medium">දවසට වචන 50ක් Free</div>
                   </div>
                 </button>
               </div>

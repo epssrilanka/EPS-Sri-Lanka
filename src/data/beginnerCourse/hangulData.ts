@@ -692,7 +692,7 @@ export const SELECTABLE_BATCHEEM_OPTIONS = [
 
 export interface BeginnerQuizQuestion {
   id: string;
-  moduleId: 'hangul' | 'time' | 'grammar' | 'culture';
+  moduleId: 'hangul' | 'time' | 'grammar' | 'culture' | 'chapter1' | 'chapter2' | 'chapter3' | 'chapter4' | 'chapter5';
   promptSi: string;
   promptKo?: string;
   audioText?: string;

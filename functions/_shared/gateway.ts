@@ -30,7 +30,14 @@ function readRuntimeEnv(key: string): string {
 
 const SESSION_COOKIE_NAME = 'eps_gw_session';
 const SESSION_TTL_SECONDS = 72 * 60 * 60;
-const EPHEMERAL_FALLBACK_SECRET_BYTES = globalThis.crypto.getRandomValues(new Uint8Array(32));
+let ephemeralFallbackSecretBytes: Uint8Array | null = null;
+
+function getEphemeralFallbackSecretBytes(): Uint8Array {
+  if (!ephemeralFallbackSecretBytes) {
+    ephemeralFallbackSecretBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  }
+  return ephemeralFallbackSecretBytes;
+}
 
 function getSupabaseConfig(env: GatewayEnv = {}) {
   const sbUrl = (
@@ -50,7 +57,7 @@ function getSupabaseConfig(env: GatewayEnv = {}) {
   return { sbUrl, sbKey };
 }
 
-function getSigningSecretBytes(env: GatewayEnv = {}): Uint8Array {
+async function resolveSigningSecretBytes(env: GatewayEnv = {}): Promise<Uint8Array> {
   const raw = (
     env.GATEWAY_SESSION_SECRET ||
     env.ADMIN_PAYMENT_SECRET ||
@@ -62,7 +69,22 @@ function getSigningSecretBytes(env: GatewayEnv = {}): Uint8Array {
   if (raw.length >= 16) {
     return new TextEncoder().encode(raw);
   }
-  return EPHEMERAL_FALLBACK_SECRET_BYTES;
+  const derivedSeed = (
+    env.SUPABASE_SERVICE_ROLE_KEY ||
+    readRuntimeEnv('SUPABASE_SERVICE_ROLE_KEY') ||
+    env.SUPABASE_ANON_KEY ||
+    env.VITE_SUPABASE_ANON_KEY ||
+    readRuntimeEnv('SUPABASE_ANON_KEY') ||
+    readRuntimeEnv('VITE_SUPABASE_ANON_KEY')
+  ).trim();
+  if (derivedSeed.length >= 16) {
+    const digest = await globalThis.crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`eps-sri-lanka-gw-session-v1:${derivedSeed}`) as unknown as BufferSource
+    );
+    return new Uint8Array(digest);
+  }
+  return getEphemeralFallbackSecretBytes();
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -103,7 +125,7 @@ export async function signGatewayToken(
     exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SECONDS,
   };
   const payloadB64 = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(fullClaims)));
-  const key = await importHmacKey(getSigningSecretBytes(env));
+  const key = await importHmacKey(await resolveSigningSecretBytes(env));
   const sigBuf = await globalThis.crypto.subtle.sign(
     'HMAC',
     key,
@@ -123,7 +145,7 @@ export async function verifyGatewayToken(
   const [payloadB64, sigB64] = parts;
   if (!payloadB64 || !sigB64) return null;
   try {
-    const key = await importHmacKey(getSigningSecretBytes(env));
+    const key = await importHmacKey(await resolveSigningSecretBytes(env));
     const sigBytes = base64UrlToBytes(sigB64);
     const valid = await globalThis.crypto.subtle.verify(
       'HMAC',
@@ -169,28 +191,33 @@ export async function resolveRequestClaims(
   const authStr = Array.isArray(authHeader) ? authHeader[0] : String(authHeader);
   const bearer = authStr.toLowerCase().startsWith('bearer ') ? authStr.slice(7).trim() : '';
 
+  const customHeader =
+    (typeof req.get === 'function'
+      ? req.get('x-eps-gateway-token')
+      : req.headers?.['x-eps-gateway-token']) || '';
+  const customToken = (Array.isArray(customHeader) ? customHeader[0] : String(customHeader)).trim();
+
   const cookieHeader =
     (typeof req.get === 'function' ? req.get('cookie') : req.headers?.cookie) || '';
   const cookieStr = Array.isArray(cookieHeader) ? cookieHeader[0] : String(cookieHeader);
   const cookieToken = extractCookieValue(cookieStr, SESSION_COOKIE_NAME);
 
-  if (bearer) {
-    const fromBearer = await verifyGatewayToken(bearer, env);
-    if (fromBearer) return fromBearer;
-  }
-  if (cookieToken) {
-    const fromCookie = await verifyGatewayToken(cookieToken, env);
-    if (fromCookie) return fromCookie;
+  for (const candidate of [bearer, customToken, cookieToken]) {
+    if (!candidate) continue;
+    const verified = await verifyGatewayToken(candidate, env);
+    if (verified) return verified;
   }
   return null;
 }
 
 export function buildSessionSetCookieHeader(token: string | null, isHttps: boolean): string {
-  const secureFlag = isHttps ? '; Secure' : '';
+  const policyAttrs = isHttps
+    ? 'HttpOnly; SameSite=None; Secure; Partitioned'
+    : 'HttpOnly; SameSite=Lax';
   if (!token) {
-    return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureFlag}`;
+    return `${SESSION_COOKIE_NAME}=; Path=/; ${policyAttrs}; Max-Age=0`;
   }
-  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}${secureFlag}`;
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; ${policyAttrs}; Max-Age=${SESSION_TTL_SECONDS}`;
 }
 
 // ==================== SUPABASE SERVER HTTP HELPERS ====================
@@ -445,8 +472,21 @@ function sanitizeLecturerPublicRow(row: Record<string, unknown>) {
     id: row.id,
     fullName: row.full_name || '',
     photoUrl: row.photo_url || undefined,
+    coverBannerUrl: row.cover_banner_url || undefined,
+    qualification: row.qualification || undefined,
+    subject: row.subject || undefined,
+    batchYear: row.batch_year || undefined,
     bio: row.bio || undefined,
     commissionPercent: Number(row.commission_percent ?? 70),
+    fullYearPackageEnabled: Boolean(row.full_year_package_enabled),
+    fullYearPackageTitle: row.full_year_package_title || undefined,
+    fullYearPackagePrice: Number(row.full_year_package_price ?? 0),
+    fullYearPackageValidityDays:
+      row.full_year_package_validity_days !== undefined && row.full_year_package_validity_days !== null
+        ? Number(row.full_year_package_validity_days)
+        : -1,
+    fullYearPackagePayhereUrl: row.full_year_package_payhere_url || undefined,
+    fullYearPackagePayhereCode: row.full_year_package_payhere_code || undefined,
     isActive: Boolean(row.is_active),
     approvalStatus: row.approval_status || 'approved',
     createdAt: row.created_at || new Date().toISOString(),
@@ -535,6 +575,640 @@ async function runSlipCleanupServer(env: GatewayEnv): Promise<string[]> {
   return Array.from(new Set([...expiredSlipIds, ...expiredRejectedIds]));
 }
 
+function getColomboDateParts(now: Date = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  dateStr: string;
+} {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Colombo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = fmt.formatToParts(now);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value || '0');
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    const hourRaw = get('hour');
+    const hour = hourRaw === 24 ? 0 : hourRaw;
+    const minute = get('minute');
+    const dateStr = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { year, month, day, hour, minute, dateStr };
+  } catch {
+    const shifted = new Date(now.getTime() + 5.5 * 3600 * 1000);
+    const year = shifted.getUTCFullYear();
+    const month = shifted.getUTCMonth() + 1;
+    const day = shifted.getUTCDate();
+    const hour = shifted.getUTCHours();
+    const minute = shifted.getUTCMinutes();
+    const dateStr = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { year, month, day, hour, minute, dateStr };
+  }
+}
+
+export function getColombo8amCycleKey(now: Date = new Date()): string {
+  const p = getColomboDateParts(now);
+  if (p.hour >= 8) {
+    return p.dateStr;
+  }
+  const d = new Date(Date.UTC(p.year, p.month - 1, p.day));
+  d.setUTCDate(d.getUTCDate() - 1);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    d.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+export function getColomboDateKey(now: Date = new Date()): string {
+  return getColomboDateParts(now).dateStr;
+}
+
+interface DailySectionActivityData {
+  date: string;
+  beginner: number;
+  ubtExams: number;
+  ubtQuestions: number;
+  questionsSolved: number;
+  dictionarySearches: number;
+  booksAudioVideo: number;
+  total: number;
+}
+
+type StudyActivitySection =
+  | 'beginner'
+  | 'ubt_exam'
+  | 'questions'
+  | 'dictionary'
+  | 'books_audio_video';
+
+interface StudentStudyProgressData {
+  ubtNewExamIds: string[];
+  ubtCompletedExamIds: string[];
+  ubtBatchCycle: string;
+  ubtLastCompletedAt?: string;
+  questionNewIds: string[];
+  questionCompletedIds: string[];
+  questionBatchCycle: string;
+  questionLastCompletedAt?: string;
+  questionCycleRecycled?: boolean;
+  ubtCycleRecycled?: boolean;
+  audioSearchCycle: string;
+  audioSearchesToday: string[];
+  usageCycle: string;
+  ubtUsedTodayCount: number;
+  questionsUsedTodayCount: number;
+  dictSearchCycle: string;
+  dictSearchesToday: string[];
+  dailyActivityLog: Record<string, DailySectionActivityData>;
+}
+
+function createEmptyStudyProgress(now: Date = new Date()): StudentStudyProgressData {
+  const cycle = getColombo8amCycleKey(now);
+  return {
+    ubtNewExamIds: [],
+    ubtCompletedExamIds: [],
+    ubtBatchCycle: '',
+    questionNewIds: [],
+    questionCompletedIds: [],
+    questionBatchCycle: '',
+    audioSearchCycle: cycle,
+    audioSearchesToday: [],
+    usageCycle: cycle,
+    ubtUsedTodayCount: 0,
+    questionsUsedTodayCount: 0,
+    dictSearchCycle: cycle,
+    dictSearchesToday: [],
+    dailyActivityLog: {},
+  };
+}
+
+function sanitizeDailyActivityLog(raw: unknown): Record<string, DailySectionActivityData> {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+    .sort()
+    .slice(-45);
+  const out: Record<string, DailySectionActivityData> = {};
+  for (const k of keys) {
+    const row = obj[k];
+    if (!row || typeof row !== 'object') continue;
+    const item = row as Record<string, unknown>;
+    const beginner = Math.max(0, Math.floor(Number(item.beginner ?? 0) || 0));
+    const ubtExams = Math.max(0, Math.floor(Number(item.ubtExams ?? 0) || 0));
+    const ubtQuestions = Math.max(0, Math.floor(Number(item.ubtQuestions ?? 0) || 0));
+    const questionsSolved = Math.max(0, Math.floor(Number(item.questionsSolved ?? 0) || 0));
+    const dictionarySearches = Math.max(0, Math.floor(Number(item.dictionarySearches ?? 0) || 0));
+    const booksAudioVideo = Math.max(0, Math.floor(Number(item.booksAudioVideo ?? 0) || 0));
+    out[k] = {
+      date: k,
+      beginner,
+      ubtExams,
+      ubtQuestions,
+      questionsSolved,
+      dictionarySearches,
+      booksAudioVideo,
+      total: beginner + ubtExams + questionsSolved + dictionarySearches + booksAudioVideo,
+    };
+  }
+  return out;
+}
+
+function parseStudyProgress(raw: unknown, now: Date = new Date()): StudentStudyProgressData {
+  const base = createEmptyStudyProgress(now);
+  const currentCycle = getColombo8amCycleKey(now);
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as Record<string, unknown>;
+  const strArr = (v: unknown) =>
+    Array.isArray(v)
+      ? Array.from(new Set(v.map((x) => String(x || '').trim()).filter(Boolean)))
+      : [];
+  const audioSearchCycle =
+    typeof r.audioSearchCycle === 'string' && r.audioSearchCycle
+      ? r.audioSearchCycle
+      : currentCycle;
+  const dictSearchCycle =
+    typeof r.dictSearchCycle === 'string' && r.dictSearchCycle
+      ? r.dictSearchCycle
+      : currentCycle;
+  const usageCycle =
+    typeof r.usageCycle === 'string' && r.usageCycle
+      ? r.usageCycle
+      : currentCycle;
+  return {
+    ubtNewExamIds: strArr(r.ubtNewExamIds),
+    ubtCompletedExamIds: strArr(r.ubtCompletedExamIds),
+    ubtBatchCycle: typeof r.ubtBatchCycle === 'string' ? r.ubtBatchCycle : '',
+    ubtLastCompletedAt:
+      typeof r.ubtLastCompletedAt === 'string' ? r.ubtLastCompletedAt : undefined,
+    questionNewIds: strArr(r.questionNewIds),
+    questionCompletedIds: strArr(r.questionCompletedIds),
+    questionBatchCycle: typeof r.questionBatchCycle === 'string' ? r.questionBatchCycle : '',
+    questionLastCompletedAt:
+      typeof r.questionLastCompletedAt === 'string' ? r.questionLastCompletedAt : undefined,
+    questionCycleRecycled: Boolean(r.questionCycleRecycled),
+    ubtCycleRecycled: Boolean(r.ubtCycleRecycled),
+    audioSearchCycle,
+    audioSearchesToday: strArr(r.audioSearchesToday),
+    usageCycle,
+    ubtUsedTodayCount: Math.max(0, Math.floor(Number(r.ubtUsedTodayCount ?? 0) || 0)),
+    questionsUsedTodayCount: Math.max(0, Math.floor(Number(r.questionsUsedTodayCount ?? 0) || 0)),
+    dictSearchCycle,
+    dictSearchesToday: strArr(r.dictSearchesToday),
+    dailyActivityLog: sanitizeDailyActivityLog(r.dailyActivityLog),
+  };
+}
+
+function ensureDailyCycleReset(
+  prog: StudentStudyProgressData,
+  now: Date = new Date()
+): boolean {
+  const currentCycle = getColombo8amCycleKey(now);
+  let changed = false;
+
+  if (prog.usageCycle !== currentCycle) {
+    prog.usageCycle = currentCycle;
+    if (prog.ubtUsedTodayCount !== 0) prog.ubtUsedTodayCount = 0;
+    if (prog.questionsUsedTodayCount !== 0) prog.questionsUsedTodayCount = 0;
+    changed = true;
+  }
+
+  if (prog.audioSearchCycle !== currentCycle) {
+    prog.audioSearchCycle = currentCycle;
+    if (prog.audioSearchesToday.length > 0) prog.audioSearchesToday = [];
+    changed = true;
+  }
+
+  if (prog.dictSearchCycle !== currentCycle) {
+    prog.dictSearchCycle = currentCycle;
+    if (prog.dictSearchesToday.length > 0) prog.dictSearchesToday = [];
+    changed = true;
+  }
+
+  return changed;
+}
+
+function incrementDailyActivityLog(
+  prog: StudentStudyProgressData,
+  section: StudyActivitySection,
+  amount = 1,
+  ubtQuestions = 0,
+  now: Date = new Date()
+): { date: string; cycleKey: string } {
+  const date = getColomboDateKey(now);
+  const cycleKey = getColombo8amCycleKey(now);
+  const amt = Math.max(1, Math.floor(Number(amount) || 1));
+  const ubtQ = Math.max(0, Math.floor(Number(ubtQuestions) || 0));
+
+  const existing = prog.dailyActivityLog[date] || {
+    date,
+    beginner: 0,
+    ubtExams: 0,
+    ubtQuestions: 0,
+    questionsSolved: 0,
+    dictionarySearches: 0,
+    booksAudioVideo: 0,
+    total: 0,
+  };
+
+  const updated: DailySectionActivityData = {
+    ...existing,
+    date,
+    beginner: existing.beginner + (section === 'beginner' ? amt : 0),
+    ubtExams: existing.ubtExams + (section === 'ubt_exam' ? amt : 0),
+    ubtQuestions: existing.ubtQuestions + (section === 'ubt_exam' ? ubtQ : 0),
+    questionsSolved: existing.questionsSolved + (section === 'questions' ? amt : 0),
+    dictionarySearches: existing.dictionarySearches + (section === 'dictionary' ? amt : 0),
+    booksAudioVideo: existing.booksAudioVideo + (section === 'books_audio_video' ? amt : 0),
+    total: 0,
+  };
+  updated.total =
+    updated.beginner +
+    updated.ubtExams +
+    updated.questionsSolved +
+    updated.dictionarySearches +
+    updated.booksAudioVideo;
+
+  const merged = { ...prog.dailyActivityLog, [date]: updated };
+  prog.dailyActivityLog = sanitizeDailyActivityLog(merged);
+  return { date, cycleKey };
+}
+
+function computeStudyStreakDays(log: Record<string, DailySectionActivityData>, now: Date = new Date()): number {
+  const todayStr = getColomboDateKey(now);
+  const parts = getColomboDateParts(now);
+  let cursor = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+
+  const todayEntry = log[todayStr];
+  if (!todayEntry || todayEntry.total <= 0) {
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  }
+
+  let streak = 0;
+  for (let i = 0; i < 60; i++) {
+    const key = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(
+      2,
+      '0'
+    )}-${String(cursor.getUTCDate()).padStart(2, '0')}`;
+    const entry = log[key];
+    if (entry && entry.total > 0) {
+      streak += 1;
+      cursor.setUTCDate(cursor.getUTCDate() - 1);
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
+
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function getTierDailyLimits(
+  tier: string,
+  pkgConfigRows?: Record<string, unknown>[]
+): {
+  questions: number;
+  ubt: number;
+  dictionarySearches: number;
+  audioSearches: number;
+} {
+  const defaults =
+    tier === 'silver'
+      ? { questions: 20, ubt: 2, dictionarySearches: 100, audioSearches: 30 }
+      : tier === 'gold'
+      ? { questions: 50, ubt: 3, dictionarySearches: 9999, audioSearches: 9999 }
+      : tier === 'premium'
+      ? { questions: 9999, ubt: 9999, dictionarySearches: 9999, audioSearches: 9999 }
+      : { questions: 5, ubt: 1, dictionarySearches: 50, audioSearches: 10 };
+
+  if (!Array.isArray(pkgConfigRows) || pkgConfigRows.length === 0) {
+    return defaults;
+  }
+
+  const row = pkgConfigRows.find((p) => String(p.tier || '').toLowerCase() === tier);
+  if (!row) return defaults;
+
+  const numOr = (val: unknown, fallback: number): number => {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n === 0) return fallback;
+    if (n === -1 || n >= 9999) return 9999;
+    return n;
+  };
+
+  const rawDict = Number(row.daily_dictionary_searches_limit);
+  const dictVal =
+    tier === 'free' && rawDict === 10
+      ? 50
+      : numOr(row.daily_dictionary_searches_limit, defaults.dictionarySearches);
+
+  const rawUbt = Number(row.daily_ubt_exams_limit);
+  const ubtVal =
+    tier === 'gold' && rawUbt === 4
+      ? 3
+      : numOr(row.daily_ubt_exams_limit, defaults.ubt);
+
+  return {
+    questions: numOr(row.daily_questions_limit, defaults.questions),
+    ubt: ubtVal,
+    dictionarySearches: dictVal,
+    audioSearches: numOr(row.daily_audio_searches_limit, defaults.audioSearches),
+  };
+}
+
+function syncStudentStudyProgress(params: {
+  progress: StudentStudyProgressData;
+  tier: string;
+  isActive: boolean;
+  examRows: Record<string, unknown>[];
+  questionRows: Record<string, unknown>[];
+  pkgConfigRows?: Record<string, unknown>[];
+  now?: Date;
+}): { progress: StudentStudyProgressData; changed: boolean } {
+  const { isActive, tier, examRows, questionRows, pkgConfigRows } = params;
+  const now = params.now || new Date();
+  const currentCycle = getColombo8amCycleKey(now);
+  const next: StudentStudyProgressData = {
+    ...params.progress,
+    ubtNewExamIds: [...params.progress.ubtNewExamIds],
+    ubtCompletedExamIds: [...params.progress.ubtCompletedExamIds],
+    questionNewIds: [...params.progress.questionNewIds],
+    questionCompletedIds: [...params.progress.questionCompletedIds],
+    audioSearchesToday: [...params.progress.audioSearchesToday],
+    dictSearchesToday: [...(params.progress.dictSearchesToday || [])],
+    dailyActivityLog: { ...(params.progress.dailyActivityLog || {}) },
+  };
+
+  let changed = ensureDailyCycleReset(next, now);
+
+  if (!isActive) {
+    return { progress: next, changed };
+  }
+
+  const paidExamIds = examRows
+    .filter((e) => String(e.package_tier || '') !== 'free')
+    .map((e) => String(e.id || '').trim())
+    .filter(Boolean);
+  const allExamIds = examRows.map((e) => String(e.id || '').trim()).filter(Boolean);
+  const ubtPoolIds = paidExamIds.length > 0 ? paidExamIds : allExamIds;
+  const validAllExamSet = new Set(allExamIds);
+
+  const allQuestionIds = questionRows.map((q) => String(q.id || '').trim()).filter(Boolean);
+  const validQuestionSet = new Set(allQuestionIds);
+
+  // Prune any removed exam/question IDs cleanly
+  const cleanUbtNew = next.ubtNewExamIds.filter((id) => validAllExamSet.has(id));
+  const cleanUbtComp = next.ubtCompletedExamIds.filter((id) => validAllExamSet.has(id));
+  if (
+    cleanUbtNew.length !== next.ubtNewExamIds.length ||
+    cleanUbtComp.length !== next.ubtCompletedExamIds.length
+  ) {
+    next.ubtNewExamIds = cleanUbtNew;
+    next.ubtCompletedExamIds = cleanUbtComp;
+    changed = true;
+  }
+
+  const cleanQNew = next.questionNewIds.filter((id) => validQuestionSet.has(id));
+  const cleanQComp = next.questionCompletedIds.filter((id) => validQuestionSet.has(id));
+  if (
+    cleanQNew.length !== next.questionNewIds.length ||
+    cleanQComp.length !== next.questionCompletedIds.length
+  ) {
+    next.questionNewIds = cleanQNew;
+    next.questionCompletedIds = cleanQComp;
+    changed = true;
+  }
+
+  const limits = getTierDailyLimits(tier, pkgConfigRows);
+
+  if (tier === 'premium') {
+    // Premium has unlimited access; keep all uncompleted items in New, completed in Completed
+    const compExamSet = new Set(next.ubtCompletedExamIds);
+    const uncompletedExams = allExamIds.filter((id) => !compExamSet.has(id));
+    if (
+      uncompletedExams.length !== next.ubtNewExamIds.length ||
+      uncompletedExams.some((id, i) => next.ubtNewExamIds[i] !== id)
+    ) {
+      next.ubtNewExamIds = uncompletedExams;
+      next.ubtBatchCycle = currentCycle;
+      changed = true;
+    }
+    const compQSet = new Set(next.questionCompletedIds);
+    const uncompletedQs = allQuestionIds.filter((id) => !compQSet.has(id));
+    if (
+      uncompletedQs.length !== next.questionNewIds.length ||
+      uncompletedQs.some((id, i) => next.questionNewIds[i] !== id)
+    ) {
+      next.questionNewIds = uncompletedQs;
+      next.questionBatchCycle = currentCycle;
+      changed = true;
+    }
+    return { progress: next, changed };
+  }
+
+  // Strictly enforce 8:00 AM Asia/Colombo batch assignment ONLY when New section is completely empty
+  if (
+    next.ubtNewExamIds.length === 0 &&
+    ubtPoolIds.length > 0 &&
+    (!next.ubtBatchCycle || currentCycle > next.ubtBatchCycle)
+  ) {
+    const compSet = new Set(next.ubtCompletedExamIds);
+    const uncompleted = ubtPoolIds.filter((id) => !compSet.has(id));
+    const batch: string[] = [];
+
+    if (uncompleted.length >= limits.ubt) {
+      batch.push(...uncompleted.slice(0, limits.ubt));
+    } else {
+      batch.push(...uncompleted);
+      const needed = limits.ubt - batch.length;
+      const pickedSet = new Set(batch);
+      const recycleCandidates = shuffleArray(
+        ubtPoolIds.filter((id) => !pickedSet.has(id))
+      );
+      const recycled = recycleCandidates.slice(0, needed);
+      if (recycled.length > 0) {
+        next.ubtCycleRecycled = true;
+        const recycledSet = new Set(recycled);
+        next.ubtCompletedExamIds = next.ubtCompletedExamIds.filter((id) => !recycledSet.has(id));
+        batch.push(...recycled);
+      }
+    }
+
+    next.ubtNewExamIds = batch;
+    next.ubtBatchCycle = currentCycle;
+    changed = true;
+  }
+
+  if (
+    next.questionNewIds.length === 0 &&
+    allQuestionIds.length > 0 &&
+    (!next.questionBatchCycle || currentCycle > next.questionBatchCycle)
+  ) {
+    const compSet = new Set(next.questionCompletedIds);
+    const uncompleted = allQuestionIds.filter((id) => !compSet.has(id));
+    const batch: string[] = [];
+
+    if (uncompleted.length >= limits.questions) {
+      // Pick in bank order so new learners progress sequentially through chapters/questions
+      batch.push(...uncompleted.slice(0, limits.questions));
+    } else {
+      batch.push(...uncompleted);
+      const needed = limits.questions - batch.length;
+      const pickedSet = new Set(batch);
+      // Randomly interspersed ("අතරින් පතරින්") recycling once bank is exhausted
+      const recycleCandidates = shuffleArray(
+        allQuestionIds.filter((id) => !pickedSet.has(id))
+      );
+      const recycled = recycleCandidates.slice(0, needed);
+      if (recycled.length > 0) {
+        next.questionCycleRecycled = true;
+        const recycledSet = new Set(recycled);
+        next.questionCompletedIds = next.questionCompletedIds.filter((id) => !recycledSet.has(id));
+        batch.push(...recycled);
+      }
+    }
+
+    next.questionNewIds = batch;
+    next.questionBatchCycle = currentCycle;
+    changed = true;
+  }
+
+  return { progress: next, changed };
+}
+
+async function loadNotificationJsonStore<T>(
+  env: GatewayEnv,
+  rowId: string,
+  fallback: T
+): Promise<T> {
+  const res = await sbRest<Record<string, unknown>[]>(
+    env,
+    `notification_ads?select=message&id=eq.${encodeURIComponent(rowId)}&limit=1`
+  );
+  const raw = res.ok && Array.isArray(res.data) ? res.data[0]?.message : null;
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+async function saveNotificationJsonStore(
+  env: GatewayEnv,
+  rowId: string,
+  title: string,
+  value: unknown
+): Promise<void> {
+  await sbRest(env, 'notification_ads', {
+    method: 'POST',
+    prefer: 'resolution=merge-duplicates',
+    body: {
+      id: rowId,
+      title,
+      message: JSON.stringify(value),
+      image_url: null,
+      action_text: null,
+      action_url: null,
+      target_placement: 'all',
+      type: 'info',
+      is_active: false,
+    },
+  });
+}
+
+async function loadStudentProgressMap(
+  env: GatewayEnv
+): Promise<Record<string, StudentStudyProgressData>> {
+  return loadNotificationJsonStore<Record<string, StudentStudyProgressData>>(
+    env,
+    'eps_student_study_progress_store',
+    {}
+  );
+}
+
+async function saveStudentProgressRecord(
+  env: GatewayEnv,
+  studentId: string,
+  progress: StudentStudyProgressData,
+  activityDelta?: {
+    date: string;
+    cycleKey: string;
+    section: StudyActivitySection;
+    amount: number;
+    ubtQuestions?: number;
+  }
+): Promise<void> {
+  const streakDays = computeStudyStreakDays(progress.dailyActivityLog || {});
+
+  const patchRes = await sbRest(env, `students?id=eq.${encodeURIComponent(studentId)}`, {
+    method: 'PATCH',
+    body: { study_progress: progress },
+  }).catch(() => ({ ok: false }));
+
+  // Best-effort sync of optional analytics & daily cycle columns when SQL migration has been run
+  await sbRest(env, `students?id=eq.${encodeURIComponent(studentId)}`, {
+    method: 'PATCH',
+    body: {
+      daily_usage_cycle: progress.usageCycle,
+      daily_questions_solved_today: progress.questionsUsedTodayCount,
+      daily_ubt_exams_today: progress.ubtUsedTodayCount,
+      daily_dictionary_searches_today: progress.dictSearchesToday.length,
+      daily_audio_searches_today: progress.audioSearchesToday.length,
+      daily_activity_log: progress.dailyActivityLog,
+      study_streak_days: streakDays,
+    },
+  }).catch(() => {});
+
+  if (activityDelta) {
+    await sbRpc(env, 'record_student_section_activity', {
+      p_student_id: studentId,
+      p_activity_date: activityDelta.date,
+      p_cycle_key: activityDelta.cycleKey,
+      p_section: activityDelta.section,
+      p_amount: activityDelta.amount,
+      p_ubt_questions: activityDelta.ubtQuestions ?? 0,
+    }).catch(() => {});
+  }
+
+  // Always update reliable fallback store so bootstrap never misses state even without SQL column
+  const map = await loadStudentProgressMap(env);
+  map[studentId] = progress;
+  await saveNotificationJsonStore(
+    env,
+    'eps_student_study_progress_store',
+    'EPS Student Study Progress Store',
+    map
+  );
+  void patchRes;
+}
+
+async function loadStudentWhatsappSentMap(
+  env: GatewayEnv
+): Promise<Record<string, { sentAt: string; sentBy: string }>> {
+  return loadNotificationJsonStore<Record<string, { sentAt: string; sentBy: string }>>(
+    env,
+    'eps_student_whatsapp_sent_store',
+    {}
+  );
+}
+
 function normalizeStudentRowForClient(row: Record<string, unknown>): Record<string, unknown> {
   const pkgValid = String(row.package_valid_until || 'pending');
   const pkgTier = String(row.package_tier || 'free');
@@ -575,6 +1249,7 @@ function normalizeStudentRowForClient(row: Record<string, unknown>): Record<stri
     package_valid_until: finalValid,
     is_active: isActive,
     approval_status: approvalStatus,
+    registered_at: row.registered_at || row.created_at || row.activated_at || undefined,
     __expired: expired,
   };
 }
@@ -671,7 +1346,7 @@ export async function handleGatewayBootstrap(
     sbRest<Record<string, unknown>[]>(env, 'popup_ads?select=*'),
     sbRest<Record<string, unknown>[]>(
       env,
-      'notification_ads?select=*&id=not.in.(dict_trending_counts,eps_dict_device_usage)'
+      'notification_ads?select=*&id=not.in.(dict_trending_counts,eps_dict_device_usage,eps_student_study_progress_store,eps_student_whatsapp_sent_store)'
     ),
     sbRest<Record<string, unknown>[]>(env, 'bank_settings?select=*&id=eq.default&limit=1'),
     sbRest<Record<string, unknown>[]>(env, 'bank_accounts?select=*&order=sort_order.asc'),
@@ -732,6 +1407,82 @@ export async function handleGatewayBootstrap(
       });
     }
     delete normalized.__expired;
+
+    // Sync student study progress (8 AM Colombo daily unlock engine + multi-section log)
+    const fallbackProgressMap =
+      normalized.study_progress ? null : await loadStudentProgressMap(env);
+    const rawProgress =
+      normalized.study_progress || (fallbackProgressMap ? fallbackProgressMap[studentId] : null);
+    const parsedProg = parseStudyProgress(rawProgress);
+
+    // Merge optional daily_activity_log column & student_daily_activity table rows if available
+    if (normalized.daily_activity_log && typeof normalized.daily_activity_log === 'object') {
+      const colLog = sanitizeDailyActivityLog(normalized.daily_activity_log);
+      for (const [dKey, row] of Object.entries(colLog)) {
+        const cur = parsedProg.dailyActivityLog[dKey];
+        if (!cur || row.total > cur.total) {
+          parsedProg.dailyActivityLog[dKey] = row;
+        }
+      }
+    }
+
+    const dailyRowsRes = await sbRest<Record<string, unknown>[]>(
+      env,
+      `student_daily_activity?select=*&student_id=eq.${encodeURIComponent(studentId)}&order=activity_date.desc&limit=45`
+    ).catch(() => ({ ok: false, data: null }));
+
+    if (dailyRowsRes.ok && Array.isArray(dailyRowsRes.data)) {
+      for (const r of dailyRowsRes.data) {
+        const dKey = String(r.activity_date || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dKey)) continue;
+        const rowData: DailySectionActivityData = {
+          date: dKey,
+          beginner: Math.max(0, Number(r.beginner_actions ?? 0) || 0),
+          ubtExams: Math.max(0, Number(r.ubt_exams_count ?? 0) || 0),
+          ubtQuestions: Math.max(0, Number(r.ubt_questions_count ?? 0) || 0),
+          questionsSolved: Math.max(0, Number(r.questions_solved_count ?? 0) || 0),
+          dictionarySearches: Math.max(0, Number(r.dictionary_searches_count ?? 0) || 0),
+          booksAudioVideo: Math.max(0, Number(r.books_audio_video_count ?? 0) || 0),
+          total: 0,
+        };
+        rowData.total =
+          rowData.beginner +
+          rowData.ubtExams +
+          rowData.questionsSolved +
+          rowData.dictionarySearches +
+          rowData.booksAudioVideo;
+        const cur = parsedProg.dailyActivityLog[dKey];
+        if (!cur || rowData.total > cur.total) {
+          parsedProg.dailyActivityLog[dKey] = rowData;
+        }
+      }
+    }
+
+    const { progress: syncedProg, changed: progChanged } = syncStudentStudyProgress({
+      progress: parsedProg,
+      tier: String(normalized.package_tier || 'free'),
+      isActive: Boolean(normalized.is_active),
+      examRows: Array.isArray(examsRes.data) ? examsRes.data : [],
+      questionRows: Array.isArray(questionsRes.data) ? questionsRes.data : [],
+      pkgConfigRows: Array.isArray(pkgRes.data) ? pkgRes.data : [],
+    });
+
+    // Reconcile stale daily_questions_solved_today from prior day/cycle
+    if (
+      Number(normalized.daily_questions_solved_today ?? 0) !== syncedProg.questionsUsedTodayCount &&
+      syncedProg.usageCycle === getColombo8amCycleKey()
+    ) {
+      normalized.daily_questions_solved_today = syncedProg.questionsUsedTodayCount;
+      await sbRest(env, `students?id=eq.${encodeURIComponent(studentId)}`, {
+        method: 'PATCH',
+        body: { daily_questions_solved_today: syncedProg.questionsUsedTodayCount },
+      }).catch(() => {});
+    }
+
+    if (progChanged || !rawProgress) {
+      await saveStudentProgressRecord(env, studentId, syncedProg);
+    }
+    normalized.study_progress = syncedProg;
     selfStudent = normalized;
   }
 
@@ -749,6 +1500,12 @@ export async function handleGatewayBootstrap(
   const notifRows = Array.isArray(notifsRes.data) ? notifsRes.data : [];
   const sanitizedNotifRows = notifRows.filter((row) => {
     const rid = String(row.id || '');
+    if (
+      rid === 'eps_student_study_progress_store' ||
+      rid === 'eps_student_whatsapp_sent_store'
+    ) {
+      return false;
+    }
     if (rid === 'eps_lecturer_portal_store' && !isAdmin && !lecturerId) {
       // Never expose raw lecturer PII (NICs, bank accounts) in public notification_ads blob
       return false;
@@ -781,8 +1538,21 @@ export async function handleGatewayBootstrap(
               id: l.id,
               fullName: l.fullName || '',
               photoUrl: l.photoUrl || undefined,
+              coverBannerUrl: l.coverBannerUrl || undefined,
+              qualification: l.qualification || undefined,
+              subject: l.subject || undefined,
+              batchYear: l.batchYear || undefined,
               bio: l.bio || undefined,
               commissionPercent: Number(l.commissionPercent ?? 70),
+              fullYearPackageEnabled: Boolean(l.fullYearPackageEnabled),
+              fullYearPackageTitle: l.fullYearPackageTitle || undefined,
+              fullYearPackagePrice: Number(l.fullYearPackagePrice ?? 0),
+              fullYearPackageValidityDays:
+                l.fullYearPackageValidityDays !== undefined && l.fullYearPackageValidityDays !== null
+                  ? Number(l.fullYearPackageValidityDays)
+                  : -1,
+              fullYearPackagePayhereUrl: l.fullYearPackagePayhereUrl || undefined,
+              fullYearPackagePayhereCode: l.fullYearPackagePayhereCode || undefined,
               isActive: Boolean(l.isActive),
               approvalStatus: l.approvalStatus || 'approved',
               createdAt: l.createdAt,
@@ -813,6 +1583,7 @@ export async function handleGatewayBootstrap(
 
   let normalizedAdminStudents: Record<string, unknown>[] = [];
   if (isAdmin && adminStudentsRes?.ok && Array.isArray(adminStudentsRes.data)) {
+    const waSentMap = await loadStudentWhatsappSentMap(env);
     normalizedAdminStudents = adminStudentsRes.data.map((row) => {
       const norm = normalizeStudentRowForClient(row);
       if (norm.__expired && row.id) {
@@ -822,6 +1593,11 @@ export async function handleGatewayBootstrap(
         });
       }
       delete norm.__expired;
+      const sid = String(norm.id || '');
+      if (!norm.whatsapp_sent_at && waSentMap[sid]) {
+        norm.whatsapp_sent_at = waSentMap[sid].sentAt;
+        norm.whatsapp_sent_by = waSentMap[sid].sentBy;
+      }
       return norm;
     });
   }
@@ -2006,10 +2782,27 @@ export async function handleGatewayAction(
         }
       }
       if (payload.dbSaleRow && typeof payload.dbSaleRow === 'object') {
-        await sbRest(env, 'lecturer_sales', {
+        const rawSale: Record<string, unknown> = {
+          ...(payload.dbSaleRow as Record<string, unknown>),
+          slip_url: slipUrl || null,
+        };
+        const resSale = await sbRest(env, 'lecturer_sales', {
           method: 'POST',
-          body: { ...(payload.dbSaleRow as Record<string, unknown>), slip_url: slipUrl || null },
+          body: rawSale,
         });
+        if (!resSale.ok) {
+          const fallbackSale: Record<string, unknown> = { ...rawSale };
+          delete fallbackSale.batch_year;
+          delete fallbackSale.validity_days;
+          delete fallbackSale.access_expires_at;
+          if (fallbackSale.purchase_scope === 'year_package') {
+            fallbackSale.purchase_scope = 'full_package';
+          }
+          await sbRest(env, 'lecturer_sales', {
+            method: 'POST',
+            body: fallbackSale,
+          }).catch(() => {});
+        }
       }
       if (payload.fallbackStoreSnapshot) {
         await sbRest(env, 'notification_ads', {
@@ -2524,18 +3317,343 @@ export async function handleGatewayAction(
     }
 
     // -------------------- STUDENT AUTHENTICATED ACTIONS --------------------
+    case 'sync_student_study_progress': {
+      const denied = requireStudentOrAdmin();
+      if (denied) return denied;
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true, studyProgress: createEmptyStudyProgress() } };
+      }
+      const studentId = claims.userId;
+      const [stuRes, examsRes, qRes, pkgRes] = await Promise.all([
+        sbRest<Record<string, unknown>[]>(
+          env,
+          `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+        ),
+        sbRest<Record<string, unknown>[]>(env, 'ubt_exams?select=*'),
+        sbRestPaginated<Record<string, unknown>>(env, 'questions', 'id.asc'),
+        sbRest<Record<string, unknown>[]>(env, 'package_configs?select=*'),
+      ]);
+      const rawStu = stuRes.data?.[0];
+      if (!rawStu) return { status: 200, body: { ok: false, error: 'Student not found' } };
+      const stu = normalizeStudentRowForClient(rawStu);
+      const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+      const parsed = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+      const { progress: synced, changed } = syncStudentStudyProgress({
+        progress: parsed,
+        tier: String(stu.package_tier || 'free'),
+        isActive: Boolean(stu.is_active),
+        examRows: Array.isArray(examsRes.data) ? examsRes.data : [],
+        questionRows: Array.isArray(qRes.data) ? qRes.data : [],
+        pkgConfigRows: Array.isArray(pkgRes.data) ? pkgRes.data : [],
+      });
+      if (changed || (!stu.study_progress && !fallbackMap?.[studentId])) {
+        await saveStudentProgressRecord(env, studentId, synced);
+      }
+      return { status: 200, body: { ok: true, studyProgress: synced } };
+    }
+
+    case 'record_audio_search': {
+      const queryStr = String(payload.query || '').trim().toLowerCase();
+      if (!claims || claims.role !== 'student' || !claims.userId) {
+        if (claims?.role === 'admin') {
+          return { status: 200, body: { ok: true, allowed: true, used: 0, limit: 9999 } };
+        }
+        return { status: 200, body: { ok: true, allowed: true, guestFallback: true, limit: 10 } };
+      }
+
+      const studentId = claims.userId;
+      const [stuRes, pkgRes] = await Promise.all([
+        sbRest<Record<string, unknown>[]>(
+          env,
+          `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+        ),
+        sbRest<Record<string, unknown>[]>(env, 'package_configs?select=*'),
+      ]);
+      const rawStu = stuRes.data?.[0];
+      if (!rawStu) return { status: 200, body: { ok: false, allowed: false, error: 'Student not found' } };
+      const stu = normalizeStudentRowForClient(rawStu);
+      if (stu.is_active !== true) {
+        return {
+          status: 200,
+          body: { ok: false, allowed: false, error: 'Your account is awaiting Admin activation.' },
+        };
+      }
+
+      const tier = String(stu.package_tier || 'free');
+      const limits = getTierDailyLimits(tier, Array.isArray(pkgRes.data) ? pkgRes.data : []);
+      const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+      const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+      const cycleChanged = ensureDailyCycleReset(prog);
+
+      if (!queryStr) {
+        if (cycleChanged) await saveStudentProgressRecord(env, studentId, prog);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            allowed: limits.audioSearches >= 9999 || prog.audioSearchesToday.length < limits.audioSearches,
+            limitReached: limits.audioSearches < 9999 && prog.audioSearchesToday.length >= limits.audioSearches,
+            used: prog.audioSearchesToday.length,
+            limit: limits.audioSearches,
+            studyProgress: prog,
+          },
+        };
+      }
+
+      if (prog.audioSearchesToday.includes(queryStr)) {
+        if (cycleChanged) await saveStudentProgressRecord(env, studentId, prog);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            allowed: true,
+            limitReached: false,
+            used: prog.audioSearchesToday.length,
+            limit: limits.audioSearches,
+            studyProgress: prog,
+          },
+        };
+      }
+
+      if (limits.audioSearches < 9999 && prog.audioSearchesToday.length >= limits.audioSearches) {
+        if (cycleChanged) await saveStudentProgressRecord(env, studentId, prog);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            allowed: false,
+            limitReached: true,
+            used: prog.audioSearchesToday.length,
+            limit: limits.audioSearches,
+            studyProgress: prog,
+          },
+        };
+      }
+
+      // Track searches & activity for ALL tiers (including Gold & Premium unlimited!)
+      prog.audioSearchesToday.push(queryStr);
+      const deltaMeta = incrementDailyActivityLog(prog, 'books_audio_video', 1, 0);
+      await saveStudentProgressRecord(env, studentId, prog, {
+        date: deltaMeta.date,
+        cycleKey: deltaMeta.cycleKey,
+        section: 'books_audio_video',
+        amount: 1,
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          allowed: true,
+          limitReached: false,
+          used: prog.audioSearchesToday.length,
+          limit: limits.audioSearches,
+          studyProgress: prog,
+        },
+      };
+    }
+
+    case 'record_dictionary_search': {
+      const wordStr = String(payload.word || '').trim().toLowerCase();
+      if (!claims || claims.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true, allowed: true, used: 0, limit: 20 } };
+      }
+
+      const studentId = claims.userId;
+      const [stuRes, pkgRes] = await Promise.all([
+        sbRest<Record<string, unknown>[]>(
+          env,
+          `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+        ),
+        sbRest<Record<string, unknown>[]>(env, 'package_configs?select=*'),
+      ]);
+      const rawStu = stuRes.data?.[0];
+      if (!rawStu) {
+        return { status: 200, body: { ok: false, allowed: false, error: 'Student not found' } };
+      }
+      const stu = normalizeStudentRowForClient(rawStu);
+      if (stu.is_active !== true) {
+        return {
+          status: 200,
+          body: { ok: false, allowed: false, error: 'Account pending activation' },
+        };
+      }
+
+      const tier = String(stu.package_tier || 'free');
+      const limits = getTierDailyLimits(tier, Array.isArray(pkgRes.data) ? pkgRes.data : []);
+      const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+      const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+      const cycleChanged = ensureDailyCycleReset(prog);
+
+      if (!wordStr) {
+        if (cycleChanged) await saveStudentProgressRecord(env, studentId, prog);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            allowed:
+              limits.dictionarySearches >= 9999 ||
+              prog.dictSearchesToday.length < limits.dictionarySearches,
+            used: prog.dictSearchesToday.length,
+            limit: limits.dictionarySearches,
+            studyProgress: prog,
+          },
+        };
+      }
+
+      if (prog.dictSearchesToday.includes(wordStr)) {
+        if (cycleChanged) await saveStudentProgressRecord(env, studentId, prog);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            allowed: true,
+            used: prog.dictSearchesToday.length,
+            limit: limits.dictionarySearches,
+            studyProgress: prog,
+          },
+        };
+      }
+
+      if (
+        limits.dictionarySearches < 9999 &&
+        prog.dictSearchesToday.length >= limits.dictionarySearches
+      ) {
+        if (cycleChanged) await saveStudentProgressRecord(env, studentId, prog);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            allowed: false,
+            limitReached: true,
+            used: prog.dictSearchesToday.length,
+            limit: limits.dictionarySearches,
+            studyProgress: prog,
+          },
+        };
+      }
+
+      prog.dictSearchesToday.push(wordStr);
+      const deltaMeta = incrementDailyActivityLog(prog, 'dictionary', 1, 0);
+      await saveStudentProgressRecord(env, studentId, prog, {
+        date: deltaMeta.date,
+        cycleKey: deltaMeta.cycleKey,
+        section: 'dictionary',
+        amount: 1,
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          allowed: true,
+          limitReached: false,
+          used: prog.dictSearchesToday.length,
+          limit: limits.dictionarySearches,
+          studyProgress: prog,
+        },
+      };
+    }
+
+    case 'record_study_activity': {
+      const denied = requireStudentOrAdmin();
+      if (denied) return denied;
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true } };
+      }
+      const rawSection = String(payload.section || '').trim();
+      const section: StudyActivitySection =
+        rawSection === 'beginner' || rawSection === 'books_audio_video'
+          ? rawSection
+          : 'beginner';
+      const amount = Math.max(1, Math.min(20, Math.floor(Number(payload.amount ?? 1) || 1)));
+
+      const studentId = claims.userId;
+      const stuRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+      );
+      const rawStu = stuRes.data?.[0];
+      if (!rawStu) return { status: 200, body: { ok: false, error: 'Student not found' } };
+      const stu = normalizeStudentRowForClient(rawStu);
+      if (stu.is_active !== true) {
+        return { status: 200, body: { ok: false, error: 'Account pending activation' } };
+      }
+
+      const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+      const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+      ensureDailyCycleReset(prog);
+      const deltaMeta = incrementDailyActivityLog(prog, section, amount, 0);
+      await saveStudentProgressRecord(env, studentId, prog, {
+        date: deltaMeta.date,
+        cycleKey: deltaMeta.cycleKey,
+        section,
+        amount,
+      });
+
+      return { status: 200, body: { ok: true, studyProgress: prog } };
+    }
+
     case 'record_question_solved': {
       const denied = requireStudentOrAdmin();
       if (denied) return denied;
       if (claims?.role === 'student' && claims.userId) {
-        await sbRest(env, `students?id=eq.${encodeURIComponent(claims.userId)}`, {
-          method: 'PATCH',
-          body: {
-            daily_questions_solved_today: Number(payload.dailyQuestionsSolvedToday ?? 1),
-            total_questions_solved: Number(payload.totalQuestionsSolved ?? 1),
-            last_active_date: String(payload.lastActiveDate || new Date().toISOString().split('T')[0]),
-          },
-        });
+        const studentId = claims.userId;
+        const questionId = typeof payload.questionId === 'string' ? payload.questionId.trim() : '';
+        const stuRes = await sbRest<Record<string, unknown>[]>(
+          env,
+          `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+        );
+        const rawStu = stuRes.data?.[0];
+        if (rawStu) {
+          const stu = normalizeStudentRowForClient(rawStu);
+          if (stu.is_active !== true) {
+            return { status: 200, body: { ok: false, error: 'Account pending activation' } };
+          }
+          const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+          const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+          ensureDailyCycleReset(prog);
+
+          if (questionId) {
+            const wasInNew = prog.questionNewIds.includes(questionId);
+            if (wasInNew) {
+              prog.questionNewIds = prog.questionNewIds.filter((id) => id !== questionId);
+            }
+            if (!prog.questionCompletedIds.includes(questionId)) {
+              prog.questionCompletedIds.push(questionId);
+            }
+            if (wasInNew && prog.questionNewIds.length === 0) {
+              // Mark batch cycle depleted today so next unlock waits until the NEXT 8:00 AM
+              prog.questionBatchCycle = getColombo8amCycleKey();
+              prog.questionLastCompletedAt = new Date().toISOString();
+            }
+          }
+
+          prog.questionsUsedTodayCount += 1;
+          const deltaMeta = incrementDailyActivityLog(prog, 'questions', 1, 0);
+          await saveStudentProgressRecord(env, studentId, prog, {
+            date: deltaMeta.date,
+            cycleKey: deltaMeta.cycleKey,
+            section: 'questions',
+            amount: 1,
+          });
+
+          const nextTotal = Math.max(
+            Number(stu.total_questions_solved ?? 0) + 1,
+            Number(payload.totalQuestionsSolved ?? 1)
+          );
+
+          await sbRest(env, `students?id=eq.${encodeURIComponent(studentId)}`, {
+            method: 'PATCH',
+            body: {
+              daily_questions_solved_today: prog.questionsUsedTodayCount,
+              total_questions_solved: nextTotal,
+              last_active_date: getColomboDateKey(),
+            },
+          });
+
+          return { status: 200, body: { ok: true, studyProgress: prog } };
+        }
       }
       return { status: 200, body: { ok: true } };
     }
@@ -2549,7 +3667,49 @@ export async function handleGatewayAction(
         method: 'POST',
         body: { ...row, user_id: claims.userId },
       });
-      return { status: 200, body: { ok: ins.ok, error: ins.error } };
+
+      let updatedProgress: StudentStudyProgressData | undefined;
+      if (claims.role === 'student' && row.exam_id) {
+        const studentId = claims.userId;
+        const examId = String(row.exam_id);
+        const totalQuestions = Math.max(0, Math.floor(Number(row.total_questions ?? 0) || 0));
+        const stuRes = await sbRest<Record<string, unknown>[]>(
+          env,
+          `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+        );
+        const rawStu = stuRes.data?.[0];
+        if (rawStu) {
+          const stu = normalizeStudentRowForClient(rawStu);
+          const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+          const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+          ensureDailyCycleReset(prog);
+          const wasInNew = prog.ubtNewExamIds.includes(examId);
+          if (wasInNew) {
+            prog.ubtNewExamIds = prog.ubtNewExamIds.filter((id) => id !== examId);
+          }
+          if (!prog.ubtCompletedExamIds.includes(examId)) {
+            prog.ubtCompletedExamIds.push(examId);
+          }
+          if (wasInNew && prog.ubtNewExamIds.length === 0) {
+            // Mark UBT batch depleted today so next unlock waits until the NEXT 8:00 AM
+            prog.ubtBatchCycle = getColombo8amCycleKey();
+            prog.ubtLastCompletedAt = new Date().toISOString();
+          }
+
+          prog.ubtUsedTodayCount += 1;
+          const deltaMeta = incrementDailyActivityLog(prog, 'ubt_exam', 1, totalQuestions);
+          await saveStudentProgressRecord(env, studentId, prog, {
+            date: deltaMeta.date,
+            cycleKey: deltaMeta.cycleKey,
+            section: 'ubt_exam',
+            amount: 1,
+            ubtQuestions: totalQuestions,
+          });
+          updatedProgress = prog;
+        }
+      }
+
+      return { status: 200, body: { ok: ins.ok, error: ins.error, studyProgress: updatedProgress } };
     }
 
     case 'submit_student_review': {
@@ -2747,6 +3907,26 @@ export async function handleGatewayAction(
           body: { package_valid_until: active ? 'unlimited' : 'pending' },
         });
       }
+
+      if (active) {
+        try {
+          const [examsRes, qRes, progMap] = await Promise.all([
+            sbRest<Record<string, unknown>[]>(env, 'ubt_exams?select=*'),
+            sbRestPaginated<Record<string, unknown>>(env, 'questions', 'id.asc'),
+            loadStudentProgressMap(env),
+          ]);
+          const parsed = parseStudyProgress(stu.study_progress || progMap[targetId]);
+          const { progress: synced } = syncStudentStudyProgress({
+            progress: parsed,
+            tier: String(stu.package_tier || 'free'),
+            isActive: true,
+            examRows: Array.isArray(examsRes.data) ? examsRes.data : [],
+            questionRows: Array.isArray(qRes.data) ? qRes.data : [],
+          });
+          await saveStudentProgressRecord(env, targetId, synced);
+        } catch {}
+      }
+
       return {
         status: 200,
         body: {
@@ -2755,6 +3935,61 @@ export async function handleGatewayAction(
           approvalStatus: active ? 'approved' : 'pending',
           packageValidUntil: nextValidUntil,
           activatedAt: active ? nowIso : undefined,
+        },
+      };
+    }
+
+    case 'admin_mark_student_whatsapp_sent': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const targetId = String(payload.studentId || '');
+      const sent = payload.sent !== false;
+      if (!targetId) return { status: 400, body: { ok: false, error: 'Missing studentId' } };
+
+      const nowIso = sent ? String(payload.nowIso || new Date().toISOString()) : null;
+      const sentBy = sent ? claims?.username || 'admin' : null;
+
+      await sbRest(env, `students?id=eq.${encodeURIComponent(targetId)}`, {
+        method: 'PATCH',
+        body: {
+          whatsapp_sent_at: nowIso,
+          whatsapp_sent_by: sentBy,
+        },
+      }).catch(() => {});
+
+      const map = await loadStudentWhatsappSentMap(env);
+      if (sent && nowIso) {
+        map[targetId] = { sentAt: nowIso, sentBy: sentBy || 'admin' };
+      } else {
+        delete map[targetId];
+      }
+      await saveNotificationJsonStore(
+        env,
+        'eps_student_whatsapp_sent_store',
+        'EPS Student WhatsApp Sent Store',
+        map
+      );
+
+      // Sync any approved payment_orders belonging to this student so both consoles stay aligned
+      await sbRest(
+        env,
+        `payment_orders?student_id=eq.${encodeURIComponent(targetId)}&status=eq.approved`,
+        {
+          method: 'PATCH',
+          body: {
+            credentials_sent_at: nowIso,
+            credentials_sent_by: sentBy,
+          },
+        }
+      ).catch(() => {});
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          studentId: targetId,
+          whatsappSentAt: nowIso,
+          whatsappSentBy: sentBy,
         },
       };
     }
@@ -2783,11 +4018,12 @@ export async function handleGatewayAction(
       const denied = requireAdmin();
       if (denied) return denied;
       const id = String(payload.studentId || '');
+      const nextTier = String(payload.tier || 'free');
       const nowIso = new Date().toISOString();
       const res = await sbRest(env, `students?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH',
         body: {
-          package_tier: payload.tier,
+          package_tier: nextTier,
           package_valid_until: payload.validUntil,
           is_active: true,
           approval_status: 'approved',
@@ -2797,10 +4033,36 @@ export async function handleGatewayAction(
       if (!res.ok && String(res.error || '').includes('is_active')) {
         const fb = await sbRest(env, `students?id=eq.${encodeURIComponent(id)}`, {
           method: 'PATCH',
-          body: { package_tier: payload.tier, package_valid_until: payload.validUntil },
+          body: { package_tier: nextTier, package_valid_until: payload.validUntil },
         });
         return { status: 200, body: { ok: fb.ok, error: fb.error } };
       }
+
+      if (res.ok && id) {
+        try {
+          const [stuRes, examsRes, qRes, progMap] = await Promise.all([
+            sbRest<Record<string, unknown>[]>(env, `students?select=*&id=eq.${encodeURIComponent(id)}&limit=1`),
+            sbRest<Record<string, unknown>[]>(env, 'ubt_exams?select=*'),
+            sbRestPaginated<Record<string, unknown>>(env, 'questions', 'id.asc'),
+            loadStudentProgressMap(env),
+          ]);
+          const parsed = parseStudyProgress(stuRes.data?.[0]?.study_progress || progMap[id]);
+          const upgradedParsed: StudentStudyProgressData = {
+            ...parsed,
+            ubtBatchCycle: '',
+            questionBatchCycle: '',
+          };
+          const { progress: synced } = syncStudentStudyProgress({
+            progress: upgradedParsed,
+            tier: nextTier,
+            isActive: true,
+            examRows: Array.isArray(examsRes.data) ? examsRes.data : [],
+            questionRows: Array.isArray(qRes.data) ? qRes.data : [],
+          });
+          await saveStudentProgressRecord(env, id, synced);
+        } catch {}
+      }
+
       return { status: 200, body: { ok: res.ok, error: res.error } };
     }
 
@@ -2909,6 +4171,29 @@ export async function handleGatewayAction(
         }
         if (payload.upsertCredentials && typeof payload.upsertCredentials === 'object') {
           await sbRpc(env, 'upsert_student_credentials', payload.upsertCredentials as Record<string, unknown>).catch(() => {});
+        }
+        const stuId = String(stuRow.id || payload.studentId || '').trim();
+        const nextTier = String(stuRow.package_tier || 'free');
+        if (stuId) {
+          try {
+            const [examsRes, qRes, progMap] = await Promise.all([
+              sbRest<Record<string, unknown>[]>(env, 'ubt_exams?select=*'),
+              sbRestPaginated<Record<string, unknown>>(env, 'questions', 'id.asc'),
+              loadStudentProgressMap(env),
+            ]);
+            const parsed = parseStudyProgress(stuRow.study_progress || progMap[stuId]);
+            const resetForUpgrade: StudentStudyProgressData = payload.isVideoCourse
+              ? parsed
+              : { ...parsed, ubtBatchCycle: '', questionBatchCycle: '' };
+            const { progress: synced } = syncStudentStudyProgress({
+              progress: resetForUpgrade,
+              tier: nextTier,
+              isActive: true,
+              examRows: Array.isArray(examsRes.data) ? examsRes.data : [],
+              questionRows: Array.isArray(qRes.data) ? qRes.data : [],
+            });
+            await saveStudentProgressRecord(env, stuId, synced);
+          } catch {}
         }
       }
       return { status: 200, body: { ok: true } };
@@ -3285,11 +4570,34 @@ export async function handleGatewayAction(
       if (denied) return denied;
       const op = String(payload.op || '');
       if (op === 'upsert_lecturer' && payload.lecturerRow) {
-        await sbRest(env, 'lecturers', {
+        const lecRow = { ...(payload.lecturerRow as Record<string, unknown>) };
+        const resLec = await sbRest(env, 'lecturers', {
           method: 'POST',
           prefer: 'resolution=merge-duplicates',
-          body: payload.lecturerRow,
-        }).catch(() => {});
+          body: lecRow,
+        });
+        if (!resLec.ok) {
+          const legacyLec = { ...lecRow };
+          for (const col of [
+            'cover_banner_url',
+            'qualification',
+            'subject',
+            'batch_year',
+            'full_year_package_enabled',
+            'full_year_package_title',
+            'full_year_package_price',
+            'full_year_package_validity_days',
+            'full_year_package_payhere_url',
+            'full_year_package_payhere_code',
+          ]) {
+            delete legacyLec[col];
+          }
+          await sbRest(env, 'lecturers', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates',
+            body: legacyLec,
+          }).catch(() => {});
+        }
       } else if (op === 'delete_lecturer' && payload.id) {
         await sbRest(env, `lecturers?id=eq.${encodeURIComponent(String(payload.id))}`, {
           method: 'DELETE',
@@ -3310,21 +4618,46 @@ export async function handleGatewayAction(
           });
         });
       } else if (op === 'upsert_course' && payload.courseRow) {
-        await sbRest(env, 'lecturer_courses', {
+        const cRow = { ...(payload.courseRow as Record<string, unknown>) };
+        const resCourse = await sbRest(env, 'lecturer_courses', {
           method: 'POST',
           prefer: 'resolution=merge-duplicates',
-          body: payload.courseRow,
-        }).catch(() => {});
-        const cId = String((payload.courseRow as Record<string, unknown>).id || '');
+          body: cRow,
+        });
+        if (!resCourse.ok) {
+          const legacyCourse = { ...cRow };
+          for (const col of ['course_type', 'batch_year', 'subject', 'validity_days']) {
+            delete legacyCourse[col];
+          }
+          await sbRest(env, 'lecturer_courses', {
+            method: 'POST',
+            prefer: 'resolution=merge-duplicates',
+            body: legacyCourse,
+          }).catch(() => {});
+        }
+        const cId = String(cRow.id || '');
         if (cId) {
           await sbRest(env, `lecturer_course_lessons?course_id=eq.${encodeURIComponent(cId)}`, {
             method: 'DELETE',
           }).catch(() => {});
           if (Array.isArray(payload.lessonRows) && payload.lessonRows.length > 0) {
-            await sbRest(env, 'lecturer_course_lessons', {
+            const rawLessons = payload.lessonRows as Array<Record<string, unknown>>;
+            const resLessons = await sbRest(env, 'lecturer_course_lessons', {
               method: 'POST',
-              body: payload.lessonRows,
-            }).catch(() => {});
+              body: rawLessons,
+            });
+            if (!resLessons.ok) {
+              const legacyLessons = rawLessons.map((lr) => {
+                const clone = { ...lr };
+                delete clone.lesson_type;
+                delete clone.validity_days;
+                return clone;
+              });
+              await sbRest(env, 'lecturer_course_lessons', {
+                method: 'POST',
+                body: legacyLessons,
+              }).catch(() => {});
+            }
           }
         }
       } else if (op === 'delete_course' && payload.id) {
@@ -3343,10 +4676,20 @@ export async function handleGatewayAction(
           body: payload.withdrawalPatch,
         }).catch(() => {});
       } else if (op === 'sale_decision' && payload.saleId && payload.salePatch) {
-        await sbRest(env, `lecturer_sales?id=eq.${encodeURIComponent(String(payload.saleId))}`, {
+        const sPatch = { ...(payload.salePatch as Record<string, unknown>) };
+        const resSalePatch = await sbRest(env, `lecturer_sales?id=eq.${encodeURIComponent(String(payload.saleId))}`, {
           method: 'PATCH',
-          body: payload.salePatch,
-        }).catch(() => {});
+          body: sPatch,
+        });
+        if (!resSalePatch.ok) {
+          const legacyPatch = { ...sPatch };
+          delete legacyPatch.access_expires_at;
+          delete legacyPatch.validity_days;
+          await sbRest(env, `lecturer_sales?id=eq.${encodeURIComponent(String(payload.saleId))}`, {
+            method: 'PATCH',
+            body: legacyPatch,
+          }).catch(() => {});
+        }
       }
 
       if (payload.fallbackStoreSnapshot) {

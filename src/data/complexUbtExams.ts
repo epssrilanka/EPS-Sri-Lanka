@@ -2,6 +2,9 @@ import { Question, UBTExam } from '../types';
 import { PDF3_WORKPLACE_ADVANCED_QUESTIONS } from './pdf3WorkplaceAdvancedQuestions';
 import { PDF4_READING_GRAMMAR_CLOZE_QUESTIONS } from './pdf4ReadingGrammarClozeQuestions';
 import { PDF5_READING_SIGNS_COMPREHENSION_QUESTIONS } from './pdf5ReadingSignsComprehensionQuestions';
+import { CHAPTER1_UBT_EXAMS } from './chapter1UbtExams';
+import { CHAPTER2_UBT_EXAMS, CHAPTER3_UBT_EXAMS, CHAPTER4_UBT_EXAMS } from './chapter2To4UbtExams';
+import { CHAPTER5_UBT_EXAMS } from './chapter5UbtExams';
 
 const HAS_KOREAN_REGEX = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/;
 const HAS_SINHALA_REGEX = /[\u0D80-\u0DFF]/;
@@ -193,4 +196,9 @@ export const COMPLEX_UBT_EXAMS: UBTExam[] = [
       35
     ),
   },
+  ...CHAPTER1_UBT_EXAMS,
+  ...CHAPTER2_UBT_EXAMS,
+  ...CHAPTER3_UBT_EXAMS,
+  ...CHAPTER4_UBT_EXAMS,
+  ...CHAPTER5_UBT_EXAMS,
 ];

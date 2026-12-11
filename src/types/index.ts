@@ -22,12 +22,69 @@ export interface PackageConfig {
   durationText: string;
   durationDays: number; // 0 for free, 30 for silver, 180 for gold, -1 for unlimited
   dailyQuestionsLimit: number; // e.g. 5, 20, 50, 9999 for unlimited
-  dailyUbtExamsLimit: number; // e.g. 1, 2, 4, 9999 for unlimited
+  dailyUbtExamsLimit: number; // e.g. 1, 2, 3, 9999 for unlimited
   dailyDictionarySearchesLimit: number; // e.g. 50, 100, 9999 for unlimited
+  dailyAudioSearchesLimit?: number; // e.g. 10, 30, 9999 for unlimited
   features: string[];
   isPopular?: boolean;
 }
 
+export interface DailySectionActivity {
+  date: string; // YYYY-MM-DD (Asia/Colombo)
+  beginner: number;
+  ubtExams: number;
+  ubtQuestions: number;
+  questionsSolved: number;
+  dictionarySearches: number;
+  booksAudioVideo: number;
+  total: number;
+}
+
+export type StudyActivitySectionKey =
+  | 'beginner'
+  | 'ubt_exam'
+  | 'questions'
+  | 'dictionary'
+  | 'books_audio_video';
+
+export interface PackageQuotaMetric {
+  used: number;
+  limit: number; // 9999 for unlimited
+  remaining: number; // Infinity for unlimited
+  isUnlimited: boolean;
+  pct: number; // 0-100
+}
+
+export interface PackageUsageSummary {
+  tier: PackageTier;
+  isInactive: boolean;
+  cycleKey: string;
+  questions: PackageQuotaMetric;
+  ubt: PackageQuotaMetric;
+  dictionary: PackageQuotaMetric;
+  audio: PackageQuotaMetric;
+}
+
+export interface StudentStudyProgress {
+  ubtNewExamIds: string[];
+  ubtCompletedExamIds: string[];
+  ubtBatchCycle: string; // YYYY-MM-DD in 8:00 AM Asia/Colombo window
+  ubtLastCompletedAt?: string;
+  questionNewIds: string[];
+  questionCompletedIds: string[];
+  questionBatchCycle: string; // YYYY-MM-DD in 8:00 AM Asia/Colombo window
+  questionLastCompletedAt?: string;
+  questionCycleRecycled?: boolean;
+  ubtCycleRecycled?: boolean;
+  audioSearchCycle: string;
+  audioSearchesToday: string[];
+  usageCycle?: string; // YYYY-MM-DD in 8:00 AM Asia/Colombo window for daily counters
+  ubtUsedTodayCount?: number;
+  questionsUsedTodayCount?: number;
+  dictSearchCycle?: string;
+  dictSearchesToday?: string[];
+  dailyActivityLog?: Record<string, DailySectionActivity>;
+}
 
 export interface User {
   id: string;
@@ -36,16 +93,20 @@ export interface User {
   whatsapp: string;
   role: UserRole;
   packageTier: PackageTier;
-  packageValidUntil?: string; // ISO date or 'unlimited'
+  packageValidUntil?: string; // ISO date or 'unlimited' or 'expired' or 'pending'
   isActive?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   activatedAt?: string;
+  createdAt?: string;
+  whatsappSentAt?: string;
+  whatsappSentBy?: string;
   videoPackageActive?: boolean;
   avatar?: string;
   username?: string;
   dailyQuestionsSolvedToday: number;
   totalQuestionsSolved: number;
   lastActiveDate: string;
+  studyProgress?: StudentStudyProgress;
 }
 
 export interface DictionaryWord {
@@ -610,10 +671,17 @@ export type LecturerWithdrawalStatus =
   | 'pending_bank'
   | 'completed';
 
+export type LecturerCourseType = 'class' | 'study_pack';
+export type LecturerPurchaseScope = 'year_package' | 'full_package' | 'single_lesson';
+
 export interface LecturerProfile {
   id: string;
   fullName: string;
   photoUrl?: string;
+  coverBannerUrl?: string;
+  qualification?: string;
+  subject?: string;
+  batchYear?: string;
   nicNumber?: string;
   whatsapp: string;
   email: string;
@@ -623,6 +691,12 @@ export interface LecturerProfile {
   bankAccountHolder: string;
   bankAccountNumber: string;
   commissionPercent: number; // e.g., 70 means Lecturer gets 70% of net after gateway fee
+  fullYearPackageEnabled?: boolean;
+  fullYearPackageTitle?: string;
+  fullYearPackagePrice?: number;
+  fullYearPackageValidityDays?: number; // -1 = Unlimited/Lifetime, >0 = N days from purchase/approval
+  fullYearPackagePayhereUrl?: string;
+  fullYearPackagePayhereCode?: string;
   isActive: boolean;
   approvalStatus: LecturerApprovalStatus;
   termsAccepted?: boolean;
@@ -642,6 +716,8 @@ export interface LecturerLessonItem {
   youtubeUrl: string;
   price: number; // Individual lesson purchase price in LKR
   durationText?: string;
+  lessonType?: 'video' | 'tute';
+  validityDays?: number; // -1 = Unlimited/Lifetime, 0 = Inherit Course validity, >0 = N days
   payhereUrl?: string;
   payhereCode?: string;
   isFreePreview?: boolean;
@@ -655,7 +731,11 @@ export interface LecturerCoursePackage {
   koreanTitle?: string;
   descriptionSinhala: string;
   thumbnailUrl?: string;
+  courseType?: LecturerCourseType;
+  batchYear?: string;
+  subject?: string;
   packagePrice: number; // Full course package price in LKR
+  validityDays?: number; // -1 = Unlimited/Lifetime, >0 = N days from purchase/approval
   youtubePlaylistUrl?: string;
   payhereUrl?: string;
   payhereCode?: string;
@@ -670,11 +750,14 @@ export interface LecturerSaleRecord {
   id: string;
   orderId: string;
   lecturerId: string;
-  courseId: string;
+  courseId?: string;
   courseTitle: string;
   lessonId?: string;
   lessonTitle?: string;
-  purchaseScope: 'full_package' | 'single_lesson';
+  batchYear?: string;
+  purchaseScope: LecturerPurchaseScope;
+  validityDays?: number; // -1 = Lifetime/Unlimited, >0 = N days
+  accessExpiresAt?: string | null;
   studentUserId?: string;
   studentName: string;
   studentWhatsapp?: string;

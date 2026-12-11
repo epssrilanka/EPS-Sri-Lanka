@@ -6,12 +6,14 @@ import {
   Download,
   FileArchive,
   Headphones,
+  Lock,
   Music2,
   Play,
   RefreshCw,
   Search,
   SkipBack,
   SkipForward,
+  Sparkles,
   Volume2,
   X,
 } from 'lucide-react';
@@ -133,6 +135,7 @@ interface EmbeddedAudioPlayerProps {
   compact?: boolean;
   hideTopDownloadButton?: boolean;
   externalSearchQuery?: string;
+  externalSearchBlocked?: boolean;
   onTracksLoaded?: (tracks: ZipTrackItem[]) => void;
 }
 
@@ -215,15 +218,26 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
   compact = false,
   hideTopDownloadButton = false,
   externalSearchQuery = '',
+  externalSearchBlocked = false,
   onTracksLoaded,
 }) => {
-  const { canDownloadPaidContent, setNotification } = useApp();
+  const {
+    currentUser,
+    canDownloadAudioPack,
+    audioSearchQuota,
+    recordAudioSearch,
+    recordStudyActivity,
+    studentStudyProgress,
+    setNotification,
+    setSelectedCheckoutPackage,
+    setActiveModal,
+  } = useApp();
   const { mode, src, cleanUrl, downloadUrl } = getAudioEmbedInfo(audioUrl);
   const shouldProbe = shouldProbeZipAudio(audioUrl);
 
   const handleRestrictedDownload = (targetUrl: string, fileName?: string) => {
-    if (!canDownloadPaidContent) {
-      setNotification('කරුණාකර ඩව්න්ලෝඩ් කිරීමට පැකේජයක් මිළදී ගන්න');
+    if (!canDownloadAudioPack) {
+      setNotification('ශබ්ද පට (Audio Pack) බාගත කිරීම Premium පැකේජය සඳහා පමණි.');
       return;
     }
     const a = document.createElement('a');
@@ -298,16 +312,38 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
   const tracks = useMemo(() => zipResult?.tracks || [], [zipResult]);
 
   // Combine per-card Listening search bar and top Books search bar seamlessly
-  const effectiveQuery = (localSearchQuery || externalSearchQuery).trim();
-
-  const filteredTracks = useMemo(
-    () => matchAudioTracks(tracks, effectiveQuery),
-    [tracks, effectiveQuery]
+  const trimmedLocal = localSearchQuery.trim();
+  const effectiveQuery = (trimmedLocal || externalSearchQuery).trim();
+  const normalizedLocal = trimmedLocal.toLowerCase();
+  const isLocalTrackedToday = Boolean(
+    normalizedLocal && studentStudyProgress?.audioSearchesToday?.includes(normalizedLocal)
   );
+  const isLocalSearchBlocked = Boolean(
+    trimmedLocal &&
+      currentUser?.role !== 'admin' &&
+      !audioSearchQuota.unlimited &&
+      audioSearchQuota.limitReached &&
+      !isLocalTrackedToday
+  );
+  const isSearchBlocked = trimmedLocal ? isLocalSearchBlocked : externalSearchBlocked;
+
+  // Record settled per-card local search cleanly against daily audio search quota & analytics (all tiers)
+  useEffect(() => {
+    if (!trimmedLocal || currentUser?.role === 'admin') return;
+    const timer = window.setTimeout(() => {
+      void recordAudioSearch(trimmedLocal);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [trimmedLocal, currentUser?.role, recordAudioSearch]);
+
+  const filteredTracks = useMemo(() => {
+    if (isSearchBlocked) return [];
+    return matchAudioTracks(tracks, effectiveQuery);
+  }, [tracks, effectiveQuery, isSearchBlocked]);
 
   // Auto-select top match ONLY when search query changes or active track is out of range (never snap back on manual click!)
   useEffect(() => {
-    if (!effectiveQuery) {
+    if (!effectiveQuery || isSearchBlocked) {
       lastAutoQueryRef.current = '';
       return;
     }
@@ -324,7 +360,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
         setTrackRetryCount(0);
       }
     }
-  }, [effectiveQuery, filteredTracks, tracks.length, selectedIndex]);
+  }, [effectiveQuery, filteredTracks, tracks.length, selectedIndex, isSearchBlocked]);
 
   const activeTrack = tracks[selectedIndex] || null;
   const activeStreamSrc = useMemo(() => {
@@ -375,6 +411,7 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
   const handleSelectTrack = (globalIndex: number) => {
     const targetTrack = tracks[globalIndex];
     if (!targetTrack) return;
+    recordStudyActivity('books_audio_video', 1, `audio_track_${targetTrack.streamUrl}`);
     setHasPlaybackIntent(true);
     if (globalIndex === selectedIndex && audioRef.current) {
       if (trackErrorMsg) {
@@ -464,9 +501,17 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
             type="button"
             onClick={() => handleRestrictedDownload(downloadUrl, title || 'listening-audio')}
             className="px-2.5 py-1.5 rounded-lg bg-white border border-indigo-200 hover:bg-indigo-100 text-[11px] font-bold text-indigo-800 flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
-            title="Listening ගොනුව Download කරන්න"
+            title={
+              canDownloadAudioPack
+                ? 'Listening ගොනුව Download කරන්න'
+                : 'Audio Download කිරීම Premium පැකේජයට පමණි'
+            }
           >
-            <Download className="w-3 h-3" />
+            {canDownloadAudioPack ? (
+              <Download className="w-3 h-3" />
+            ) : (
+              <Lock className="w-3 h-3 text-amber-600" />
+            )}
             <span>{zipResult?.isZip ? 'ZIP Download' : 'Audio'}</span>
           </button>
         )}
@@ -504,8 +549,36 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                 )}
               </div>
 
+              {/* Local search daily audio limit warning */}
+              {isSearchBlocked && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-start gap-2">
+                    <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <div className="font-extrabold">
+                        අද දින ශබ්ද පට සෙවුම් සීමාව ({audioSearchQuota.limit}) අවසන් වී ඇත
+                      </div>
+                      <p className="text-[11px] text-amber-800">
+                        හෙට උදෑසන 8:00ට නැවත අලුත් වේ, නැතහොත් Unlimited Audio සෙවුම් සඳහා පැකේජය Upgrade කරන්න.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCheckoutPackage(currentUser?.packageTier === 'free' ? 'silver' : 'gold');
+                      setActiveModal('checkout');
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                  >
+                    <Sparkles className="w-3 h-3 text-amber-300" />
+                    <span>පැකේජය Upgrade කරන්න</span>
+                  </button>
+                </div>
+              )}
+
               {/* Active Track / Search Result Audio Player RIGHT UNDER the Search Bar */}
-              {activeTrack && (
+              {!isSearchBlocked && activeTrack && (
                 <div
                   className={`p-2.5 rounded-xl bg-white shadow-xs space-y-2 border ${
                     effectiveQuery && filteredTracks.length > 0
@@ -558,8 +631,8 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                     ref={audioRef}
                     playsInline
                     controls
-                    controlsList={!canDownloadPaidContent ? 'nodownload' : undefined}
-                    onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
+                    controlsList={!canDownloadAudioPack ? 'nodownload' : undefined}
+                    onContextMenu={!canDownloadAudioPack ? (e) => e.preventDefault() : undefined}
                     preload={hasPlaybackIntent || autoPlayNext ? 'auto' : 'metadata'}
                     src={activeStreamSrc || undefined}
                     onLoadStart={() => {
@@ -700,9 +773,17 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
                             handleRestrictedDownload(`${track.streamUrl}&download=1`, track.name);
                           }}
                           className="p-1.5 rounded-lg text-slate-600 hover:text-indigo-700 hover:bg-indigo-100/70 transition-colors shrink-0 cursor-pointer"
-                          title={`${track.name} බාගත කරන්න`}
+                          title={
+                            canDownloadAudioPack
+                              ? `${track.name} බාගත කරන්න`
+                              : 'Audio Download කිරීම Premium පැකේජයට පමණි'
+                          }
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          {canDownloadAudioPack ? (
+                            <Download className="w-3.5 h-3.5" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5 text-amber-600" />
+                          )}
                         </button>
                       </div>
                     );
@@ -768,8 +849,8 @@ export const EmbeddedAudioPlayer: React.FC<EmbeddedAudioPlayerProps> = ({
             <audio
               playsInline
               controls
-              controlsList={!canDownloadPaidContent ? 'nodownload' : undefined}
-              onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
+              controlsList={!canDownloadAudioPack ? 'nodownload' : undefined}
+              onContextMenu={!canDownloadAudioPack ? (e) => e.preventDefault() : undefined}
               preload="metadata"
               src={
                 mode === 'native_audio'

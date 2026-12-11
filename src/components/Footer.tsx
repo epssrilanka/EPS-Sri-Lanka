@@ -97,7 +97,7 @@ export const Footer: React.FC = () => {
                   onClick={() => setActiveView('books')}
                   className="hover:text-white transition-colors cursor-pointer"
                 >
-                  පොත් 1 & 2 PDF බාගත කිරීම
+                  පොත් 1 & 2 (PDF) සහ Audio Pack
                 </button>
               </li>
             </ul>

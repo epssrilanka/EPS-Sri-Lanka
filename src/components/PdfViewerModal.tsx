@@ -3,13 +3,17 @@ import * as pdfjsLib from 'pdfjs-dist';
 import {
   AlertCircle,
   BookOpen,
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Columns2,
   Download,
   Hand,
+  Info,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   MonitorPlay,
@@ -332,13 +336,16 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
   const [pageNumber, setPageNumber] = useState(1);
   const [pageInput, setPageInput] = useState('1');
   const [zoomPercent, setZoomPercent] = useState(100);
-  const [fitMode, setFitMode] = useState<'width' | 'page'>('width');
-  const [viewMode, setViewMode] = useState<'continuous' | 'single'>('continuous');
+  const [fitMode, setFitMode] = useState<'width' | 'page' | 'actual'>('width');
+  const [viewMode, setViewMode] = useState<'continuous' | 'single' | 'facing'>('continuous');
   const [rotation, setRotation] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showThumbnails, setShowThumbnails] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<'pages' | 'bookmarks'>('pages');
+  const [bookmarkedPages, setBookmarkedPages] = useState<number[]>([]);
   const [isHandTool, setIsHandTool] = useState(false);
-  const [darkTheme, setDarkTheme] = useState(true);
+  const [readerTheme, setReaderTheme] = useState<'dark' | 'light' | 'sepia'>('dark');
+  const [showDocInfo, setShowDocInfo] = useState(false);
 
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
@@ -357,6 +364,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
   const cloudFallbackUrl = useMemo(() => {
     if (!cleanUrl) return '';
+    if (cleanUrl.startsWith('/') && !cleanUrl.startsWith('//')) return '';
     const driveId = extractGoogleDriveFileId(cleanUrl);
     if (driveId) return `https://drive.google.com/file/d/${driveId}/preview`;
     return `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(cleanUrl)}`;
@@ -364,7 +372,10 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
   useEffect(() => {
     setUseCloudFallback(false);
+    setBookmarkedPages([]);
   }, [cleanUrl]);
+
+  const darkTheme = readerTheme === 'dark';
 
   const modalRootRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -511,15 +522,19 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     };
   }, [cleanUrl, reloadNonce]);
 
-  // Calculate LARGE crisp page display width (defaults to Fit Width so pages fill screen comfortably)
+  // Calculate LARGE crisp page display width
   const effectiveAspect = rotation % 180 === 90 ? 1 / defaultAspectRatio : defaultAspectRatio;
-  const maxAvailableWidth = Math.max(180, viewportDims.width - 20);
+  const maxAvailableWidth = Math.max(180, viewportDims.width - 28);
   const maxAvailableHeight = Math.max(320, viewportDims.height - 32);
+  const singleOrFacingMaxW =
+    viewMode === 'facing' ? Math.max(170, Math.floor((maxAvailableWidth - 20) / 2)) : maxAvailableWidth;
   const baseWidthForFit =
     fitMode === 'page'
-      ? Math.min(maxAvailableWidth, Math.floor(maxAvailableHeight / effectiveAspect), 1200)
-      : Math.min(maxAvailableWidth, 1280);
-  const targetPageWidth = Math.max(170, Math.round(baseWidthForFit * (zoomPercent / 100)));
+      ? Math.min(singleOrFacingMaxW, Math.floor(maxAvailableHeight / effectiveAspect), 1200)
+      : fitMode === 'actual'
+      ? Math.min(singleOrFacingMaxW, 820)
+      : Math.min(singleOrFacingMaxW, 1280);
+  const targetPageWidth = Math.max(160, Math.round(baseWidthForFit * (zoomPercent / 100)));
 
   // Observe visible pages in Continuous Scroll mode
   useEffect(() => {
@@ -591,7 +606,7 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
         }
         return next;
       });
-      if (viewMode === 'continuous') {
+      if (viewMode === 'continuous' || viewMode === 'facing') {
         const el = pageWrapperRefs.current.get(clamped);
         if (el) {
           el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -602,6 +617,12 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
     },
     [numPages, viewMode]
   );
+
+  const toggleBookmarkPage = (p: number) => {
+    setBookmarkedPages((prev) =>
+      prev.includes(p) ? prev.filter((item) => item !== p) : [...prev, p].sort((a, b) => a - b)
+    );
+  };
 
   useEffect(() => {
     setPageInput(String(pageNumber));
@@ -784,12 +805,26 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 type="button"
                 onClick={handleDownloadClick}
                 className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-                title="PDF Download කරන්න"
+                title={canDownloadPaidContent ? 'PDF Download කරන්න' : 'PDF බාගත කිරීමට Silver / Gold / Premium පැකේජයක් අවශ්‍යයි'}
               >
-                <Download className="w-3.5 h-3.5" />
+                {canDownloadPaidContent ? (
+                  <Download className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-200" />
+                )}
                 <span className="hidden sm:inline">Download</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowDocInfo((s) => !s)}
+              className={`w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                showDocInfo ? 'bg-amber-400 text-slate-950' : 'bg-white/10 hover:bg-white/20 text-white'
+              }`}
+              title="ලේඛන තොරතුරු (Document Properties)"
+            >
+              <Info className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={toggleFullscreen}
@@ -1004,12 +1039,12 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               </button>
             </div>
 
-            {/* Right Cluster: Rotate L/R, Hand Pan Tool, Scroll/Single View, Find, Theme */}
+            {/* Right Cluster: Rotate L/R, Bookmark, Hand Pan Tool, 1/2/Scroll View, Find, Eye-Comfort Theme */}
             <div className="flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setRotation((r) => (r + 270) % 360)}
-                className={`p-1.5 rounded-lg border cursor-pointer hidden md:inline-flex ${
+                className={`p-1.5 rounded-lg border cursor-pointer ${
                   darkTheme
                     ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200'
                     : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
@@ -1033,6 +1068,21 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
               <button
                 type="button"
+                onClick={() => toggleBookmarkPage(pageNumber)}
+                className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
+                  bookmarkedPages.includes(pageNumber)
+                    ? 'bg-amber-500 border-amber-400 text-slate-950'
+                    : darkTheme
+                    ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200'
+                    : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
+                }`}
+                title="මෙම පිටුව Bookmark කරන්න"
+              >
+                <Bookmark className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setIsHandTool((h) => !h)}
                 className={`p-1.5 rounded-lg border cursor-pointer transition-colors ${
                   isHandTool
@@ -1049,20 +1099,30 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               <button
                 type="button"
                 onClick={() =>
-                  setViewMode((m) => (m === 'continuous' ? 'single' : 'continuous'))
+                  setViewMode((m) =>
+                    m === 'continuous' ? 'facing' : m === 'facing' ? 'single' : 'continuous'
+                  )
                 }
                 className={`px-2 py-1.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
-                  viewMode === 'single'
+                  viewMode !== 'continuous'
                     ? 'bg-blue-600 border-blue-500 text-white'
                     : darkTheme
                     ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-slate-200'
                     : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
                 }`}
-                title={viewMode === 'continuous' ? 'Single Page View' : 'Continuous Scroll'}
+                title="Page Display Mode (Continuous / 2-Page Spread / Single Page)"
               >
-                <ScrollText className="w-3.5 h-3.5" />
+                {viewMode === 'facing' ? (
+                  <Columns2 className="w-3.5 h-3.5" />
+                ) : (
+                  <ScrollText className="w-3.5 h-3.5" />
+                )}
                 <span className="hidden lg:inline">
-                  {viewMode === 'continuous' ? 'Continuous' : 'Single Page'}
+                  {viewMode === 'continuous'
+                    ? 'Continuous'
+                    : viewMode === 'facing'
+                    ? '2-Page Spread'
+                    : 'Single Page'}
                 </span>
               </button>
 
@@ -1083,17 +1143,40 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
               <button
                 type="button"
-                onClick={() => setDarkTheme((d) => !d)}
+                onClick={() =>
+                  setReaderTheme((t) => (t === 'dark' ? 'light' : t === 'light' ? 'sepia' : 'dark'))
+                }
                 className={`p-1.5 rounded-lg border cursor-pointer ${
                   darkTheme
                     ? 'border-slate-600 bg-slate-800 hover:bg-slate-700 text-amber-300'
+                    : readerTheme === 'sepia'
+                    ? 'border-amber-400 bg-amber-100 text-amber-900'
                     : 'border-slate-300 bg-white hover:bg-slate-50 text-slate-700'
                 }`}
-                title={darkTheme ? 'Light Reader Background' : 'Dark Acrobat Background'}
+                title="Reader Theme (Dark / Light / Sepia Reading Mode)"
               >
                 {darkTheme ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
             </div>
+          </div>
+        )}
+
+        {showDocInfo && (
+          <div className="px-4 py-2.5 bg-slate-900 text-slate-100 border-b border-slate-700 text-xs flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-4">
+              <span><strong>ලේඛනය:</strong> {title}</span>
+              <span className="tabular-nums"><strong>මුළු පිටු:</strong> {numPages || '—'}</span>
+              <span className="tabular-nums"><strong>වත්මන් පිටුව:</strong> {pageNumber}</span>
+              <span><strong>View Mode:</strong> {viewMode}</span>
+              <span><strong>Reading Protection:</strong> Read-Only (View Only)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDocInfo(false)}
+              className="text-slate-300 hover:text-white font-bold cursor-pointer"
+            >
+              වසන්න
+            </button>
           </div>
         )}
 
@@ -1185,22 +1268,63 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
 
         {/* Workspace Area: Optional Left Page Thumbnails Sidebar + Large Main PDF Viewport */}
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          {/* Collapsible Adobe-Style Left Page Thumbnails Sidebar */}
+          {/* Collapsible Adobe-Style Left Page Thumbnails & Bookmarks Sidebar */}
           {!useCloudFallback && showThumbnails && pdfDoc && numPages > 0 && !errorMsg && (
-            <aside className="w-28 sm:w-44 bg-[#202328] border-r border-slate-700 overflow-y-auto p-1.5 sm:p-2 space-y-2 shrink-0">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 pb-1 border-b border-slate-700">
-                පිටු ({numPages})
+            <aside className="w-32 sm:w-48 bg-[#202328] border-r border-slate-700 overflow-y-auto p-2 space-y-2 shrink-0">
+              <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('pages')}
+                  className={`py-1 rounded text-[10px] font-bold cursor-pointer ${
+                    sidebarTab === 'pages' ? 'bg-blue-600 text-white' : 'text-slate-400'
+                  }`}
+                >
+                  පිටු ({numPages})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('bookmarks')}
+                  className={`py-1 rounded text-[10px] font-bold cursor-pointer ${
+                    sidebarTab === 'bookmarks' ? 'bg-amber-500 text-slate-950' : 'text-slate-400'
+                  }`}
+                >
+                  සලකුණු ({bookmarkedPages.length})
+                </button>
               </div>
-              {Array.from({ length: numPages }, (_, idx) => idx + 1).map((pNum) => (
-                <PdfThumbnailTile
-                  key={pNum}
-                  pdfDoc={pdfDoc}
-                  pageNum={pNum}
-                  isActive={pNum === pageNumber}
-                  isMatch={findMatches.includes(pNum)}
-                  onSelect={(p) => jumpToPage(p)}
-                />
-              ))}
+              {sidebarTab === 'pages' ? (
+                Array.from({ length: numPages }, (_, idx) => idx + 1).map((pNum) => (
+                  <PdfThumbnailTile
+                    key={pNum}
+                    pdfDoc={pdfDoc}
+                    pageNum={pNum}
+                    isActive={pNum === pageNumber}
+                    isMatch={findMatches.includes(pNum)}
+                    onSelect={(p) => jumpToPage(p)}
+                  />
+                ))
+              ) : bookmarkedPages.length === 0 ? (
+                <div className="text-[11px] text-slate-400 text-center py-6 px-2">
+                  Bookmark කර ඇති පිටු නැත. Toolbar හි Bookmark අයිකනය ඔබන්න.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {bookmarkedPages.map((pNum) => (
+                    <button
+                      key={pNum}
+                      type="button"
+                      onClick={() => jumpToPage(pNum)}
+                      className={`w-full px-3 py-2 rounded-lg text-left text-xs font-bold flex items-center justify-between cursor-pointer ${
+                        pNum === pageNumber
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                      }`}
+                    >
+                      <span>පිටුව {pNum}</span>
+                      <Bookmark className="w-3.5 h-3.5 text-amber-400 fill-current" />
+                    </button>
+                  ))}
+                </div>
+              )}
             </aside>
           )}
 
@@ -1212,9 +1336,16 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
             onMouseUp={handlePanMouseUp}
             onMouseLeave={handlePanMouseUp}
             onContextMenu={(e) => e.preventDefault()}
+            style={
+              readerTheme === 'sepia'
+                ? { filter: 'sepia(0.28) contrast(0.96)' }
+                : undefined
+            }
             className={`flex-1 overflow-auto overscroll-contain touch-pan-x touch-pan-y p-2 sm:p-5 relative select-none ${
               isHandTool ? 'cursor-grab active:cursor-grabbing' : ''
-            } ${darkTheme ? 'bg-[#32363c]' : 'bg-slate-300'}`}
+            } ${
+              darkTheme ? 'bg-[#32363c]' : readerTheme === 'sepia' ? 'bg-[#e6decb]' : 'bg-slate-300'
+            }`}
           >
             {useCloudFallback && cloudFallbackUrl ? (
               <iframe
@@ -1225,6 +1356,15 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
               />
             ) : (
               <>
+                {isLoadingDoc && (
+                  <div className="min-h-full flex flex-col items-center justify-center gap-3 text-slate-200">
+                    <Loader2 className="w-9 h-9 animate-spin text-amber-400" />
+                    <div className="text-xs sm:text-sm font-bold">
+                      PDF පොත විවෘත වෙමින් පවතී...
+                    </div>
+                  </div>
+                )}
+
                 {!isLoadingDoc && errorMsg && (
                   <div className="min-h-full flex items-center justify-center">
                     <div className="max-w-md bg-white p-6 rounded-2xl border border-amber-200 shadow-lg text-center space-y-4">
@@ -1270,37 +1410,45 @@ export const PdfViewerModal: React.FC<PdfViewerModalProps> = ({
                 )}
 
                 {!isLoadingDoc && !errorMsg && pdfDoc && numPages > 0 && (
-              <div className="space-y-5 pb-10">
-                {pagesToRender.map((pNum) => (
                   <div
-                    key={pNum}
-                    data-page-num={pNum}
-                    ref={(el) => {
-                      if (el) {
-                        pageWrapperRefs.current.set(pNum, el);
-                      } else {
-                        pageWrapperRefs.current.delete(pNum);
-                      }
-                    }}
-                    className="flex flex-col items-center gap-1.5"
+                    className={
+                      viewMode === 'facing'
+                        ? 'grid grid-cols-1 md:grid-cols-2 gap-4 items-start justify-items-center pb-10'
+                        : 'space-y-5 pb-10'
+                    }
                   >
-                    <PdfPageCanvas
-                      pdfDoc={pdfDoc}
-                      pageNum={pNum}
-                      targetWidth={targetPageWidth}
-                      rotation={rotation}
-                      defaultAspectRatio={defaultAspectRatio}
-                      isNearViewport={viewMode === 'single' || visiblePageSet.has(pNum)}
-                      isHighlighted={findMatches.includes(pNum)}
-                      initialPreviewUrl={pNum === 1 ? firstPagePreviewUrl : undefined}
-                    />
-                    <div className="px-2.5 py-0.5 rounded-full bg-slate-900/75 text-slate-200 text-[11px] font-bold tabular-nums">
-                      {pNum} / {numPages}
-                    </div>
+                    {pagesToRender.map((pNum) => (
+                      <div
+                        key={pNum}
+                        data-page-num={pNum}
+                        ref={(el) => {
+                          if (el) {
+                            pageWrapperRefs.current.set(pNum, el);
+                          } else {
+                            pageWrapperRefs.current.delete(pNum);
+                          }
+                        }}
+                        className="flex flex-col items-center gap-1.5"
+                      >
+                        <PdfPageCanvas
+                          pdfDoc={pdfDoc}
+                          pageNum={pNum}
+                          targetWidth={targetPageWidth}
+                          rotation={rotation}
+                          defaultAspectRatio={defaultAspectRatio}
+                          isNearViewport={
+                            viewMode === 'single' || viewMode === 'facing' || visiblePageSet.has(pNum)
+                          }
+                          isHighlighted={findMatches.includes(pNum)}
+                          initialPreviewUrl={pNum === 1 ? firstPagePreviewUrl : undefined}
+                        />
+                        <div className="px-2.5 py-0.5 rounded-full bg-slate-900/75 text-slate-200 text-[11px] font-bold tabular-nums">
+                          {pNum} / {numPages}
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
-                </div>
-              )}
+                )}
               </>
             )}
           </div>

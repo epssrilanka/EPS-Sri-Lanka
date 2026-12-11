@@ -298,7 +298,7 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
   compact = false,
   onBack,
 }) => {
-  const { canDownloadPaidContent, setNotification } = useApp();
+  const { canDownloadPaidContent, recordStudyActivity, setNotification } = useApp();
   const cleanUrl = extractCleanMediaUrl(pkg.videoSourceUrl);
   const [isLoading, setIsLoading] = useState(true);
   const [packData, setPackData] = useState<VideoPackProbeResponse | null>(null);
@@ -554,13 +554,14 @@ export const SingleVideoPackageViewer: React.FC<SingleVideoPackageViewerProps> =
       setShowSpeedMenu(false);
       setShowHud(true);
       markWatched(v.index, true);
+      recordStudyActivity('books_audio_video', 1, `video_${pkg.id}_${v.index}`);
       if (!v.streamUrl && v.previewUrl) {
         setStreamStage('embed');
       } else {
         setStreamStage('proxy');
       }
     },
-    [videos, markWatched]
+    [videos, markWatched, pkg.id, recordStudyActivity]
   );
 
   const canUseRepair = Boolean(activeVideo?.streamUrl?.startsWith('/api/video-proxy?'));
@@ -1801,7 +1802,7 @@ export const VideoPackageSection: React.FC = () => {
   if (!isLoggedInStudent) {
     return (
       <div className="space-y-8">
-        <LecturerVideoCoursesSection />
+        <LecturerVideoCoursesSection variant="full" />
         <div className="bg-white rounded-2xl border border-slate-200 p-6 sm:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-[#092B63] text-[11px] font-black">
@@ -1878,7 +1879,7 @@ export const VideoPackageSection: React.FC = () => {
 
   return (
     <div className="space-y-8">
-      <LecturerVideoCoursesSection />
+      <LecturerVideoCoursesSection variant="full" />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
         <div className="flex items-center gap-3">
           <div className="w-11 h-11 rounded-xl bg-blue-50 text-[#092B63] flex items-center justify-center shrink-0">

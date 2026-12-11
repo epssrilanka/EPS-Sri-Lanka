@@ -206,10 +206,6 @@ export const DictionarySection: React.FC = () => {
   };
 
   const countWordSearch = (normalized: string): boolean => {
-    if (isUnlimited) {
-      lastCountedQueryRef.current = normalized;
-      return true;
-    }
     if (hasSearchedWordToday(normalized)) {
       lastCountedQueryRef.current = normalized;
       return true;
@@ -219,13 +215,13 @@ export const DictionarySection: React.FC = () => {
       (normalized.startsWith(lastCountedQueryRef.current) ||
         lastCountedQueryRef.current.startsWith(normalized));
 
-    if (!canSearchDictionary && !isExtendingSameWord && lastCountedQueryRef.current !== normalized) {
+    if (!isUnlimited && !canSearchDictionary && !isExtendingSameWord && lastCountedQueryRef.current !== normalized) {
       setLimitModalOpen(true);
       return false;
     }
     if (!isExtendingSameWord && lastCountedQueryRef.current !== normalized) {
       const ok = incrementDictionarySearch(normalized);
-      if (!ok) {
+      if (!ok && !isUnlimited) {
         setLimitModalOpen(true);
         return false;
       }

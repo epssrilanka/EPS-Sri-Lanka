@@ -37,7 +37,13 @@ export const onRequest = async (context: CfContext): Promise<Response> => {
     env
   );
   const url = new URL(request.url);
-  const isHttps = url.protocol === 'https:' || request.headers.get('x-forwarded-proto') === 'https';
+  const originHeader = (request.headers.get('origin') || '').toLowerCase();
+  const refererHeader = (request.headers.get('referer') || '').toLowerCase();
+  const isHttps =
+    url.protocol === 'https:' ||
+    request.headers.get('x-forwarded-proto') === 'https' ||
+    originHeader.startsWith('https://') ||
+    refererHeader.startsWith('https://');
   const result = await handleGatewayAction(body, env, claims, isHttps);
 
   const headers = new Headers({

@@ -1135,7 +1135,9 @@ export const LecturerPortalPage: React.FC = () => {
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900">{s.courseTitle}</div>
                           <div className="text-[11px] text-slate-500">
-                            {s.purchaseScope === 'single_lesson' && s.lessonTitle
+                            {s.purchaseScope === 'year_package'
+                              ? 'Complete Teacher Year Package'
+                              : s.purchaseScope === 'single_lesson' && s.lessonTitle
                               ? s.lessonTitle
                               : 'Full Course Package'}
                           </div>

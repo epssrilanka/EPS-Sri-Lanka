@@ -5,12 +5,14 @@ import {
   ChevronDown,
   FileQuestion,
   GraduationCap,
+  Home,
   Languages,
   LayoutDashboard,
   LifeBuoy,
   LogIn,
   LogOut,
   Menu,
+  Package,
   Search,
   ShieldCheck,
   UserCheck,
@@ -31,6 +33,8 @@ type HeaderNavTarget =
   | 'videos'
   | 'support';
 
+type DropdownGroupKey = 'learn' | 'practice';
+
 export const Header: React.FC = () => {
   const {
     currentUser,
@@ -42,18 +46,20 @@ export const Header: React.FC = () => {
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [moreDropdownOpen, setMoreDropdownOpen] = useState(false);
-  const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<DropdownGroupKey | null>(null);
+  const [mobileOpenGroup, setMobileOpenGroup] = useState<DropdownGroupKey | null>('learn');
+  const navContainerRef = useRef<HTMLElement | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setMoreDropdownOpen(false);
+      if (navContainerRef.current && !navContainerRef.current.contains(e.target as Node)) {
+        setOpenDropdown(null);
       }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setMoreDropdownOpen(false);
+        setOpenDropdown(null);
         setMobileMenuOpen(false);
       }
     };
@@ -62,21 +68,122 @@ export const Header: React.FC = () => {
     return () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
+      if (hoverCloseTimerRef.current) {
+        window.clearTimeout(hoverCloseTimerRef.current);
+      }
     };
   }, []);
+
+  const clearHoverTimer = () => {
+    if (hoverCloseTimerRef.current) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  const handleGroupMouseEnter = (group: DropdownGroupKey) => {
+    clearHoverTimer();
+    setOpenDropdown(group);
+  };
+
+  const handleGroupMouseLeave = () => {
+    clearHoverTimer();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setOpenDropdown(null);
+    }, 120);
+  };
 
   const handleNav = (view: HeaderNavTarget) => {
     setActiveView(view);
     setMobileMenuOpen(false);
-    setMoreDropdownOpen(false);
+    setOpenDropdown(null);
   };
 
+  const handleScrollToPackages = (e?: React.MouseEvent) => {
+    setMobileMenuOpen(false);
+    setOpenDropdown(null);
+    if (activeView !== 'home') {
+      e?.preventDefault();
+      setActiveView('home');
+      window.setTimeout(() => {
+        document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth' });
+      }, 120);
+    } else {
+      e?.preventDefault();
+      document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth' });
+    }
+  };
+
+  const isLearnGroupActive = ['beginner', 'books', 'audio', 'dictionary', 'videos'].includes(
+    activeView
+  );
+  const isPracticeGroupActive = ['ubt_exam', 'questions'].includes(activeView);
+
   const navBtnClass = (isActive: boolean) =>
-    `nav-item-animated px-2 py-1.5 rounded-lg text-[13px] font-semibold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+    `nav-item-animated px-3 py-2 rounded-xl text-[13px] font-bold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
       isActive
-        ? 'text-[#092B63] font-extrabold bg-blue-50/70'
+        ? 'text-[#092B63] font-extrabold bg-blue-50/80'
         : 'text-slate-700 hover:text-[#092B63] hover:bg-slate-50'
     }`;
+
+  const dropdownItemClass = (isActive: boolean) =>
+    `w-full text-left px-3 py-2.5 rounded-xl flex items-start gap-2.5 cursor-pointer transition-colors ${
+      isActive
+        ? 'bg-blue-50/90 text-[#092B63]'
+        : 'hover:bg-slate-50 text-slate-800'
+    }`;
+
+  const learnMenuItems: Array<{
+    target: HeaderNavTarget;
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      target: 'beginner',
+      title: 'මුල සිට කොරියානු',
+      subtitle: 'හෝඩිය, ස්වර හා ව්‍යංජන අකුරු',
+      icon: <Languages className="w-4 h-4 text-[#C51D3A] shrink-0 mt-0.5" />,
+    },
+    {
+      target: 'books',
+      title: 'පොත් සහ ශබ්ද පට',
+      subtitle: 'EPS පොත් 1 & 2 (PDF) සහ Audio Pack',
+      icon: <BookOpen className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />,
+    },
+    {
+      target: 'dictionary',
+      title: 'කොරියානු ඩික්ෂනරිය',
+      subtitle: 'සිංහල අර්ථ හා ශබ්ද උච්චාරණය',
+      icon: <Search className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />,
+    },
+    {
+      target: 'videos',
+      title: 'පාඩම් 60 වීඩියෝ',
+      subtitle: 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Lifetime)',
+      icon: <Video className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />,
+    },
+  ];
+
+  const practiceMenuItems: Array<{
+    target: HeaderNavTarget;
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+  }> = [
+    {
+      target: 'ubt_exam',
+      title: 'UBT Online Exams',
+      subtitle: 'දිනපතා සැබෑ විභාග ආකෘති පත්‍ර',
+      icon: <GraduationCap className="w-4 h-4 text-[#164B9B] shrink-0 mt-0.5" />,
+    },
+    {
+      target: 'questions',
+      title: 'ප්‍රශ්න බැංකුව 2000+',
+      subtitle: 'සිංහල විවරණ සහිත දෛනික පුහුණුව',
+      icon: <FileQuestion className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />,
+    },
+  ];
 
   return (
     <header className="sticky top-0 z-40 bg-white lg:bg-white/95 lg:backdrop-blur-md border-b border-slate-200/90 shadow-xs">
@@ -101,201 +208,167 @@ export const Header: React.FC = () => {
             alt="EPS Sri Lanka - Your Korean Dream, Our Support"
             decoding="async"
             fetchPriority="high"
-            className="h-12 sm:h-16 md:h-20 w-auto max-w-[130px] sm:max-w-[220px] xl:max-w-[260px] object-contain"
+            className="h-11 sm:h-16 md:h-20 w-auto max-w-[125px] sm:max-w-[210px] xl:max-w-[250px] object-contain"
           />
         </button>
 
-        {/* Zone 2: Clean Single-Line Navigation Links */}
-        <nav className="hidden xl:flex items-center gap-1.5 2xl:gap-2.5" aria-label="Main Navigation">
+        {/* Zone 2: Condensed 4-5 Category Animated Navigation (Visible lg+) */}
+        <nav
+          ref={navContainerRef}
+          className="hidden lg:flex items-center gap-1 xl:gap-2"
+          aria-label="Main Navigation"
+        >
+          {/* Category 1: Home / Student Dashboard */}
           {currentUser?.role === 'student' ? (
-            <>
-              <button
-                type="button"
-                data-active={activeView === 'dashboard'}
-                onClick={() => handleNav('dashboard')}
-                className={navBtnClass(activeView === 'dashboard')}
-              >
-                <LayoutDashboard className="w-4 h-4 text-[#092B63]" />
-                <span>ප්‍රධාන පුවරුව</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'beginner'}
-                onClick={() => handleNav('beginner')}
-                className={navBtnClass(activeView === 'beginner')}
-              >
-                <Languages className="w-4 h-4 text-[#C51D3A]" />
-                <span>මුල සිට ඉගෙනුම</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'ubt_exam'}
-                onClick={() => handleNav('ubt_exam')}
-                className={navBtnClass(activeView === 'ubt_exam')}
-              >
-                <GraduationCap className="w-4 h-4 text-[#164B9B]" />
-                <span>UBT විභාග</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'questions'}
-                onClick={() => handleNav('questions')}
-                className={navBtnClass(activeView === 'questions')}
-              >
-                <FileQuestion className="w-4 h-4 text-emerald-600" />
-                <span>ප්‍රශ්න බැංකුව</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'dictionary'}
-                onClick={() => handleNav('dictionary')}
-                className={navBtnClass(activeView === 'dictionary')}
-              >
-                <Search className="w-4 h-4 text-amber-600" />
-                <span>ඩික්ෂනරිය</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'videos'}
-                onClick={() => handleNav('videos')}
-                className={navBtnClass(activeView === 'videos')}
-              >
-                <Video className="w-4 h-4 text-indigo-600" />
-                <span>වීඩියෝ පාඨමාලා</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'books'}
-                onClick={() => handleNav('books')}
-                className={navBtnClass(activeView === 'books')}
-              >
-                <BookOpen className="w-4 h-4 text-blue-600" />
-                <span>පොත් & ශබ්ද</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'support'}
-                onClick={() => handleNav('support')}
-                className={navBtnClass(activeView === 'support')}
-              >
-                <LifeBuoy className="w-4 h-4 text-rose-600" />
-                <span>Support</span>
-              </button>
-            </>
+            <button
+              type="button"
+              data-active={activeView === 'dashboard'}
+              onClick={() => handleNav('dashboard')}
+              className={navBtnClass(activeView === 'dashboard')}
+            >
+              <LayoutDashboard className="w-4 h-4 text-[#092B63]" />
+              <span>මගේ Dashboard</span>
+            </button>
           ) : (
-            <>
-              <button
-                type="button"
-                data-active={activeView === 'home'}
-                onClick={() => handleNav('home')}
-                className={navBtnClass(activeView === 'home')}
-              >
-                <span>මුල් පිටුව</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'beginner'}
-                onClick={() => handleNav('beginner')}
-                className={navBtnClass(activeView === 'beginner')}
-              >
-                <Languages className="w-4 h-4 text-[#C51D3A]" />
-                <span>මුල සිට</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'ubt_exam'}
-                onClick={() => handleNav('ubt_exam')}
-                className={navBtnClass(activeView === 'ubt_exam')}
-              >
-                <GraduationCap className="w-4 h-4 text-[#164B9B]" />
-                <span>UBT Exams</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'questions'}
-                onClick={() => handleNav('questions')}
-                className={navBtnClass(activeView === 'questions')}
-              >
-                <FileQuestion className="w-4 h-4 text-emerald-600" />
-                <span>ප්‍රශ්න 2000+</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'dictionary'}
-                onClick={() => handleNav('dictionary')}
-                className={navBtnClass(activeView === 'dictionary')}
-              >
-                <Search className="w-4 h-4 text-amber-600" />
-                <span>ඩික්ෂනරිය</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'videos'}
-                onClick={() => handleNav('videos')}
-                className={navBtnClass(activeView === 'videos')}
-              >
-                <Video className="w-4 h-4 text-indigo-600" />
-                <span>වීඩියෝ පාඨමාලා</span>
-              </button>
-              <button
-                type="button"
-                data-active={activeView === 'books'}
-                onClick={() => handleNav('books')}
-                className={navBtnClass(activeView === 'books')}
-              >
-                <BookOpen className="w-4 h-4 text-blue-600" />
-                <span>පොත් & ශබ්ද</span>
-              </button>
-              <a
-                href="#packages"
-                onClick={(e) => {
-                  if (activeView !== 'home') {
-                    e.preventDefault();
-                    setActiveView('home');
-                    setTimeout(() => {
-                      document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth' });
-                    }, 100);
-                  }
-                }}
-                className={navBtnClass(false)}
-              >
-                <span>පැකේජ</span>
-              </a>
+            <button
+              type="button"
+              data-active={activeView === 'home'}
+              onClick={() => handleNav('home')}
+              className={navBtnClass(activeView === 'home')}
+            >
+              <Home className="w-4 h-4 text-[#092B63]" />
+              <span>මුල් පිටුව</span>
+            </button>
+          )}
 
-              {/* Portals & Support Dropdown */}
-              <div className="relative" ref={dropdownRef}>
-                <button
-                  type="button"
-                  aria-expanded={moreDropdownOpen}
-                  onClick={() => setMoreDropdownOpen((v) => !v)}
-                  className={navBtnClass(activeView === 'support')}
+          {/* Category 2: Learning Resources Dropdown */}
+          <div
+            className="relative"
+            onMouseEnter={() => handleGroupMouseEnter('learn')}
+            onMouseLeave={handleGroupMouseLeave}
+          >
+            <button
+              type="button"
+              data-active={isLearnGroupActive}
+              aria-expanded={openDropdown === 'learn'}
+              aria-haspopup="menu"
+              onClick={() =>
+                setOpenDropdown((prev) => (prev === 'learn' ? null : 'learn'))
+              }
+              className={navBtnClass(isLearnGroupActive || openDropdown === 'learn')}
+            >
+              <BookOpen className="w-4 h-4 text-[#C51D3A]" />
+              <span>ඉගෙනුම් සම්පත්</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                  openDropdown === 'learn' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {openDropdown === 'learn' && (
+              <div className="absolute left-0 top-full pt-2 w-72 z-50">
+                <div
+                  role="menu"
+                  className="nav-dropdown-enter bg-white rounded-2xl border border-slate-200 shadow-xl p-2 space-y-1"
                 >
-                  <span>තවත්</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                      moreDropdownOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {moreDropdownOpen && (
-                  <div className="nav-dropdown-enter absolute right-0 mt-2 w-60 bg-white rounded-2xl border border-slate-200 shadow-xl p-1.5 z-50">
+                  {learnMenuItems.map((item) => (
                     <button
+                      key={item.target}
                       type="button"
-                      onClick={() => handleNav('support')}
-                      className="w-full text-left px-3 py-2.5 rounded-xl hover:bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-2.5 cursor-pointer transition-colors"
+                      role="menuitem"
+                      onClick={() => handleNav(item.target)}
+                      className={dropdownItemClass(activeView === item.target)}
                     >
-                      <LifeBuoy className="w-4 h-4 text-rose-600 shrink-0" />
-                      <div>
-                        <div>Support &amp; පැමිණිලි</div>
-                        <div className="text-[10px] font-normal text-slate-500">ගැටලු සහ උදව්</div>
+                      {item.icon}
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold">{item.title}</div>
+                        <div className="text-[11px] text-slate-500 font-normal leading-snug">
+                          {item.subtitle}
+                        </div>
                       </div>
                     </button>
-                  </div>
-                )}
+                  ))}
+                </div>
               </div>
-            </>
+            )}
+          </div>
+
+          {/* Category 3: Exams & Practice Dropdown */}
+          <div
+            className="relative"
+            onMouseEnter={() => handleGroupMouseEnter('practice')}
+            onMouseLeave={handleGroupMouseLeave}
+          >
+            <button
+              type="button"
+              data-active={isPracticeGroupActive}
+              aria-expanded={openDropdown === 'practice'}
+              aria-haspopup="menu"
+              onClick={() =>
+                setOpenDropdown((prev) => (prev === 'practice' ? null : 'practice'))
+              }
+              className={navBtnClass(isPracticeGroupActive || openDropdown === 'practice')}
+            >
+              <GraduationCap className="w-4 h-4 text-[#164B9B]" />
+              <span>විභාග සහ පුහුණු</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                  openDropdown === 'practice' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {openDropdown === 'practice' && (
+              <div className="absolute left-0 top-full pt-2 w-68 z-50">
+                <div
+                  role="menu"
+                  className="nav-dropdown-enter bg-white rounded-2xl border border-slate-200 shadow-xl p-2 space-y-1"
+                >
+                  {practiceMenuItems.map((item) => (
+                    <button
+                      key={item.target}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleNav(item.target)}
+                      className={dropdownItemClass(activeView === item.target)}
+                    >
+                      {item.icon}
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold">{item.title}</div>
+                        <div className="text-[11px] text-slate-500 font-normal leading-snug">
+                          {item.subtitle}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Category 4: Packages (Non-student or quick compare) */}
+          {currentUser?.role !== 'student' && (
+            <a
+              href="#packages"
+              onClick={handleScrollToPackages}
+              className={navBtnClass(false)}
+            >
+              <Package className="w-4 h-4 text-amber-600" />
+              <span>පැකේජ</span>
+            </a>
           )}
+
+          {/* Category 5: Support */}
+          <button
+            type="button"
+            data-active={activeView === 'support'}
+            onClick={() => handleNav('support')}
+            className={navBtnClass(activeView === 'support')}
+          >
+            <LifeBuoy className="w-4 h-4 text-rose-600" />
+            <span>සහය</span>
+          </button>
         </nav>
 
         {/* Zone 3: Actions & Account controls */}
@@ -332,7 +405,7 @@ export const Header: React.FC = () => {
                 </button>
               )}
 
-              <div className="hidden sm:flex flex-col text-right">
+              <div className="hidden xl:flex flex-col text-right">
                 <span className="text-xs font-bold text-slate-900 truncate max-w-[120px]">
                   {currentUser.name}
                 </span>
@@ -346,6 +419,7 @@ export const Header: React.FC = () => {
                 onClick={logout}
                 className="p-2 text-slate-600 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
                 title="ඉවත් වන්න (Logout)"
+                aria-label="Logout"
               >
                 <LogOut className="w-4 h-4" />
               </button>
@@ -375,98 +449,140 @@ export const Header: React.FC = () => {
             </div>
           )}
 
-          {/* Mobile menu hamburger */}
+          {/* Mobile / Tablet menu hamburger */}
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
-            className="xl:hidden p-2 text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer shrink-0 transition-colors"
+            className="lg:hidden p-2 text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer shrink-0 transition-colors"
             aria-label="Toggle Menu"
+            aria-expanded={mobileMenuOpen}
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
         </div>
       </div>
 
-      {/* Animated Mobile Nav Drawer */}
+      {/* Animated Mobile / Tablet Navigation Drawer */}
       {mobileMenuOpen && (
-        <div className="mobile-drawer-enter xl:hidden border-t border-slate-200 bg-white px-4 pt-3 pb-6 space-y-1.5 max-h-[calc(100dvh-4.5rem)] overflow-y-auto shadow-lg">
-          {currentUser?.role !== 'student' && (
-            <button
-              type="button"
-              onClick={() => handleNav('home')}
-              className="w-full text-left px-3 py-2.5 font-semibold text-slate-800 hover:bg-slate-50 rounded-xl"
-            >
-              මුල් පිටුව
-            </button>
-          )}
-
-          {currentUser?.role === 'student' && (
+        <div className="mobile-drawer-enter lg:hidden border-t border-slate-200 bg-white px-3 sm:px-4 pt-3 pb-6 space-y-2 max-h-[calc(100dvh-4rem)] overflow-y-auto shadow-lg">
+          {currentUser?.role === 'student' ? (
             <button
               type="button"
               onClick={() => handleNav('dashboard')}
-              className="w-full text-left px-3 py-2.5 font-bold text-[#092B63] bg-blue-50 rounded-xl flex items-center gap-2"
+              className="w-full text-left px-3.5 py-2.5 font-bold text-[#092B63] bg-blue-50 rounded-xl flex items-center gap-2.5 text-sm"
             >
-              <LayoutDashboard className="w-4 h-4" />
-              <span>ප්‍රධාන පුවරුව (Dashboard Overview)</span>
+              <LayoutDashboard className="w-4 h-4 shrink-0" />
+              <span>මගේ Dashboard</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleNav('home')}
+              className="w-full text-left px-3.5 py-2.5 font-bold text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 text-sm"
+            >
+              <Home className="w-4 h-4 text-[#092B63] shrink-0" />
+              <span>මුල් පිටුව</span>
+            </button>
+          )}
+
+          {/* Mobile Accordion Group 1: Learning Resources */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+            <button
+              type="button"
+              onClick={() =>
+                setMobileOpenGroup((prev) => (prev === 'learn' ? null : 'learn'))
+              }
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-black text-slate-900 cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-[#C51D3A]" />
+                <span>ඉගෙනුම් සම්පත්</span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
+                  mobileOpenGroup === 'learn' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {mobileOpenGroup === 'learn' && (
+              <div className="px-2 pb-2 space-y-1 border-t border-slate-200/80 pt-1.5 bg-white">
+                {learnMenuItems.map((item) => (
+                  <button
+                    key={item.target}
+                    type="button"
+                    onClick={() => handleNav(item.target)}
+                    className={`w-full text-left px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-bold ${
+                      activeView === item.target
+                        ? 'bg-blue-50 text-[#092B63]'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Mobile Accordion Group 2: Exams & Practice */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+            <button
+              type="button"
+              onClick={() =>
+                setMobileOpenGroup((prev) => (prev === 'practice' ? null : 'practice'))
+              }
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-black text-slate-900 cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <GraduationCap className="w-4 h-4 text-[#164B9B]" />
+                <span>විභාග සහ පුහුණු</span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
+                  mobileOpenGroup === 'practice' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {mobileOpenGroup === 'practice' && (
+              <div className="px-2 pb-2 space-y-1 border-t border-slate-200/80 pt-1.5 bg-white">
+                {practiceMenuItems.map((item) => (
+                  <button
+                    key={item.target}
+                    type="button"
+                    onClick={() => handleNav(item.target)}
+                    className={`w-full text-left px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-bold ${
+                      activeView === item.target
+                        ? 'bg-blue-50 text-[#092B63]'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {currentUser?.role !== 'student' && (
+            <button
+              type="button"
+              onClick={() => handleScrollToPackages()}
+              className="w-full text-left px-3.5 py-2.5 font-bold text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 text-xs"
+            >
+              <Package className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>පැකේජ සහ මිල ගණන්</span>
             </button>
           )}
 
           <button
             type="button"
-            onClick={() => handleNav('beginner')}
-            className="w-full text-left px-3 py-2.5 font-bold text-[#C51D3A] bg-rose-50/70 hover:bg-rose-50 rounded-xl flex items-center gap-2"
-          >
-            <Languages className="w-4 h-4 text-[#C51D3A]" />
-            <span>මුල සිට කොරියානු ඉගෙනුම (Beginners)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => handleNav('ubt_exam')}
-            className="w-full text-left px-3 py-2.5 font-medium text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2"
-          >
-            <GraduationCap className="w-4 h-4 text-blue-700" />
-            <span>UBT Exams (Online විභාග)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav('questions')}
-            className="w-full text-left px-3 py-2.5 font-medium text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2"
-          >
-            <FileQuestion className="w-4 h-4 text-emerald-600" />
-            <span>ප්‍රශ්න බැංකුව (2000+)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav('dictionary')}
-            className="w-full text-left px-3 py-2.5 font-medium text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2"
-          >
-            <Search className="w-4 h-4 text-amber-600" />
-            <span>කොරියානු-සිංහල ඩික්ෂනරිය</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav('videos')}
-            className="w-full text-left px-3 py-2.5 font-bold text-indigo-800 bg-indigo-50/70 hover:bg-indigo-50 rounded-xl flex items-center gap-2"
-          >
-            <Video className="w-4 h-4 text-indigo-600" />
-            <span>වීඩියෝ පාඨමාලා (Video Courses)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleNav('books')}
-            className="w-full text-left px-3 py-2.5 font-medium text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2"
-          >
-            <BookOpen className="w-4 h-4 text-blue-600" />
-            <span>නොමිලේ පොත් &amp; Audio Pack</span>
-          </button>
-          <button
-            type="button"
             onClick={() => handleNav('support')}
-            className="w-full text-left px-3 py-2.5 font-medium text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2"
+            className="w-full text-left px-3.5 py-2.5 font-bold text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 text-xs"
           >
-            <LifeBuoy className="w-4 h-4 text-rose-600" />
-            <span>Support &amp; පැමිණිලි</span>
+            <LifeBuoy className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>සහය &amp; Support</span>
           </button>
 
           {currentUser && (
@@ -475,12 +591,12 @@ export const Header: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleNav('admin')}
-                  className="flex-1 text-left px-3 py-2 font-bold text-blue-900 bg-blue-50 rounded-xl"
+                  className="flex-1 text-left px-3 py-2 font-bold text-blue-900 bg-blue-50 rounded-xl text-xs"
                 >
                   Admin Panel වෙත යන්න
                 </button>
               ) : (
-                <div className="px-3 py-1 text-xs text-slate-600 font-semibold">
+                <div className="px-3 py-1 text-xs text-slate-600 font-semibold truncate">
                   {currentUser.name} · {currentUser.packageTier.toUpperCase()}
                 </div>
               )}
@@ -490,7 +606,7 @@ export const Header: React.FC = () => {
                   setMobileMenuOpen(false);
                   logout();
                 }}
-                className="px-3 py-2 text-xs font-bold text-red-600 bg-red-50 rounded-xl"
+                className="px-3 py-2 text-xs font-bold text-red-600 bg-red-50 rounded-xl shrink-0"
               >
                 ඉවත් වන්න
               </button>

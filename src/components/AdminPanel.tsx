@@ -175,6 +175,7 @@ export const AdminPanel: React.FC = () => {
     deleteStudentUser,
     upgradeStudentPackage,
     toggleStudentActivation,
+    markStudentWhatsAppSent,
     studentHasVideoAccess,
     grantStudentVideoAccess,
     setViewingSlipUrl,
@@ -1729,14 +1730,166 @@ export const AdminPanel: React.FC = () => {
   const [confirmDeleteStudentId, setConfirmDeleteStudentId] = useState<string | null>(null);
   const [payhereDispatchFilter, setPayhereDispatchFilter] = useState<'all' | 'new_only'>('all');
   const [dispatchBusyOrderId, setDispatchBusyOrderId] = useState<string | null>(null);
+  const [dispatchBusyStudentId, setDispatchBusyStudentId] = useState<string | null>(null);
+  const [activatingStudentId, setActivatingStudentId] = useState<string | null>(null);
   const [copiedAdminCred, setCopiedAdminCred] = useState<string | null>(null);
+  const [orderSearchQuery, setOrderSearchQuery] = useState('');
+  const [studentSearchQuery, setStudentSearchQuery] = useState('');
+  const [studentActivationFilter, setStudentActivationFilter] = useState<
+    'all' | 'pending' | 'active' | 'whatsapp_unsent' | 'whatsapp_sent'
+  >('all');
+
+  const normalizedOrderSearch = orderSearchQuery.trim().toLowerCase();
+  const matchesOrderSearch = (ord: PaymentOrder) => {
+    if (!normalizedOrderSearch) return true;
+    const haystack = [
+      ord.fullName,
+      ord.nic,
+      ord.whatsapp,
+      ord.email,
+      ord.transactionId,
+      ord.assignedUsername,
+      ord.packageTier,
+      ord.paymentMethod,
+      ord.city,
+      ord.promoCode,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(normalizedOrderSearch);
+  };
 
   const pendingOrders = orders.filter((o) => o.status === 'pending');
   const approvedOrders = orders.filter((o) => o.status === 'approved');
   const rejectedOrders = orders.filter((o) => o.status === 'rejected');
 
+  const filteredPendingOrders = pendingOrders.filter(matchesOrderSearch);
+  const filteredApprovedOrders = approvedOrders.filter(matchesOrderSearch);
+  const filteredRejectedOrders = rejectedOrders.filter(matchesOrderSearch);
+
+  // Student activation queue & unified all-account WhatsApp dispatch
+  const studentOnlyUsers = users.filter((u) => u.role === 'student');
+  const pendingActivationStudents = studentOnlyUsers
+    .filter((u) => u.isActive !== true)
+    .sort((a, b) => {
+      const tA = new Date(a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.createdAt || 0).getTime() || 0;
+      return tA - tB;
+    });
+
+  const activatedStudentAccounts = studentOnlyUsers
+    .filter((u) => u.isActive === true)
+    .sort((a, b) => {
+      const tA = new Date(a.activatedAt || a.createdAt || 0).getTime() || 0;
+      const tB = new Date(b.activatedAt || b.createdAt || 0).getTime() || 0;
+      return tA - tB;
+    });
+
+  const normalizedStudentSearch = studentSearchQuery.trim().toLowerCase();
+  const matchesStudentSearch = (u: User) => {
+    if (!normalizedStudentSearch) return true;
+    const haystack = [u.name, u.username, u.whatsapp, u.email, u.packageTier, u.id]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(normalizedStudentSearch);
+  };
+
+  const getLatestApprovedOrderForStudent = (u: User): PaymentOrder | undefined =>
+    approvedOrders
+      .filter(
+        (o) =>
+          o.studentId === u.id ||
+          (u.username && o.assignedUsername && o.assignedUsername.toLowerCase() === u.username.toLowerCase()) ||
+          (u.whatsapp && o.whatsapp && o.whatsapp === u.whatsapp)
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.approvedAt || b.submittedAt || 0).getTime() -
+          new Date(a.approvedAt || a.submittedAt || 0).getTime()
+      )[0];
+
+  const allUnsentWhatsAppStudents = activatedStudentAccounts.filter(
+    (u) => !u.whatsappSentAt && matchesStudentSearch(u)
+  );
+  const allSentWhatsAppStudents = activatedStudentAccounts
+    .filter((u) => Boolean(u.whatsappSentAt) && matchesStudentSearch(u))
+    .sort(
+      (a, b) =>
+        new Date(b.whatsappSentAt || 0).getTime() - new Date(a.whatsappSentAt || 0).getTime()
+    );
+
+  const totalUnsentWhatsAppStudentsCount = activatedStudentAccounts.filter((u) => !u.whatsappSentAt).length;
+  const totalSentWhatsAppStudentsCount = activatedStudentAccounts.filter((u) => Boolean(u.whatsappSentAt)).length;
+
+  const filteredDirectoryUsers = users.filter((u) => {
+    if (!matchesStudentSearch(u)) return false;
+    if (studentActivationFilter === 'pending') return u.role === 'student' && u.isActive !== true;
+    if (studentActivationFilter === 'active') return u.role === 'student' && u.isActive === true;
+    if (studentActivationFilter === 'whatsapp_unsent') {
+      return u.role === 'student' && u.isActive === true && !u.whatsappSentAt;
+    }
+    if (studentActivationFilter === 'whatsapp_sent') {
+      return u.role === 'student' && u.isActive === true && Boolean(u.whatsappSentAt);
+    }
+    return true;
+  });
+
+  const buildUnifiedStudentWhatsAppMessage = (u: User): string => {
+    const latestOrder = getLatestApprovedOrderForStudent(u);
+    const pkgLabelMap: Record<PackageTier, string> = {
+      free: 'FREE Package',
+      silver: 'SILVER Package',
+      gold: 'GOLD Package',
+      premium: 'PREMIUM Package',
+    };
+    const pkgLabel = pkgLabelMap[u.packageTier] || `${String(u.packageTier).toUpperCase()} Package`;
+    const videoAddon = studentHasVideoAccess(u) ? ' + පාඩම් 60 වීඩියෝ පැකේජය' : '';
+    const username = u.username || u.whatsapp || u.email;
+    const initialPassword = u.whatsapp || username;
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://epssrilanka.lk';
+    const paymentNote = latestOrder
+      ? latestOrder.paymentMethod === 'payhere'
+        ? 'PayHere ගෙවීම තහවුරු කර'
+        : latestOrder.paymentMethod === 'qr'
+        ? 'LankaQR ගෙවීම අනුමත කර'
+        : 'බැංකු ගෙවීම අනුමත කර'
+      : 'ලියාපදිංචිය අනුමත කර';
+
+    return [
+      `ආයුබෝවන් ${u.name},`,
+      `ඔබගේ EPS Sri Lanka — ${pkgLabel}${videoAddon} ගිණුම (${paymentNote}) සාර්ථකව සක්‍රිය (Active) කරන ලදී! 🎉`,
+      '',
+      `👤 Username: ${username}`,
+      `🔑 Password: ${initialPassword}`,
+      '',
+      `🌐 වෙබ් අඩවියට පිවිසෙන්න: ${origin}`,
+      `දැන්ම Login වී ඔබගේ පැකේජයට අදාළ UBT Online Exams, ප්‍රශ්න බැංකුව, ඩික්ෂනරිය සහ පාඩම් භාවිතා කළ හැක.`,
+      'ස්තූතියි! - EPS Sri Lanka',
+    ].join('\n');
+  };
+
+  const handleQuickActivateStudent = async (studentId: string, active: boolean) => {
+    setActivatingStudentId(studentId);
+    try {
+      await toggleStudentActivation(studentId, active);
+    } finally {
+      setActivatingStudentId(null);
+    }
+  };
+
+  const handleToggleStudentWhatsAppSent = async (studentId: string, sent: boolean) => {
+    setDispatchBusyStudentId(studentId);
+    try {
+      await markStudentWhatsAppSent(studentId, sent);
+    } finally {
+      setDispatchBusyStudentId(null);
+    }
+  };
+
   // PayHere-only auto-activated accounts for WhatsApp credential dispatch (split live into To Send vs Already Sent)
-  const payhereActivatedOrders = approvedOrders.filter((o) => o.paymentMethod === 'payhere');
+  const payhereActivatedOrders = filteredApprovedOrders.filter((o) => o.paymentMethod === 'payhere');
   const allPayhereNewCount = payhereActivatedOrders.filter((o) => Boolean(o.isNewAccount)).length;
   const allPayhereUnsentCount = payhereActivatedOrders.filter((o) => !o.credentialsSentAt).length;
   const allPayhereSentCount = payhereActivatedOrders.filter((o) => Boolean(o.credentialsSentAt)).length;
@@ -1956,6 +2109,20 @@ export const AdminPanel: React.FC = () => {
             <span className="text-xs font-bold text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl">
               Pending Slips: <strong className="text-amber-700 font-extrabold">{pendingOrders.length}</strong>
             </span>
+            {pendingActivationStudents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMainCategory('students');
+                  setActiveTab('students');
+                  setStudentActivationFilter('pending');
+                }}
+                className="text-xs font-black text-amber-950 bg-amber-300 hover:bg-amber-400 px-3 py-1.5 rounded-xl flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer animate-pulse"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Pending Free Accounts: {pendingActivationStudents.length}</span>
+              </button>
+            )}
             <span className="text-xs font-bold text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl">
               Students: <strong className="text-[#092B63] font-extrabold">{users.length}</strong>
             </span>
@@ -2083,9 +2250,11 @@ export const AdminPanel: React.FC = () => {
               <div className="min-w-0 flex-1">
                 <div className="flex items-center justify-between gap-1">
                   <h4 className="font-black text-xs sm:text-sm truncate">ශිෂ්‍ය ප්‍රජාව & සජීවී සහය</h4>
-                  {adminChat.totalUnread > 0 || supportTickets.length > 0 ? (
+                  {pendingActivationStudents.length > 0 || adminChat.totalUnread > 0 || supportTickets.length > 0 ? (
                     <span className="bg-amber-400 text-slate-950 text-[10px] font-black px-1.5 py-0.5 rounded-full shrink-0 animate-pulse">
-                      {adminChat.totalUnread + supportTickets.length} Open
+                      {pendingActivationStudents.length > 0
+                        ? `${pendingActivationStudents.length} Pending`
+                        : `${adminChat.totalUnread + supportTickets.length} Open`}
                     </span>
                   ) : (
                     <span
@@ -2337,7 +2506,12 @@ export const AdminPanel: React.FC = () => {
                   }`}
                 >
                   <Users className="w-4 h-4" />
-                  <span>ලියාපදිංචි සිසුන් ({users.length})</span>
+                  <span>ලියාපදිංචි සිසුන් &amp; WhatsApp ({users.length})</span>
+                  {pendingActivationStudents.length > 0 && (
+                    <span className="bg-amber-400 text-slate-950 text-[10px] px-1.5 py-0.5 rounded-full font-black">
+                      {pendingActivationStudents.length} Pending
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -2423,6 +2597,63 @@ export const AdminPanel: React.FC = () => {
         {/* TAB 1: ORDERS & APPROVALS */}
         {activeTab === 'orders' && (
           <div className="space-y-6">
+            {pendingActivationStudents.length > 0 && (
+              <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                <div className="flex items-start sm:items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0 font-black">
+                    <UserPlus className="w-5 h-5" />
+                  </div>
+                  <div className="text-xs">
+                    <p className="font-black text-amber-950 text-sm">
+                      අනුමැතිය බලාපොරොත්තු වන නව Free ගිණුම් {pendingActivationStudents.length}ක් ඇත!
+                    </p>
+                    <p className="text-amber-900 mt-0.5">
+                      එම සිසුන්ගේ Dashboard කොටස් දැනට අගුළු දමා (Disabled) ඇත — එක ක්ලික් එකකින් සක්‍රිය කර WhatsApp තොරතුරු යවන්න.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMainCategory('students');
+                    setActiveTab('students');
+                    setStudentActivationFilter('pending');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-extrabold shrink-0 transition-colors cursor-pointer"
+                >
+                  Pending ගිණුම් සක්‍රිය කරන්න →
+                </button>
+              </div>
+            )}
+
+            {/* Instant Order Search Bar */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-3 sm:p-4 shadow-xs flex flex-col sm:flex-row sm:items-center gap-3">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={orderSearchQuery}
+                  onChange={(e) => setOrderSearchQuery(e.target.value)}
+                  placeholder="නම, NIC / Username, WhatsApp, Email, Transaction ID හෝ Promo Code අනුව ගෙවීම් සොයන්න..."
+                  className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-500 outline-none text-xs font-medium text-slate-900"
+                />
+                {orderSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setOrderSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="text-[11px] font-bold text-slate-500 shrink-0 tabular-nums px-1">
+                Pending: <strong className="text-amber-700">{filteredPendingOrders.length}</strong> · Approved:{' '}
+                <strong className="text-emerald-700">{filteredApprovedOrders.length}</strong>
+              </div>
+            </div>
+
             <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-4 shadow-sm">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
                 <div>
@@ -2430,7 +2661,7 @@ export const AdminPanel: React.FC = () => {
                     <CreditCard className="w-5 h-5 text-blue-700" />
                     <span>පේන්ඩින් ගෙවීම් සහ ස්ලිප් පත් (Pending Slips &amp; PayHere)</span>
                     <span className="text-xs bg-amber-100 text-amber-800 px-2.5 py-0.5 rounded-md font-bold tabular-nums">
-                      {pendingOrders.length} Pending
+                      {filteredPendingOrders.length} Pending
                     </span>
                   </h3>
                   <p className="text-xs text-slate-500 mt-1">
@@ -2439,14 +2670,16 @@ export const AdminPanel: React.FC = () => {
                 </div>
               </div>
 
-              {pendingOrders.length === 0 ? (
+              {filteredPendingOrders.length === 0 ? (
                 <div className="text-center py-12 text-slate-600 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
                   <CheckCheck className="w-8 h-8 text-emerald-500 mx-auto mb-2 opacity-60" />
-                  මෙම අවස්ථාවේ අනුමත කිරීමට කිසිදු පේන්ඩින් ගෙවීමක් නොමැත. සියලුම ගිණුම් සක්‍රියයි.
+                  {normalizedOrderSearch
+                    ? 'ඔබ සෙවූ පදයට ගැලපෙන පේන්ඩින් ගෙවීම් නොමැත.'
+                    : 'මෙම අවස්ථාවේ අනුමත කිරීමට කිසිදු පේන්ඩින් ගෙවීමක් නොමැත. සියලුම ගිණුම් සක්‍රියයි.'}
                 </div>
               ) : (
                 <div className="space-y-4">
-                  {pendingOrders.map((ord) => {
+                  {filteredPendingOrders.map((ord) => {
                     const pkg = packages.find((p) => p.tier === ord.packageTier);
                     const durationDays = pkg?.durationDays ?? (ord.packageTier === 'silver' ? 30 : ord.packageTier === 'gold' ? 180 : -1);
                     const durationLabel =
@@ -2919,7 +3152,7 @@ export const AdminPanel: React.FC = () => {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                 <h3 className="text-lg font-black text-slate-900 flex items-center gap-2">
                   <CheckCheck className="w-5 h-5 text-emerald-600" />
-                  <span>අනුමත කළ ගිණුම් ලැයිස්තුව (Approved History - {approvedOrders.length})</span>
+                  <span>අනුමත කළ ගිණුම් ලැයිස්තුව (Approved History - {filteredApprovedOrders.length})</span>
                 </h3>
                 <span className="text-xs text-slate-500 font-semibold">
                   අනුමත/ප්‍රතික්ෂේප කර දින 3කට පසු ස්ලිප් පත් ස්වයංක්‍රීයව මැකේ
@@ -2927,7 +3160,7 @@ export const AdminPanel: React.FC = () => {
               </div>
 
               <div className="space-y-3">
-                {approvedOrders.map((ord) => (
+                {filteredApprovedOrders.map((ord) => (
                   <div
                     key={ord.id}
                     className="p-4 rounded-xl border border-slate-100 bg-white hover:bg-slate-50 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs transition-colors"
@@ -3023,12 +3256,12 @@ export const AdminPanel: React.FC = () => {
             </div>
 
             {/* Rejected Orders History (with 3-day slip auto-deletion status) */}
-            {rejectedOrders.length > 0 && (
+            {filteredRejectedOrders.length > 0 && (
               <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-4 shadow-sm">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                   <h3 className="text-base sm:text-lg font-black text-slate-900 flex items-center gap-2">
                     <XCircle className="w-5 h-5 text-red-600" />
-                    <span>ප්‍රතික්ෂේප කළ ගෙවීම් (Rejected History - {rejectedOrders.length})</span>
+                    <span>ප්‍රතික්ෂේප කළ ගෙවීම් (Rejected History - {filteredRejectedOrders.length})</span>
                   </h3>
                   <span className="text-xs text-slate-500 font-semibold">
                     ස්ලිප් දින 3කින්ද, Rejected වාර්තාව දින 7කින්ද ස්වයංක්‍රීයව ඩේටාබේස් එකෙන් මැකේ
@@ -3036,7 +3269,7 @@ export const AdminPanel: React.FC = () => {
                 </div>
 
                 <div className="space-y-3">
-                  {rejectedOrders.map((ord) => (
+                  {filteredRejectedOrders.map((ord) => (
                     <div
                       key={ord.id}
                       className="p-4 rounded-xl border border-red-100 bg-red-50/20 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs"
@@ -3964,162 +4197,560 @@ export const AdminPanel: React.FC = () => {
 
         {/* TAB 5: REGISTERED STUDENTS MANAGEMENT */}
         {activeTab === 'students' && (
-          <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
-              <div>
-                <h3 className="text-base sm:text-lg font-black text-slate-900">ලියාපදිංචි සිසුන් කළමනාකරණය ({users.length})</h3>
-                <p className="text-xs text-slate-500">
-                  සිසුන්ගේ දත්ත Edit කිරීම, Delete කිරීම සහ Admin විසින් Manual Package Upgrade කිරීම
-                </p>
+          <div className="space-y-6">
+            {/* Instant Student Search Bar */}
+            <div className="bg-white rounded-2xl border border-slate-200 p-3 sm:p-4 shadow-xs flex flex-col lg:flex-row lg:items-center gap-3">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={studentSearchQuery}
+                  onChange={(e) => setStudentSearchQuery(e.target.value)}
+                  placeholder="නම, NIC / Username, WhatsApp, Email හෝ පැකේජය අනුව සිසුන් සොයන්න..."
+                  className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-blue-500 outline-none text-xs font-medium text-slate-900"
+                />
+                {studentSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setStudentSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 cursor-pointer"
+                    aria-label="Clear student search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                {(
+                  [
+                    { id: 'all', label: `සියල්ල (${users.length})` },
+                    { id: 'pending', label: `Pending (${pendingActivationStudents.length})` },
+                    { id: 'active', label: `Active (${activatedStudentAccounts.length})` },
+                    { id: 'whatsapp_unsent', label: `WA යවන්න (${totalUnsentWhatsAppStudentsCount})` },
+                    { id: 'whatsapp_sent', label: `WA Sent (${totalSentWhatsAppStudentsCount})` },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setStudentActivationFilter(pill.id)}
+                    className={`px-2.5 py-1.5 rounded-lg border transition-colors cursor-pointer ${
+                      studentActivationFilter === pill.id
+                        ? 'bg-[#092B63] text-white border-[#092B63]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="space-y-3">
-              {users.map((u) => {
-                const hasVid = studentHasVideoAccess(u);
-                return (
-                <div
-                  key={u.id}
-                  className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs min-w-0"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-extrabold text-slate-900 text-sm">{u.name}</span>
-                      <span className="text-[10px] uppercase font-bold bg-slate-200 text-slate-800 px-2 py-0.5 rounded">
-                        {u.role}
-                      </span>
-                      <span
-                        className={`text-[10px] uppercase font-black px-2 py-0.5 rounded ${
-                          u.packageTier === 'premium'
-                            ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                            : u.packageTier === 'gold'
-                            ? 'bg-yellow-100 text-yellow-900 border border-yellow-300'
-                            : u.packageTier === 'silver'
-                            ? 'bg-blue-100 text-blue-900 border border-blue-300'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {u.packageTier} Package
-                      </span>
-                      <span
-                        className={`text-[10px] uppercase font-black px-2 py-0.5 rounded-md border ${
-                          u.isActive === true
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-amber-50 text-amber-900 border-amber-300'
-                        }`}
-                      >
-                        {u.isActive === true ? 'Active' : 'Pending Approval'}
-                      </span>
-                      {hasVid && (
-                        <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded">
-                          60 Videos: Lifetime ✓
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="text-slate-600 flex flex-wrap gap-x-4 gap-y-1 mt-1">
-                      <span>WhatsApp: <strong>{u.whatsapp}</strong></span>
-                      <span className="break-all">Email: {u.email}</span>
-                      <span>Username: <strong className="font-mono text-blue-900">{u.username || 'N/A'}</strong></span>
-                      <span>
-                        වලංගු කාලය:{' '}
-                        <strong>
-                          {u.packageValidUntil === 'unlimited'
-                            ? 'සදාකාලිකයි (Lifetime)'
-                            : u.packageValidUntil === 'pending'
-                            ? 'අනුමැතිය බලාපොරොත්තුවෙන් (Pending)'
-                            : u.packageValidUntil === 'expired'
-                            ? 'කාලසීමාව අවසන් (Expired)'
-                            : u.packageValidUntil || 'N/A'}
-                        </strong>
-                      </span>
-                    </div>
-
-                    <div className="text-[11px] text-slate-500">
-                      අද විසඳූ ප්‍රශ්න: {u.dailyQuestionsSolvedToday} · මෙතෙක් කළ මුළු ප්‍රශ්න: {u.totalQuestionsSolved}
-                    </div>
-                  </div>
-
-                  {/* Actions for Student */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {u.role === 'student' && (
-                      <button
-                        type="button"
-                        onClick={() => void toggleStudentActivation(u.id, !(u.isActive === true))}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
-                          u.isActive === true
-                            ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-200'
-                            : 'text-white bg-emerald-600 hover:bg-emerald-700 border-emerald-600'
-                        }`}
-                      >
-                        {u.isActive === true ? 'Deactivate' : 'Activate Account'}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => grantStudentVideoAccess(u.id, !hasVid)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1 shadow-2xs cursor-pointer ${
-                        hasVid
-                          ? 'text-emerald-800 bg-emerald-100 hover:bg-emerald-200 border-emerald-300'
-                          : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
-                      }`}
-                      title={hasVid ? 'වීඩියෝ පැකේජ අවසරය ඉවත් කරන්න' : 'පාඩම් 60 වීඩියෝ පැකේජය සක්‍රිය කරන්න'}
-                    >
-                      <Film className="w-3.5 h-3.5" />
-                      <span>{hasVid ? 'Videos Active ✓' : 'Unlock 60 Videos'}</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleOpenUpgradeStudent(u)}
-                      className="px-3 py-1.5 rounded-xl text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5 text-amber-700" />
-                      <span>පැකේජ් Upgrade</span>
-                    </button>
-
-                    <button
-                      onClick={() => handleOpenEditStudent(u)}
-                      className="p-2 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                      title="Edit Student Data"
-                    >
-                      <Edit className="w-4 h-4" />
-                    </button>
-
-                    {confirmDeleteStudentId === u.id ? (
-                      <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            deleteStudentUser(u.id);
-                            setConfirmDeleteStudentId(null);
-                          }}
-                          className="text-[11px] font-bold text-red-700 hover:underline px-1 cursor-pointer"
-                        >
-                          තහවුරු කරන්න
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteStudentId(null)}
-                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 px-1 cursor-pointer"
-                        >
-                          නැත
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteStudentId(u.id)}
-                        className="p-2 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
-                        title="Delete Student"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
+            {/* 1. Pending Free Accounts Activation Queue */}
+            <div className="bg-white rounded-3xl border border-amber-300 p-4 sm:p-6 lg:p-8 space-y-4 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-amber-100 pb-4">
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex flex-wrap items-center gap-2">
+                    <UserPlus className="w-5 h-5 text-amber-600" />
+                    <span>අනුමැතිය බලාපොරොත්තු වන නව ගිණුම් (Pending Free Activation)</span>
+                    <span className="text-xs bg-amber-100 text-amber-900 border border-amber-300 px-2.5 py-0.5 rounded-md font-black tabular-nums">
+                      {pendingActivationStudents.length} Pending
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    ලියාපදිංචි වූ Free පැකේජ සිසුන්ගේ ගිණුම් Activate කළ වහාම ඔවුන්ගේ Dashboard සක්‍රිය වී පහත WhatsApp Dispatch ලැයිස්තුවට එක්වේ.
+                  </p>
                 </div>
-                );
-              })}
+              </div>
+
+              {pendingActivationStudents.filter(matchesStudentSearch).length === 0 ? (
+                <div className="text-center py-6 text-slate-500 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                  <CheckCheck className="w-6 h-6 text-emerald-500 mx-auto mb-1 opacity-70" />
+                  {normalizedStudentSearch
+                    ? 'ඔබ සෙවූ පදයට ගැලපෙන Pending ගිණුම් නොමැත.'
+                    : 'මෙම අවස්ථාවේ අනුමැතිය බලාපොරොත්තු වන Free ගිණුම් නොමැත.'}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {pendingActivationStudents.filter(matchesStudentSearch).map((u, idx) => {
+                    const isActivating = activatingStudentId === u.id;
+                    return (
+                      <div
+                        key={`pending-free-${u.id}`}
+                        className="p-4 rounded-2xl border border-amber-200 bg-amber-50/40 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs"
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[10px] font-black bg-amber-200 text-amber-950 px-2 py-0.5 rounded-md tabular-nums">
+                              #{idx + 1}
+                            </span>
+                            <span className="font-black text-slate-900 text-sm">{u.name}</span>
+                            <span className="text-[10px] font-black uppercase bg-slate-200 text-slate-800 px-2 py-0.5 rounded">
+                              {u.packageTier} Package
+                            </span>
+                            <span className="text-[10px] font-black uppercase bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded">
+                              Pending Approval
+                            </span>
+                          </div>
+                          <div className="text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                            <span>
+                              Username: <strong className="font-mono text-blue-900">{u.username || u.whatsapp}</strong>
+                            </span>
+                            <span>
+                              WhatsApp: <strong className="font-mono text-emerald-700">{u.whatsapp}</strong>
+                            </span>
+                            {u.email && <span className="break-all">Email: {u.email}</span>}
+                            {u.createdAt && (
+                              <span>ලියාපදිංචි වේලාව: {new Date(u.createdAt).toLocaleString()}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          <button
+                            type="button"
+                            disabled={isActivating}
+                            onClick={() => void handleQuickActivateStudent(u.id, true)}
+                            className="px-4 py-2 rounded-xl text-xs font-extrabold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                          >
+                            <CheckCircle className="w-4 h-4" />
+                            <span>{isActivating ? 'සක්‍රිය වෙමින්...' : 'ගිණුම සක්‍රිය කරන්න (Activate)'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Unified All-Account WhatsApp Credentials Dispatch (Free, Bank, QR & PayHere) */}
+            <div className="bg-white rounded-3xl border border-emerald-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 flex flex-wrap items-center gap-2">
+                    <MessageSquare className="w-5 h-5 text-emerald-600" />
+                    <span>සියලුම සක්‍රිය ගිණුම් — WhatsApp Login තොරතුරු යැවීම</span>
+                    <span className="text-[11px] bg-emerald-100 text-emerald-800 px-2.5 py-0.5 rounded-md font-extrabold">
+                      Free · Bank · QR · PayHere
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-1">
+                    සක්‍රිය කළ සියලුම සිසුන්ගේ Username සහ Password WhatsApp හරහා යවන්න. WhatsApp බොත්තම ක්ලික් කළ වහාම එම ගිණුම "WhatsApp සෙන්ඩ් කළ ගිණුම්" ලැයිස්තුවට ස්වයංක්‍රීයව ගමන් කරයි.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                  <span className="bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-xl tabular-nums">
+                    යවන්න ඇති: <strong>{totalUnsentWhatsAppStudentsCount}</strong>
+                  </span>
+                  <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl tabular-nums">
+                    WhatsApp Sent: <strong>{totalSentWhatsAppStudentsCount}</strong>
+                  </span>
+                </div>
+              </div>
+
+              {/* Section A: 1. නව ගිණුම් (WhatsApp යැවීමට ඇති) */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50/80 border border-amber-200 rounded-2xl px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <Send className="w-4 h-4 text-amber-700" />
+                    <h4 className="text-sm font-black text-amber-950">
+                      1. නව ගිණුම් (WhatsApp යැවීමට ඇති)
+                    </h4>
+                  </div>
+                  <span className="text-xs font-extrabold bg-amber-200 text-amber-950 px-2.5 py-0.5 rounded-md tabular-nums">
+                    {allUnsentWhatsAppStudents.length} දෙනෙක්
+                  </span>
+                </div>
+
+                {allUnsentWhatsAppStudents.length === 0 ? (
+                  <div className="text-center py-6 text-slate-500 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                    <CheckCheck className="w-6 h-6 text-emerald-500 mx-auto mb-1 opacity-70" />
+                    WhatsApp මගින් Login තොරතුරු යැවීමට ඉතිරි සක්‍රිය ගිණුම් නොමැත.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {allUnsentWhatsAppStudents.map((u, idx) => {
+                      const credUsername = u.username || u.whatsapp || u.email;
+                      const initialPw = u.whatsapp || credUsername;
+                      const latestOrd = getLatestApprovedOrderForStudent(u);
+                      const isDispatchBusy = dispatchBusyStudentId === u.id;
+                      const waUrl = formatWhatsAppDirectUrl(
+                        u.whatsapp,
+                        buildUnifiedStudentWhatsAppMessage(u)
+                      );
+
+                      return (
+                        <div
+                          key={`wa-unsent-${u.id}`}
+                          className="p-4 sm:p-5 rounded-2xl border border-amber-200 bg-amber-50/30 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
+                        >
+                          <div className="space-y-2 flex-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-[10px] font-black bg-amber-200 text-amber-950 px-2 py-0.5 rounded-md tabular-nums">
+                                #{idx + 1}
+                              </span>
+                              <span className="font-black text-slate-900 text-sm">{u.name}</span>
+                              <span className="text-[10px] font-extrabold uppercase bg-blue-100 text-blue-900 px-2 py-0.5 rounded">
+                                {u.packageTier} Package
+                              </span>
+                              {latestOrd ? (
+                                <span className="text-[10px] font-bold uppercase bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded">
+                                  {latestOrd.paymentMethod === 'payhere'
+                                    ? 'PayHere'
+                                    : latestOrd.paymentMethod === 'qr'
+                                    ? 'LankaQR'
+                                    : 'Bank Transfer'}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded">
+                                  Free / Manual Active
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                              <span>
+                                WhatsApp: <strong className="font-mono text-emerald-700">{u.whatsapp}</strong>
+                              </span>
+                              {(u.activatedAt || u.createdAt) && (
+                                <span>
+                                  සක්‍රිය/ලියාපදිංචි වේලාව:{' '}
+                                  <strong>{new Date(u.activatedAt || u.createdAt || '').toLocaleString()}</strong>
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
+                                <KeyRound className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                <span className="text-slate-500 font-semibold">Username:</span>
+                                <code className="font-mono font-black text-slate-900">{credUsername}</code>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyAdminCredential(`stu-u-${u.id}`, credUsername)}
+                                  className="ml-1 inline-flex items-center gap-1 text-[10px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 rounded cursor-pointer"
+                                >
+                                  {copiedAdminCred === `stu-u-${u.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  <span>{copiedAdminCred === `stu-u-${u.id}` ? 'Copied' : 'Copy'}</span>
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl px-2.5 py-1.5">
+                                <Lock className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span className="text-slate-500 font-semibold">Password:</span>
+                                <code className="font-mono font-black text-slate-900">{initialPw}</code>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyAdminCredential(`stu-p-${u.id}`, initialPw)}
+                                  className="ml-1 inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-1.5 py-0.5 rounded cursor-pointer"
+                                >
+                                  {copiedAdminCred === `stu-p-${u.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                  <span>{copiedAdminCred === `stu-p-${u.id}` ? 'Copied' : 'Copy'}</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              onClick={() => void handleToggleStudentWhatsAppSent(u.id, true)}
+                              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
+                            >
+                              <MessageSquare className="w-4 h-4" />
+                              <span>WhatsApp වෙත යවන්න</span>
+                            </a>
+                            <button
+                              type="button"
+                              disabled={isDispatchBusy}
+                              onClick={() => void handleToggleStudentWhatsAppSent(u.id, true)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-300 text-xs font-bold disabled:opacity-60 transition-colors cursor-pointer"
+                            >
+                              <CheckCircle className="w-4 h-4" />
+                              <span>{isDispatchBusy ? 'සුරකිමින්...' : 'Sent ලෙස සලකුණු කරන්න'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Section B: 2. WhatsApp සෙන්ඩ් කළ ගිණුම් (WhatsApp Sent) */}
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-emerald-50/80 border border-emerald-200 rounded-2xl px-4 py-2.5">
+                  <div className="flex items-center gap-2">
+                    <CheckCheck className="w-4 h-4 text-emerald-700" />
+                    <h4 className="text-sm font-black text-emerald-950">
+                      2. WhatsApp සෙන්ඩ් කළ ගිණුම් (WhatsApp Sent)
+                    </h4>
+                  </div>
+                  <span className="text-xs font-extrabold bg-emerald-200 text-emerald-950 px-2.5 py-0.5 rounded-md tabular-nums">
+                    {allSentWhatsAppStudents.length} දෙනෙක්
+                  </span>
+                </div>
+
+                {allSentWhatsAppStudents.length === 0 ? (
+                  <div className="text-center py-6 text-slate-500 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                    තවම WhatsApp හරහා Login තොරතුරු යැවූ සිසුන් නොමැත.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {allSentWhatsAppStudents.map((u) => {
+                      const credUsername = u.username || u.whatsapp || u.email;
+                      const isDispatchBusy = dispatchBusyStudentId === u.id;
+                      const waUrl = formatWhatsAppDirectUrl(
+                        u.whatsapp,
+                        buildUnifiedStudentWhatsAppMessage(u)
+                      );
+
+                      return (
+                        <div
+                          key={`wa-sent-${u.id}`}
+                          className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/25 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="space-y-1 flex-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-black text-slate-900 text-sm">{u.name}</span>
+                              <span className="text-[10px] font-extrabold uppercase bg-blue-100 text-blue-900 px-2 py-0.5 rounded">
+                                {u.packageTier}
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-emerald-800 bg-white border border-emerald-200 px-2 py-0.5 rounded">
+                                Username: {credUsername}
+                              </span>
+                            </div>
+                            <div className="text-slate-600 flex flex-wrap items-center gap-x-4 gap-y-1">
+                              <span>
+                                WhatsApp: <strong className="font-mono">{u.whatsapp}</strong>
+                              </span>
+                              {u.whatsappSentAt && (
+                                <span className="inline-flex items-center gap-1 text-emerald-800 font-bold">
+                                  <CheckCircle className="w-3.5 h-3.5" />
+                                  යැවූ වේලාව: {new Date(u.whatsappSentAt).toLocaleString()}
+                                  {u.whatsappSentBy ? ` (${u.whatsappSentBy})` : ''}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <a
+                              href={waUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 font-bold transition-colors"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>නැවත WhatsApp යවන්න</span>
+                            </a>
+                            <button
+                              type="button"
+                              disabled={isDispatchBusy}
+                              onClick={() => void handleToggleStudentWhatsAppSent(u.id, false)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-amber-50 text-amber-800 border border-amber-300 font-bold disabled:opacity-60 transition-colors cursor-pointer"
+                            >
+                              <Undo2 className="w-3.5 h-3.5" />
+                              <span>නව ගිණුම් වෙත ගන්න</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 3. Full Registered Students Directory */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-4 sm:p-6 lg:p-8 space-y-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900">
+                    ලියාපදිංචි සිසුන් කළමනාකරණය ({filteredDirectoryUsers.length} / {users.length})
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    සිසුන්ගේ දත්ත Edit කිරීම, ගිණුම් Activate/Deactivate කිරීම සහ Manual Package Upgrade කිරීම
+                  </p>
+                </div>
+              </div>
+
+              {filteredDirectoryUsers.length === 0 ? (
+                <div className="text-center py-10 text-slate-500 text-xs bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                  ඔබ තෝරාගත් Filter හෝ Search පදයට ගැලපෙන සිසුන් නොමැත.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredDirectoryUsers.map((u) => {
+                    const hasVid = studentHasVideoAccess(u);
+                    return (
+                    <div
+                      key={u.id}
+                      className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-slate-50/50 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs min-w-0"
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold text-slate-900 text-sm">{u.name}</span>
+                          <span className="text-[10px] uppercase font-bold bg-slate-200 text-slate-800 px-2 py-0.5 rounded">
+                            {u.role}
+                          </span>
+                          <span
+                            className={`text-[10px] uppercase font-black px-2 py-0.5 rounded ${
+                              u.packageTier === 'premium'
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                : u.packageTier === 'gold'
+                                ? 'bg-yellow-100 text-yellow-900 border border-yellow-300'
+                                : u.packageTier === 'silver'
+                                ? 'bg-blue-100 text-blue-900 border border-blue-300'
+                                : 'bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {u.packageTier} Package
+                          </span>
+                          <span
+                            className={`text-[10px] uppercase font-black px-2 py-0.5 rounded-md border ${
+                              u.isActive === true
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-amber-50 text-amber-900 border-amber-300'
+                            }`}
+                          >
+                            {u.isActive === true ? 'Active' : 'Pending Approval'}
+                          </span>
+                          {u.role === 'student' && u.isActive === true && (
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                u.whatsappSentAt
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200'
+                              }`}
+                            >
+                              {u.whatsappSentAt ? 'WA Sent ✓' : 'WA Pending'}
+                            </span>
+                          )}
+                          {hasVid && (
+                            <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded">
+                              60 Videos: Lifetime ✓
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="text-slate-600 flex flex-wrap gap-x-4 gap-y-1 mt-1">
+                          <span>WhatsApp: <strong>{u.whatsapp}</strong></span>
+                          <span className="break-all">Email: {u.email}</span>
+                          <span>Username: <strong className="font-mono text-blue-900">{u.username || 'N/A'}</strong></span>
+                          <span>
+                            වලංගු කාලය:{' '}
+                            <strong>
+                              {u.packageValidUntil === 'unlimited'
+                                ? 'සදාකාලිකයි (Lifetime)'
+                                : u.packageValidUntil === 'pending'
+                                ? 'අනුමැතිය බලාපොරොත්තුවෙන් (Pending)'
+                                : u.packageValidUntil === 'expired'
+                                ? 'කාලසීමාව අවසන් (Expired)'
+                                : u.packageValidUntil || 'N/A'}
+                            </strong>
+                          </span>
+                        </div>
+
+                        <div className="text-[11px] text-slate-500">
+                          අද විසඳූ ප්‍රශ්න: {u.dailyQuestionsSolvedToday} · මෙතෙක් කළ මුළු ප්‍රශ්න: {u.totalQuestionsSolved}
+                        </div>
+                      </div>
+
+                      {/* Actions for Student */}
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {u.role === 'student' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickActivateStudent(u.id, !(u.isActive === true))}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                              u.isActive === true
+                                ? 'text-rose-700 bg-rose-50 hover:bg-rose-100 border-rose-200'
+                                : 'text-white bg-emerald-600 hover:bg-emerald-700 border-emerald-600'
+                            }`}
+                          >
+                            {u.isActive === true ? 'Deactivate' : 'Activate Account'}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => grantStudentVideoAccess(u.id, !hasVid)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors flex items-center gap-1 shadow-2xs cursor-pointer ${
+                            hasVid
+                              ? 'text-emerald-800 bg-emerald-100 hover:bg-emerald-200 border-emerald-300'
+                              : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
+                          }`}
+                          title={hasVid ? 'වීඩියෝ පැකේජ අවසරය ඉවත් කරන්න' : 'පාඩම් 60 වීඩියෝ පැකේජය සක්‍රිය කරන්න'}
+                        >
+                          <Film className="w-3.5 h-3.5" />
+                          <span>{hasVid ? 'Videos Active ✓' : 'Unlock 60 Videos'}</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleOpenUpgradeStudent(u)}
+                          className="px-3 py-1.5 rounded-xl text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 transition-colors flex items-center gap-1 shadow-2xs cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5 text-amber-700" />
+                          <span>පැකේජ් Upgrade</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleOpenEditStudent(u)}
+                          className="p-2 text-slate-600 hover:text-blue-700 hover:bg-blue-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                          title="Edit Student Data"
+                        >
+                          <Edit className="w-4 h-4" />
+                        </button>
+
+                        {confirmDeleteStudentId === u.id ? (
+                          <div className="flex items-center gap-1 bg-red-50 border border-red-200 rounded-lg px-2 py-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                deleteStudentUser(u.id);
+                                setConfirmDeleteStudentId(null);
+                              }}
+                              className="text-[11px] font-bold text-red-700 hover:underline px-1 cursor-pointer"
+                            >
+                              තහවුරු කරන්න
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteStudentId(null)}
+                              className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 px-1 cursor-pointer"
+                            >
+                              නැත
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteStudentId(u.id)}
+                            className="p-2 text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-lg border border-slate-200 transition-colors cursor-pointer"
+                            title="Delete Student"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -3,7 +3,10 @@ process.env.DISABLE_HMR = 'true';
 process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING = 'true';
 
 import express from 'express';
+import crypto from 'crypto';
+import fs from 'fs';
 import http from 'http';
+import os from 'os';
 import path from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
@@ -1515,13 +1518,39 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  const resolveRuntimeFallbackSecret = (): string => {
+    const existing = (
+      process.env.GATEWAY_SESSION_SECRET ||
+      process.env.ADMIN_PAYMENT_SECRET ||
+      process.env.PAYHERE_MERCHANT_SECRET ||
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+    if (existing.length >= 16) return '';
+    try {
+      const secretFile = path.join(os.tmpdir(), '.eps_sri_lanka_gw_secret');
+      if (fs.existsSync(secretFile)) {
+        const stored = fs.readFileSync(secretFile, 'utf8').trim();
+        if (stored.length >= 32) return stored;
+      }
+      const generated = crypto.randomBytes(32).toString('hex');
+      fs.writeFileSync(secretFile, generated, { encoding: 'utf8', mode: 0o600 });
+      return generated;
+    } catch {
+      return '';
+    }
+  };
+  const runtimeFallbackGwSecret = resolveRuntimeFallbackSecret();
+
   const buildGatewayEnv = (): GatewayEnv => ({
     VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
     SUPABASE_URL: process.env.SUPABASE_URL,
     VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
     SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-    GATEWAY_SESSION_SECRET: process.env.GATEWAY_SESSION_SECRET,
+    GATEWAY_SESSION_SECRET: process.env.GATEWAY_SESSION_SECRET || runtimeFallbackGwSecret || undefined,
     ADMIN_PAYMENT_SECRET: process.env.ADMIN_PAYMENT_SECRET,
     PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
   });
@@ -1548,7 +1577,13 @@ async function createApp() {
         .split(',')[0]
         .trim()
         .toLowerCase();
-      const isHttps = req.secure || forwardedProto === 'https';
+      const originHeader = String(req.headers.origin || '').toLowerCase();
+      const refererHeader = String(req.headers.referer || '').toLowerCase();
+      const isHttps =
+        req.secure ||
+        forwardedProto === 'https' ||
+        originHeader.startsWith('https://') ||
+        refererHeader.startsWith('https://');
 
       const result = await handleGatewayAction(body, env, claims, isHttps);
       res.setHeader('Cache-Control', 'no-store');

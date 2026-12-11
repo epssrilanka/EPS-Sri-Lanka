@@ -11,6 +11,103 @@ export function getColomboDateKey(date: Date = new Date()): string {
   }
 }
 
+export function getColomboClockParts(now: Date = new Date()): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  dateStr: string;
+} {
+  try {
+    const fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Colombo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    const parts = fmt.formatToParts(now);
+    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value || '0');
+    const year = get('year');
+    const month = get('month');
+    const day = get('day');
+    const hourRaw = get('hour');
+    const hour = hourRaw === 24 ? 0 : hourRaw;
+    const minute = get('minute');
+    const dateStr = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { year, month, day, hour, minute, dateStr };
+  } catch {
+    const shifted = new Date(now.getTime() + 5.5 * 3600 * 1000);
+    const year = shifted.getUTCFullYear();
+    const month = shifted.getUTCMonth() + 1;
+    const day = shifted.getUTCDate();
+    const hour = shifted.getUTCHours();
+    const minute = shifted.getUTCMinutes();
+    const dateStr = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    return { year, month, day, hour, minute, dateStr };
+  }
+}
+
+export function getColombo8amCycleKey(now: Date = new Date()): string {
+  const p = getColomboClockParts(now);
+  if (p.hour >= 8) {
+    return p.dateStr;
+  }
+  const d = new Date(Date.UTC(p.year, p.month - 1, p.day));
+  d.setUTCDate(d.getUTCDate() - 1);
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    d.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+export function getNext8amColomboTimestamp(now: Date = new Date()): number {
+  const p = getColomboClockParts(now);
+  const baseDate = new Date(Date.UTC(p.year, p.month - 1, p.day));
+  if (p.hour >= 8) {
+    baseDate.setUTCDate(baseDate.getUTCDate() + 1);
+  }
+  const nextDateStr = `${baseDate.getUTCFullYear()}-${String(
+    baseDate.getUTCMonth() + 1
+  ).padStart(2, '0')}-${String(baseDate.getUTCDate()).padStart(2, '0')}`;
+  return new Date(`${nextDateStr}T08:00:00+05:30`).getTime();
+}
+
+export function formatCountdownToNext8am(now: Date = new Date()): {
+  hours: number;
+  minutes: number;
+  seconds: number;
+  text: string;
+} {
+  const diffMs = Math.max(0, getNext8amColomboTimestamp(now) - now.getTime());
+  const totalSec = Math.floor(diffMs / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  return {
+    hours,
+    minutes,
+    seconds,
+    text: `${String(hours).padStart(2, '0')}h : ${String(minutes).padStart(2, '0')}m : ${String(
+      seconds
+    ).padStart(2, '0')}s`,
+  };
+}
+
+export function computeDeterministicLiveOnlineCount(nowMs: number = Date.now()): number {
+  const tMin = nowMs / 60000;
+  // Smooth sum of sines strictly within [-1, 1], mapped smoothly onto [300, 1800].
+  // Because frequencies are gentle in epoch minutes, consecutive 3s ticks change by 0 or ±1 only.
+  const wave =
+    0.58 * Math.sin(tMin * 0.011 + 0.4) +
+    0.27 * Math.sin(tMin * 0.029 + 1.7) +
+    0.15 * Math.sin(tMin * 0.067 + 3.1);
+  const normalized = Math.max(0, Math.min(1, (wave + 1) / 2));
+  return Math.round(300 + normalized * 1500);
+}
+
 const DEVICE_ID_KEY = 'eps_device_id';
 
 function readCookie(name: string): string | null {

@@ -200,3 +200,82 @@ export function computeSingleLessonsTotal(lessons: LecturerLessonItem[]): number
       .reduce((acc, l) => acc + Math.max(0, Number(l.price || 0)), 0)
   );
 }
+
+export const VALIDITY_DAY_PRESETS: { value: number; label: string; shortLabel: string }[] = [
+  { value: 14, label: 'දින 14 (14 Days)', shortLabel: '14 Days' },
+  { value: 30, label: 'දින 30 (30 Days)', shortLabel: '30 Days' },
+  { value: 60, label: 'දින 60 (60 Days)', shortLabel: '60 Days' },
+  { value: 90, label: 'දින 90 (90 Days)', shortLabel: '90 Days' },
+  { value: -1, label: 'සදහටම (Unlimited / Lifetime)', shortLabel: 'Lifetime' },
+];
+
+export function resolveEffectiveValidityDays(
+  lessonValidityDays?: number | null,
+  courseValidityDays?: number | null
+): number {
+  const lDays = Number(lessonValidityDays);
+  if (Number.isFinite(lDays) && lDays !== 0) {
+    return lDays < 0 ? -1 : Math.round(lDays);
+  }
+  const cDays = Number(courseValidityDays);
+  if (Number.isFinite(cDays) && cDays > 0) {
+    return Math.round(cDays);
+  }
+  return -1;
+}
+
+export function formatValidityShortLabel(days?: number | null): string {
+  const n = Number(days);
+  if (!Number.isFinite(n) || n < 0) return 'Lifetime';
+  if (n === 0) return 'Same as Course';
+  return `${Math.round(n)} Days`;
+}
+
+export function formatValiditySinhalaLabel(days?: number | null): string {
+  const n = Number(days);
+  if (!Number.isFinite(n) || n < 0) return 'සදහටම වලංගුයි (Lifetime)';
+  if (n === 0) return 'පාඨමාලා කාලසීමාව අනුව';
+  return `දින ${Math.round(n)}ක් වලංගුයි (${Math.round(n)} Days)`;
+}
+
+export function computeExpiryDateIso(
+  baseIso: string | undefined | null,
+  validityDays?: number | null
+): string | null {
+  const days = Number(validityDays);
+  if (!Number.isFinite(days) || days <= 0) return null;
+  const baseMs = baseIso ? new Date(baseIso).getTime() : Date.now();
+  const safeBaseMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  return new Date(safeBaseMs + Math.round(days) * 86400000).toISOString();
+}
+
+export function getSaleExpiryStatus(
+  sale: Pick<
+    LecturerSaleRecord,
+    'status' | 'validityDays' | 'accessExpiresAt' | 'approvedAt' | 'purchasedAt'
+  >,
+  nowMs: number = Date.now()
+): { isActive: boolean; isExpired: boolean; daysRemaining: number | null; expiresAtIso: string | null } {
+  if (sale.status !== 'approved') {
+    return { isActive: false, isExpired: false, daysRemaining: null, expiresAtIso: null };
+  }
+  const vDays = Number(sale.validityDays);
+  const resolvedExpiresIso =
+    sale.accessExpiresAt ||
+    (Number.isFinite(vDays) && vDays > 0
+      ? computeExpiryDateIso(sale.approvedAt || sale.purchasedAt, vDays)
+      : null);
+
+  if (!resolvedExpiresIso) {
+    return { isActive: true, isExpired: false, daysRemaining: null, expiresAtIso: null };
+  }
+  const expMs = new Date(resolvedExpiresIso).getTime();
+  if (!Number.isFinite(expMs)) {
+    return { isActive: true, isExpired: false, daysRemaining: null, expiresAtIso: null };
+  }
+  if (expMs <= nowMs) {
+    return { isActive: false, isExpired: true, daysRemaining: 0, expiresAtIso: resolvedExpiresIso };
+  }
+  const daysRemaining = Math.max(1, Math.ceil((expMs - nowMs) / 86400000));
+  return { isActive: true, isExpired: false, daysRemaining, expiresAtIso: resolvedExpiresIso };
+}

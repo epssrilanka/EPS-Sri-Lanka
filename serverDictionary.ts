@@ -1002,15 +1002,18 @@ export function attachDictionaryServer(app: express.Application) {
     });
   });
 
-  // ==================== KOREAN PRONUNCIATION AUDIO (TTS PROXY) ====================
+  // ==================== KOREAN & SINHALA TEACHER PRONUNCIATION AUDIO (TTS PROXY) ====================
   app.get('/api/dictionary/tts', async (req, res) => {
-    const rawText = String(req.query.text || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 150);
+    const rawLang = String(req.query.lang || 'ko').trim().toLowerCase();
+    const ttsLang = rawLang === 'si' ? 'si' : 'ko';
+    const rawText = String(req.query.text || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 240);
     if (!rawText) {
       res.status(400).send('Missing text parameter');
       return;
     }
 
-    const cachedAudio = getCached(ttsCache, rawText);
+    const cacheKey = `${ttsLang}:${rawText}`;
+    const cachedAudio = getCached(ttsCache, cacheKey);
     if (cachedAudio) {
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Content-Length', cachedAudio.length);
@@ -1020,7 +1023,7 @@ export function attachDictionaryServer(app: express.Application) {
     }
 
     try {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=ko&client=tw-ob&q=${encodeURIComponent(
+      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${ttsLang}&client=tw-ob&ttsspeed=1&q=${encodeURIComponent(
         rawText
       )}`;
       const upstream = await fetch(ttsUrl, {
@@ -1042,7 +1045,7 @@ export function attachDictionaryServer(app: express.Application) {
         return;
       }
 
-      setCached(ttsCache, rawText, buf, MAX_TTS_CACHE, TTS_CACHE_TTL_MS);
+      setCached(ttsCache, cacheKey, buf, MAX_TTS_CACHE, TTS_CACHE_TTL_MS);
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('Content-Length', buf.length);
       res.setHeader('Cache-Control', 'public, max-age=86400');

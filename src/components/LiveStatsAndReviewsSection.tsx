@@ -38,11 +38,24 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
     [reviews]
   );
 
+  const [displayLiveCount, setDisplayLiveCount] = useState(liveMembersCount);
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [cardsPerView, setCardsPerView] = useState(3);
   const [isPaused, setIsPaused] = useState(false);
   const [showAllReviews, setShowAllReviews] = useState(false);
   const [selectedReview, setSelectedReview] = useState<StudentReview | null>(null);
+
+  useEffect(() => {
+    if (displayLiveCount === liveMembersCount) return;
+    const timer = window.setTimeout(() => {
+      setDisplayLiveCount((prev) => {
+        if (prev < liveMembersCount) return prev + 1;
+        if (prev > liveMembersCount) return prev - 1;
+        return prev;
+      });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [displayLiveCount, liveMembersCount]);
 
   // Responsive visible cards count for the 1-by-1 slider (1 mobile, 2 tablet, 3 desktop)
   useEffect(() => {
@@ -229,13 +242,10 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
 
               <div className="space-y-1">
                 <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-300 tabular-nums flex items-baseline gap-1">
-                  <span>{liveMembersCount}</span>
+                  <span>{displayLiveCount}</span>
                   <span className="text-lg font-bold text-emerald-300">+</span>
                 </div>
                 <div className="text-sm font-bold text-white">දැනට සක්‍රීය සිසුන්</div>
-                <div className="text-[11px] text-emerald-100 pt-1">
-                  සෑම විනාඩි 5කට වරක් යාවත්කාලීන වේ
-                </div>
               </div>
             </div>
 

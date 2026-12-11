@@ -330,6 +330,36 @@ export function loadPdfDocumentCached(
     });
 
     const loadWork = (async (): Promise<LoadedPdfResult> => {
+      const commonOpts = {
+        worker,
+        cMapUrl: '/pdfjs/cmaps/',
+        cMapPacked: true,
+        standardFontDataUrl: '/pdfjs/standard_fonts/',
+        useSystemFonts: true,
+        verbosity: pdfjsLib.VerbosityLevel.ERRORS,
+      };
+
+      const isLocalAsset = cleanUrl.startsWith('/') && !cleanUrl.startsWith('//');
+      if (isLocalAsset) {
+        activeLoadingTask = pdfjsLib.getDocument({
+          ...commonOpts,
+          url: cleanUrl,
+        });
+        entry.loadingTask = activeLoadingTask;
+        activeLoadingTask.promise.catch(() => {});
+        const loadedDoc = await activeLoadingTask.promise;
+        const firstPage = await loadedDoc.getPage(1);
+        const vp = firstPage.getViewport({ scale: 1 });
+        const result: LoadedPdfResult = {
+          pdfDoc: loadedDoc,
+          numPages: loadedDoc.numPages,
+          defaultAspectRatio: vp.width > 0 && vp.height > 0 ? vp.height / vp.width : 1.414,
+        };
+        entry.resolved = result;
+        void renderPage1PreviewInBackground(firstPage, result);
+        return result;
+      }
+
       const info = await fetchPdfInfoCached(cleanUrl, forceReload);
       if (!info.ok) {
         throw new Error(
@@ -338,13 +368,6 @@ export function loadPdfDocumentCached(
       }
 
       const proxyUrl = `/api/pdf-proxy?url=${encodeURIComponent(cleanUrl)}`;
-      const commonOpts = {
-        worker,
-        cMapUrl: '/pdfjs/cmaps/',
-        cMapPacked: true,
-        standardFontDataUrl: '/pdfjs/standard_fonts/',
-        useSystemFonts: true,
-      };
 
       if (info.acceptRanges && info.length > SMALL_PDF_DIRECT_LIMIT) {
         let rangeFailed: ((err: Error) => void) | null = null;

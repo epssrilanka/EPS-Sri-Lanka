@@ -26,6 +26,11 @@ import {
   mixQuestionsAcrossPapers,
   sortQuestionsByStageProgress,
 } from '../utils/ubtQuestionSync';
+import {
+  formatCountdownToNext8am,
+  getColombo8amCycleKey,
+} from '../utils/deviceId';
+import { Clock, Sparkles } from 'lucide-react';
 
 function parseListeningPrompt(questionKorean: string, isListening: boolean): {
   visibleKorean: string;
@@ -56,11 +61,14 @@ export const QuestionsPractice: React.FC = () => {
     currentUser,
     canSolveQuestionToday,
     recordQuestionSolved,
+    studentStudyProgress,
+    syncStudyProgress,
     setActiveModal,
     setSelectedCheckoutPackage,
     setNotification,
   } = useApp();
 
+  const [sectionMode, setSectionMode] = useState<'new' | 'completed'>('new');
   const [activeTab, setActiveTab] = useState<'all' | 'reading' | 'listening'>('all');
   const [practiceOrder, setPracticeOrder] = useState<'progressive' | 'mixed'>('progressive');
   const [selectedSourceFilter, setSelectedSourceFilter] = useState<string>('ALL');
@@ -69,10 +77,36 @@ export const QuestionsPractice: React.FC = () => {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [isAnswerSubmitted, setIsAnswerSubmitted] = useState(false);
+  const [submittedQuestionHold, setSubmittedQuestionHold] = useState<Question | null>(null);
   const [showListeningScript, setShowListeningScript] = useState(false);
   const [bookmarkedIds, setBookmarkedIds] = useState<string[]>([]);
+  const [countdownText, setCountdownText] = useState<string>(() => formatCountdownToNext8am().text);
+  const lastCycleRef = React.useRef<string>(getColombo8amCycleKey());
   const questionCardTopRef = useRef<HTMLDivElement | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+
+  React.useEffect(() => {
+    if (currentUser?.role === 'student' && currentUser.isActive === true) {
+      void syncStudyProgress();
+    }
+  }, [currentUser?.id, currentUser?.isActive, currentUser?.packageTier, syncStudyProgress]);
+
+  React.useEffect(() => {
+    const tick = () => {
+      const now = new Date();
+      setCountdownText(formatCountdownToNext8am(now).text);
+      const currentCycle = getColombo8amCycleKey(now);
+      if (currentCycle !== lastCycleRef.current) {
+        lastCycleRef.current = currentCycle;
+        if (currentUser?.role === 'student' && currentUser.isActive === true) {
+          void syncStudyProgress();
+        }
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [currentUser?.role, currentUser?.isActive, syncStudyProgress]);
 
   const stageInfoMap = useMemo(() => {
     const map = new Map<number, CurriculumStageInfo>();
@@ -82,13 +116,46 @@ export const QuestionsPractice: React.FC = () => {
     return map;
   }, []);
 
+  const isStudentWithBatch = Boolean(
+    currentUser?.role === 'student' &&
+      currentUser.isActive === true &&
+      studentStudyProgress
+  );
+  const newQuestionIds = studentStudyProgress?.questionNewIds || [];
+  const completedQuestionIds = studentStudyProgress?.questionCompletedIds || [];
+  const newQuestionIdSet = useMemo(() => new Set(newQuestionIds), [newQuestionIds]);
+  const completedQuestionIdSet = useMemo(() => new Set(completedQuestionIds), [completedQuestionIds]);
+
+  // Base pool split cleanly into New (Daily Unlocked) and Completed for students
+  const sectionBaseQuestions = useMemo(() => {
+    if (!isStudentWithBatch) return questions;
+    if (sectionMode === 'completed') {
+      const byId = new Map(questions.map((q) => [q.id, q]));
+      return [...completedQuestionIds]
+        .reverse()
+        .map((id) => byId.get(id))
+        .filter(Boolean) as Question[];
+    }
+    // New section: preserve batch assignment order
+    const byId = new Map(questions.map((q) => [q.id, q]));
+    const batchList = newQuestionIds.map((id) => byId.get(id)).filter(Boolean) as Question[];
+    return batchList.length > 0 ? batchList : questions.filter((q) => newQuestionIdSet.has(q.id));
+  }, [
+    questions,
+    isStudentWithBatch,
+    sectionMode,
+    newQuestionIds,
+    completedQuestionIds,
+    newQuestionIdSet,
+  ]);
+
   // Filter questions by Type, Stage/Photo filter, and Search Query, then sort progressively or mix across papers
   const filteredQuestions = useMemo(() => {
     const qLower = searchQuery.trim().toLowerCase();
     const isStageFilter = selectedSourceFilter.startsWith('STAGE_');
     const stageTarget = isStageFilter ? Number(selectedSourceFilter.replace('STAGE_', '')) : null;
 
-    const filtered = questions.filter((q) => {
+    const filtered = sectionBaseQuestions.filter((q) => {
       const matchType = activeTab === 'all' || q.type === activeTab;
       if (!matchType) return false;
 
@@ -121,12 +188,20 @@ export const QuestionsPractice: React.FC = () => {
       return true;
     });
 
+    if (isStudentWithBatch && sectionMode === 'new' && currentUser?.packageTier !== 'premium') {
+      // Preserve exact daily batch order (unless mixed requested)
+      return practiceOrder === 'mixed' ? mixQuestionsAcrossPapers(filtered, shuffleSeed) : filtered;
+    }
+
     if (practiceOrder === 'progressive') {
       return sortQuestionsByStageProgress(filtered);
     }
     return mixQuestionsAcrossPapers(filtered, shuffleSeed);
   }, [
-    questions,
+    sectionBaseQuestions,
+    isStudentWithBatch,
+    sectionMode,
+    currentUser?.packageTier,
     activeTab,
     selectedSourceFilter,
     searchQuery,
@@ -137,7 +212,10 @@ export const QuestionsPractice: React.FC = () => {
 
   const safeIndex =
     filteredQuestions.length === 0 ? 0 : Math.min(currentIndex, filteredQuestions.length - 1);
-  const currentQuestion: Question | undefined = filteredQuestions[safeIndex] || filteredQuestions[0];
+  const currentQuestion: Question | undefined =
+    isAnswerSubmitted && submittedQuestionHold
+      ? submittedQuestionHold
+      : filteredQuestions[safeIndex] || filteredQuestions[0];
 
   const quota = canSolveQuestionToday();
 
@@ -169,6 +247,7 @@ export const QuestionsPractice: React.FC = () => {
     stopOngoingAudio();
     setSelectedOption(null);
     setIsAnswerSubmitted(false);
+    setSubmittedQuestionHold(null);
     setShowListeningScript(false);
     setCurrentIndex(nextIdx);
   };
@@ -186,22 +265,38 @@ export const QuestionsPractice: React.FC = () => {
   };
 
   const handleCheckAnswer = () => {
-    if (!selectedOption) {
+    if (!selectedOption || !currentQuestion) {
       setNotification('කරුණාකර පිළිතුරක් තෝරන්න.');
       return;
     }
-    if (!quota.allowed) {
-      setNotification('අද දින ප්‍රශ්න සීමාව සම්පූර්ණයි.');
+    const isReviewingCompleted =
+      isStudentWithBatch &&
+      (sectionMode === 'completed' || completedQuestionIdSet.has(currentQuestion.id));
+
+    if (!isReviewingCompleted && !quota.allowed) {
+      setNotification('අද දින නව ප්‍රශ්න සීමාව සම්පූර්ණයි — හෙට උදෑසන 8:00ට අලුත් ප්‍රශ්න අන්ලොක් වේ.');
       return;
     }
 
+    setSubmittedQuestionHold(currentQuestion);
     setIsAnswerSubmitted(true);
-    recordQuestionSolved();
+    if (!isReviewingCompleted) {
+      recordQuestionSolved(currentQuestion.id);
+    }
   };
 
   const handleNextQuestion = () => {
-    const nextIdx = safeIndex < filteredQuestions.length - 1 ? safeIndex + 1 : 0;
-    resetSelectionState(nextIdx);
+    const wasRemovedFromNew =
+      submittedQuestionHold &&
+      isStudentWithBatch &&
+      sectionMode === 'new' &&
+      !newQuestionIdSet.has(submittedQuestionHold.id);
+    if (wasRemovedFromNew) {
+      resetSelectionState(0);
+    } else {
+      const nextIdx = safeIndex < filteredQuestions.length - 1 ? safeIndex + 1 : 0;
+      resetSelectionState(nextIdx);
+    }
     scrollToQuestionTop();
   };
 
@@ -296,33 +391,82 @@ export const QuestionsPractice: React.FC = () => {
           </div>
 
           {/* User Quota Card */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 w-full md:w-auto md:min-w-[240px] shadow-2xs">
-            <div className="flex justify-between items-center text-xs font-bold mb-1">
-              <span className="text-slate-700">දෛනික ප්‍රශ්න සීමාව:</span>
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 w-full md:w-auto md:min-w-[260px] shadow-2xs space-y-1.5">
+            <div className="flex justify-between items-center text-xs font-bold">
+              <span className="text-slate-700">දෛනික නව ප්‍රශ්න:</span>
               <span className="text-[#092B63] font-black tabular-nums">
                 {currentUser?.role === 'admin' || currentUser?.packageTier === 'premium'
                   ? 'Unlimited'
-                  : `${quota.remaining} / ${quota.max} ඉතිරි`}
+                  : `${isStudentWithBatch ? newQuestionIds.length : quota.remaining} / ${quota.max} ඉතිරි`}
               </span>
             </div>
             <div className="text-[11px] text-slate-500">
               {currentUser
-                ? `${currentUser.packageTier.toUpperCase()} පැකේජය (අද විසඳූ ගණන: ${currentUser.dailyQuestionsSolvedToday})`
+                ? `${currentUser.packageTier.toUpperCase()} පැකේජය (සම්පූර්ණ කළ: ${isStudentWithBatch ? completedQuestionIds.length : currentUser.totalQuestionsSolved})`
                 : 'Free Guest (නොමිලේ පෙරදසුන් 5ක්)'}
             </div>
+            {currentUser?.role === 'student' && currentUser.packageTier !== 'premium' && (
+              <div className="text-[11px] font-bold text-indigo-800 flex items-center gap-1 tabular-nums">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>මීළඟ 8:00 AM අන්ලොක්: {countdownText}</span>
+              </div>
+            )}
             {!quota.allowed && (
               <button
                 onClick={() => {
-                  setSelectedCheckoutPackage('premium');
+                  setSelectedCheckoutPackage(currentUser?.packageTier === 'free' ? 'silver' : 'premium');
                   setActiveModal('checkout');
                 }}
-                className="mt-2 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 py-1 px-2.5 rounded-lg w-full text-center block transition-colors"
+                className="mt-1 text-xs font-bold text-amber-900 bg-amber-100 hover:bg-amber-200 py-1 px-2.5 rounded-lg w-full text-center block transition-colors cursor-pointer"
               >
-                පැකේජයක් ගෙන Unlimited කරගන්න →
+                වැඩි ප්‍රශ්න සඳහා Upgrade කරන්න →
               </button>
             )}
           </div>
         </div>
+
+        {/* New vs Completed Question Bank Section Tabs (Active Students) */}
+        {isStudentWithBatch && (
+          <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 p-2 rounded-2xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSectionMode('new');
+                  resetSelectionState(0);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 transition-colors cursor-pointer ${
+                  sectionMode === 'new'
+                    ? 'bg-[#092B63] text-white shadow-xs'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span>නව ප්‍රශ්න (New · {newQuestionIds.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSectionMode('completed');
+                  resetSelectionState(0);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-2 transition-colors cursor-pointer ${
+                  sectionMode === 'completed'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>සම්පූර්ණ කළ ප්‍රශ්න (Completed · {completedQuestionIds.length})</span>
+              </button>
+            </div>
+            {studentStudyProgress?.questionCycleRecycled && (
+              <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800">
+                සියලු ප්‍රශ්න අවසන් · අතරින් පතරින් පුනරීක්ෂණ වටය
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Filters */}
         <div className="space-y-3">
@@ -337,7 +481,7 @@ export const QuestionsPractice: React.FC = () => {
                   activeTab === 'all' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                සියල්ල ({questions.length})
+                සියල්ල ({sectionBaseQuestions.length})
               </button>
               <button
                 onClick={() => {
@@ -348,7 +492,7 @@ export const QuestionsPractice: React.FC = () => {
                   activeTab === 'reading' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                කියවීම - Reading ({questions.filter((q) => q.type === 'reading').length})
+                කියවීම - Reading ({sectionBaseQuestions.filter((q) => q.type === 'reading').length})
               </button>
               <button
                 onClick={() => {
@@ -359,7 +503,7 @@ export const QuestionsPractice: React.FC = () => {
                   activeTab === 'listening' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                ඇසීම - Listening ({questions.filter((q) => q.type === 'listening').length})
+                ඇසීම - Listening ({sectionBaseQuestions.filter((q) => q.type === 'listening').length})
               </button>
             </div>
 
@@ -711,7 +855,15 @@ export const QuestionsPractice: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleCheckAnswer}
-                    disabled={!selectedOption || !quota.allowed}
+                    disabled={
+                      !selectedOption ||
+                      (!quota.allowed &&
+                        !(
+                          isStudentWithBatch &&
+                          (sectionMode === 'completed' ||
+                            completedQuestionIdSet.has(currentQuestion.id))
+                        ))
+                    }
                     className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 disabled:cursor-not-allowed shadow-xs transition-colors cursor-pointer"
                   >
                     පිළිතුර පරීක්ෂා කරන්න
@@ -778,14 +930,62 @@ export const QuestionsPractice: React.FC = () => {
               </div>
             )}
           </div>
+        ) : isStudentWithBatch &&
+          sectionMode === 'new' &&
+          newQuestionIds.length === 0 &&
+          currentUser?.packageTier !== 'premium' ? (
+          <div className="bg-white border-2 border-dashed border-amber-300 rounded-2xl p-8 sm:p-10 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 text-amber-700 mx-auto flex items-center justify-center">
+              <Clock className="w-6 h-6" />
+            </div>
+            <h3 className="text-lg font-black text-slate-900">
+              අද දින නව ප්‍රශ්න සියල්ල සම්පූර්ණයි!
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
+              නව ප්‍රශ්න කොටස සම්පූර්ණ කර ඇති බැවින් ඊළඟ දෛනික ප්‍රශ්න කොටස හෙට උදෑසන <strong>8:00ට</strong> (ශ්‍රී ලංකා වේලාවෙන්) අන්ලොක් වනු ඇත.
+            </p>
+            <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-50 border border-blue-200 text-xs font-black text-[#092B63] tabular-nums">
+              <Clock className="w-4 h-4 text-blue-700" />
+              <span>ඉතිරි කාලය: {countdownText}</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+              {completedQuestionIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSectionMode('completed');
+                    resetSelectionState(0);
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  සම්පූර්ණ කළ ප්‍රශ්න පුනරීක්ෂණය කරන්න ({completedQuestionIds.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCheckoutPackage(currentUser?.packageTier === 'free' ? 'silver' : 'gold');
+                  setActiveModal('checkout');
+                }}
+                className="px-4 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-bold cursor-pointer"
+              >
+                වැඩි ප්‍රශ්න සඳහා පැකේජය Upgrade කරන්න →
+              </button>
+            </div>
+          </div>
         ) : (
           <div className="bg-slate-50 border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-3">
             <div className="text-sm font-bold text-slate-700">
-              තෝරාගත් පෙරහන සඳහා ප්‍රශ්න හමු නොවීය.
+              {isStudentWithBatch && sectionMode === 'completed' && completedQuestionIds.length === 0
+                ? 'තවමත් සම්පූර්ණ කළ ප්‍රශ්න කිසිවක් නොමැත.'
+                : 'තෝරාගත් පෙරහන සඳහා ප්‍රශ්න හමු නොවීය.'}
             </div>
             <button
               type="button"
               onClick={() => {
+                if (isStudentWithBatch && sectionMode === 'completed' && completedQuestionIds.length === 0) {
+                  setSectionMode('new');
+                }
                 setActiveTab('all');
                 setSelectedSourceFilter('ALL');
                 setSearchQuery('');
@@ -793,7 +993,9 @@ export const QuestionsPractice: React.FC = () => {
               }}
               className="px-4 py-2 rounded-xl bg-[#092B63] text-white text-xs font-bold cursor-pointer"
             >
-              සියලුම ප්‍රශ්න පෙන්වන්න
+              {isStudentWithBatch && sectionMode === 'completed' && completedQuestionIds.length === 0
+                ? 'නව ප්‍රශ්න වෙත යන්න'
+                : 'සියලුම ප්‍රශ්න පෙන්වන්න'}
             </button>
           </div>
         )}

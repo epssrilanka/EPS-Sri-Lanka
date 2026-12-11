@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { BeginnerQuizQuestion } from '../../data/beginnerCourse/hangulData';
 import { ArrowRight, CheckCircle2, RotateCcw, Volume2, XCircle } from 'lucide-react';
 import { useKoreanAudio } from './useKoreanAudio';
+import { useApp } from '../../context/AppContext';
 
 interface BeginnerAssignmentRunnerProps {
   titleSi: string;
@@ -23,6 +24,7 @@ export const BeginnerAssignmentRunner: React.FC<BeginnerAssignmentRunnerProps> =
   const [selectedMap, setSelectedMap] = useState<Record<string, number>>({});
   const [finished, setFinished] = useState(false);
   const { playingKey, playKorean } = useKoreanAudio();
+  const { recordStudyActivity } = useApp();
 
   useEffect(() => {
     setCurrentIdx(0);
@@ -47,6 +49,7 @@ export const BeginnerAssignmentRunner: React.FC<BeginnerAssignmentRunnerProps> =
     if (hasAnswered) return;
     const nextMap = { ...selectedMap, [currentQ.id]: optIdx };
     setSelectedMap(nextMap);
+    recordStudyActivity('beginner', 1, `bq_${currentQ.id}`);
 
     if (Object.keys(nextMap).length === questions.length) {
       const totalRight = questions.reduce(

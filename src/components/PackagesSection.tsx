@@ -131,19 +131,38 @@ export const PackagesSection: React.FC = () => {
                     <div className="flex flex-wrap justify-between gap-1.5">
                       <span>දිනකට ප්‍රශ්න:</span>
                       <strong className="font-bold">
-                        {pkg.dailyQuestionsLimit >= 9999 ? 'Unlimited' : `${pkg.dailyQuestionsLimit} බැගින්`}
+                        {pkg.dailyQuestionsLimit < 0 || pkg.dailyQuestionsLimit >= 9999
+                          ? 'Unlimited'
+                          : `${pkg.dailyQuestionsLimit} බැගින්`}
                       </strong>
                     </div>
                     <div className="flex flex-wrap justify-between gap-1.5">
                       <span>UBT විභාග:</span>
                       <strong className="font-bold">
-                        {pkg.dailyUbtExamsLimit >= 9999 ? 'Unlimited' : `${pkg.dailyUbtExamsLimit}ක් / දිනකට`}
+                        {pkg.dailyUbtExamsLimit < 0 || pkg.dailyUbtExamsLimit >= 9999
+                          ? 'Unlimited'
+                          : `${pkg.dailyUbtExamsLimit}ක් / දිනකට`}
                       </strong>
                     </div>
                     <div className="flex flex-wrap justify-between gap-1.5">
                       <span>Dictionary සෙවුම්:</span>
                       <strong className="font-bold">
-                        {pkg.dailyDictionarySearchesLimit >= 9999 ? 'Unlimited' : `${pkg.dailyDictionarySearchesLimit}ක්`}
+                        {pkg.dailyDictionarySearchesLimit < 0 || pkg.dailyDictionarySearchesLimit >= 9999
+                          ? 'Unlimited'
+                          : `${pkg.dailyDictionarySearchesLimit}ක්`}
+                      </strong>
+                    </div>
+                    <div className="flex flex-wrap justify-between gap-1.5">
+                      <span>Audio සෙවුම්:</span>
+                      <strong className="font-bold">
+                        {(() => {
+                          const audioLim =
+                            pkg.dailyAudioSearchesLimit ??
+                            (isFree ? 10 : pkg.tier === 'silver' ? 30 : 9999);
+                          return audioLim < 0 || audioLim >= 9999
+                            ? 'Unlimited'
+                            : `${audioLim}ක් / දිනකට`;
+                        })()}
                       </strong>
                     </div>
                   </div>

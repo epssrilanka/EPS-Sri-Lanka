@@ -341,6 +341,7 @@ export const ProtectedPdfReader: React.FC<ProtectedPdfReaderProps> = ({
 
   const cloudFallbackUrl = useMemo(() => {
     if (!cleanUrl) return '';
+    if (cleanUrl.startsWith('/') && !cleanUrl.startsWith('//')) return '';
     const driveId = extractGoogleDriveFileId(cleanUrl);
     if (driveId) return `https://drive.google.com/file/d/${driveId}/preview`;
     return `https://docs.google.com/gview?embedded=true&url=${encodeURIComponent(cleanUrl)}`;

@@ -4,22 +4,46 @@ import { HangulLab } from './beginner/HangulLab';
 import { TimeNumbersLab } from './beginner/TimeNumbersLab';
 import { GrammarStudio } from './beginner/GrammarStudio';
 import { CultureEpsGuide } from './beginner/CultureEpsGuide';
+import { Chapter1SelfIntroLab } from './beginner/Chapter1SelfIntroLab';
+import { Chapter2DailyItemsLab } from './beginner/Chapter2DailyItemsLab';
+import { Chapter3LocationsLab } from './beginner/Chapter3LocationsLab';
+import { Chapter4ActionsLab } from './beginner/Chapter4ActionsLab';
+import { Chapter5DatesLab } from './beginner/Chapter5DatesLab';
 import { HANGUL_ASSIGNMENTS } from '../data/beginnerCourse/hangulData';
 import { TIME_ASSIGNMENTS } from '../data/beginnerCourse/timeNumbersData';
 import { GRAMMAR_ASSIGNMENTS } from '../data/beginnerCourse/grammarCourseData';
 import { CULTURE_ASSIGNMENTS } from '../data/beginnerCourse/cultureEpsData';
+import { CHAPTER1_ALL_ASSIGNMENTS_TOTAL } from '../data/beginnerCourse/chapter1SelfIntroData';
+import { CHAPTER2_ALL_ASSIGNMENTS_TOTAL } from '../data/beginnerCourse/chapter2DailyItemsData';
+import { CHAPTER3_ALL_ASSIGNMENTS_TOTAL } from '../data/beginnerCourse/chapter3LocationsData';
+import { CHAPTER4_ALL_ASSIGNMENTS_TOTAL } from '../data/beginnerCourse/chapter4ActionsData';
+import { CHAPTER5_ALL_ASSIGNMENTS_TOTAL } from '../data/beginnerCourse/chapter5DatesData';
 import {
   Award,
   BookOpen,
+  Calendar,
   CheckCircle2,
   Clock,
   Globe,
+  GraduationCap,
   Languages,
+  MapPin,
+  Package,
   RotateCcw,
   Sparkles,
+  Activity,
 } from 'lucide-react';
 
-type BeginnerModuleId = 'hangul' | 'time' | 'grammar' | 'culture';
+type BeginnerModuleId =
+  | 'hangul'
+  | 'time'
+  | 'grammar'
+  | 'culture'
+  | 'chapter1'
+  | 'chapter2'
+  | 'chapter3'
+  | 'chapter4'
+  | 'chapter5';
 
 interface BeginnerProgressState {
   assignmentBestScores: Partial<Record<BeginnerModuleId, number>>;
@@ -34,8 +58,8 @@ const DEFAULT_PROGRESS: BeginnerProgressState = {
 };
 
 export const BeginnerKoreanSection: React.FC = () => {
-  const { currentUser, setActiveView } = useApp();
-  const [activeModule, setActiveModule] = useState<BeginnerModuleId>('hangul');
+  const { currentUser, setActiveView, recordStudyActivity } = useApp();
+  const [activeModule, setActiveModule] = useState<BeginnerModuleId>('chapter1');
 
   const storageKey = useMemo(
     () => `eps_beginner_progress_${currentUser?.id || 'guest'}`,
@@ -81,6 +105,7 @@ export const BeginnerKoreanSection: React.FC = () => {
       },
     };
     persistProgress(next);
+    recordStudyActivity('beginner', 1, `assignment_done_${mod}`);
   };
 
   const handleToggleGrammar = (num: number) => {
@@ -89,6 +114,9 @@ export const BeginnerKoreanSection: React.FC = () => {
       ? progress.studiedGrammarIds.filter((n) => n !== num)
       : [...progress.studiedGrammarIds, num];
     persistProgress({ ...progress, studiedGrammarIds: nextList });
+    if (!exists) {
+      recordStudyActivity('beginner', 1, `grammar_studied_${num}`);
+    }
   };
 
   const handleToggleCulture = (num: number) => {
@@ -97,6 +125,9 @@ export const BeginnerKoreanSection: React.FC = () => {
       ? progress.studiedCultureIds.filter((n) => n !== num)
       : [...progress.studiedCultureIds, num];
     persistProgress({ ...progress, studiedCultureIds: nextList });
+    if (!exists) {
+      recordStudyActivity('beginner', 1, `culture_studied_${num}`);
+    }
   };
 
   const handleResetProgress = () => {
@@ -143,19 +174,69 @@ export const BeginnerKoreanSection: React.FC = () => {
       totalQuestions: CULTURE_ASSIGNMENTS.length,
       icon: Globe,
     },
+    {
+      id: 'chapter1',
+      stepNum: 'නව පොත 01',
+      titleSi: '1. 자기소개 (Self Introduction · තමන්ව හඳුන්වා දීම)',
+      subtitleSi: 'රටවල් 18 · රැකියා 16 · පැවරුම් 3 · UBT 2 (20 Qs)',
+      totalQuestions: CHAPTER1_ALL_ASSIGNMENTS_TOTAL,
+      icon: GraduationCap,
+    },
+    {
+      id: 'chapter2',
+      stepNum: 'නව පොත 02',
+      titleSi: '2. 생활용품 (Daily Necessities · දෛනික අවශ්‍ය ද්‍රව්‍ය)',
+      subtitleSi: 'කාර්යාල භාණ්ඩ 10 · ද්‍රව්‍ය 12 · පැවරුම් 3 · UBT 2',
+      totalQuestions: CHAPTER2_ALL_ASSIGNMENTS_TOTAL,
+      icon: Package,
+    },
+    {
+      id: 'chapter3',
+      stepNum: 'නව පොත 03',
+      titleSi: '3. 위치와 장소 (Locations & Places · ස්ථාන සහ පිහිටීම)',
+      subtitleSi: 'ගෘහ භාණ්ඩ 12 · ස්ථාන 16 · පැවරුම් 3 · UBT 2',
+      totalQuestions: CHAPTER3_ALL_ASSIGNMENTS_TOTAL,
+      icon: MapPin,
+    },
+    {
+      id: 'chapter4',
+      stepNum: 'නව පොත 04',
+      titleSi: '4. 동작과 사물 (Actions & Objects · ක්‍රියාවන් සහ වස්තූන්)',
+      subtitleSi: 'ක්‍රියා පද 10 · නාම පද 12 · පැවරුම් 3 · UBT 2',
+      totalQuestions: CHAPTER4_ALL_ASSIGNMENTS_TOTAL,
+      icon: Activity,
+    },
+    {
+      id: 'chapter5',
+      stepNum: 'නව පොත 05',
+      titleSi: '5. 날짜와 요일 (Dates & Days · දින සහ සතියේ දවස්)',
+      subtitleSi: 'දවස් 7 · මාස 12 · අතීත කාල -았/었- · UBT 2',
+      totalQuestions: CHAPTER5_ALL_ASSIGNMENTS_TOTAL,
+      icon: Calendar,
+    },
   ];
 
   const totalAssignmentQuestions =
     HANGUL_ASSIGNMENTS.length +
     TIME_ASSIGNMENTS.length +
     GRAMMAR_ASSIGNMENTS.length +
-    CULTURE_ASSIGNMENTS.length;
+    CULTURE_ASSIGNMENTS.length +
+    CHAPTER1_ALL_ASSIGNMENTS_TOTAL +
+    CHAPTER2_ALL_ASSIGNMENTS_TOTAL +
+    CHAPTER3_ALL_ASSIGNMENTS_TOTAL +
+    CHAPTER4_ALL_ASSIGNMENTS_TOTAL +
+    CHAPTER5_ALL_ASSIGNMENTS_TOTAL;
 
   const totalEarnedScore =
     (progress.assignmentBestScores.hangul || 0) +
     (progress.assignmentBestScores.time || 0) +
     (progress.assignmentBestScores.grammar || 0) +
-    (progress.assignmentBestScores.culture || 0);
+    (progress.assignmentBestScores.culture || 0) +
+    (progress.assignmentBestScores.chapter1 || 0) +
+    (progress.assignmentBestScores.chapter2 || 0) +
+    (progress.assignmentBestScores.chapter3 || 0) +
+    (progress.assignmentBestScores.chapter4 || 0) +
+    (progress.assignmentBestScores.chapter5 || 0);
 
   const overallCompletionPct = Math.round((totalEarnedScore / totalAssignmentQuestions) * 100);
 
@@ -174,7 +255,7 @@ export const BeginnerKoreanSection: React.FC = () => {
                 මුල සිට කොරියානු භාෂාව තනිවම ඉගෙනගමු
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 max-w-3xl leading-relaxed">
-                කොරියානු භාෂාව පිළිබඳ කිසිදු මූලික දැනුමක් නොමැති සිසුවෙකුට පවා අක්ෂර නිර්මාණයේ සිට සංඛ්‍යා, වේලාව, ව්‍යාකරණ 88 සහ සංස්කෘතික නීති 60 දක්වා පියවරෙන් පියවර හඬ සමඟ පාඩම් කර පැවරුම් කළ හැකිය.
+                කොරියානු භාෂාව පිළිබඳ කිසිදු මූලික දැනුමක් නොමැති සිසුවෙකුට පවා අක්ෂර නිර්මාණයේ සිට සංඛ්‍යා, වේලාව, ව්‍යාකරණ 88, සංස්කෘතික නීති සහ 2026–2027 නව විෂය නිර්දේශ පාඩම් 01 සිට 05 දක්වා සැබෑ පොතේ රූප සටහන්, දෙබස් හා UBT විභාග සමඟ ස්වයං-අධ්‍යයනය කළ හැකිය.
               </p>
             </div>
 
@@ -210,7 +291,7 @@ export const BeginnerKoreanSection: React.FC = () => {
             </div>
           </div>
 
-          {/* 4-Step Learning Path Cards */}
+          {/* 8-Step Learning Path Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
             {modulesMeta.map((mod) => {
               const Icon = mod.icon;
@@ -298,6 +379,41 @@ export const BeginnerKoreanSection: React.FC = () => {
             onToggleStudiedCulture={handleToggleCulture}
             bestAssignmentScore={progress.assignmentBestScores.culture}
             onSaveAssignmentScore={(score) => handleSaveAssignmentScore('culture', score)}
+          />
+        )}
+
+        {activeModule === 'chapter1' && (
+          <Chapter1SelfIntroLab
+            bestAssignmentScore={progress.assignmentBestScores.chapter1}
+            onSaveAssignmentScore={(score) => handleSaveAssignmentScore('chapter1', score)}
+          />
+        )}
+
+        {activeModule === 'chapter2' && (
+          <Chapter2DailyItemsLab
+            bestAssignmentScore={progress.assignmentBestScores.chapter2}
+            onSaveAssignmentScore={(score) => handleSaveAssignmentScore('chapter2', score)}
+          />
+        )}
+
+        {activeModule === 'chapter3' && (
+          <Chapter3LocationsLab
+            bestAssignmentScore={progress.assignmentBestScores.chapter3}
+            onSaveAssignmentScore={(score) => handleSaveAssignmentScore('chapter3', score)}
+          />
+        )}
+
+        {activeModule === 'chapter4' && (
+          <Chapter4ActionsLab
+            bestAssignmentScore={progress.assignmentBestScores.chapter4}
+            onSaveAssignmentScore={(score) => handleSaveAssignmentScore('chapter4', score)}
+          />
+        )}
+
+        {activeModule === 'chapter5' && (
+          <Chapter5DatesLab
+            bestAssignmentScore={progress.assignmentBestScores.chapter5}
+            onSaveAssignmentScore={(score) => handleSaveAssignmentScore('chapter5', score)}
           />
         )}
 

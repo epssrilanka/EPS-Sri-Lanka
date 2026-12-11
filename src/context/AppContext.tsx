@@ -36,6 +36,10 @@ import {
   LecturerSaleRecord,
   LecturerWithdrawal,
   LecturerWithdrawalStatus,
+  StudentStudyProgress,
+  DailySectionActivity,
+  PackageQuotaMetric,
+  PackageUsageSummary,
 } from '../types';
 import {
   extractPayIdFromUrl,
@@ -54,17 +58,31 @@ import {
   PDF_DICTIONARY_CATEGORIES,
   PDF_DICTIONARY_WORDS,
 } from '../data/pdfDictionaryWords';
-import { callGateway, clearGatewayToken, fetchBootstrapState, getGatewayToken } from '../utils/gatewayClient';
 import {
+  callGateway,
+  clearGatewayToken,
+  fetchBootstrapState,
+  getGatewayToken,
+  isTransientNetworkError,
+} from '../utils/gatewayClient';
+import {
+  computeExpiryDateIso,
   computeLecturerSaleBreakdown,
   computeLecturerWithdrawalFees,
   DEFAULT_LECTURER_PAYOUT_SETTINGS,
   EMPTY_LECTURER_STORE,
+  getSaleExpiryStatus,
   LecturerPortalStoreSnapshot,
+  resolveEffectiveValidityDays,
   roundLkr,
   STUDENT_LECTURER_UNLOCKS_KEY,
 } from '../utils/lecturerUtils';
-import { getColomboDateKey, getOrCreateDeviceId } from '../utils/deviceId';
+import {
+  computeDeterministicLiveOnlineCount,
+  getColombo8amCycleKey,
+  getColomboDateKey,
+  getOrCreateDeviceId,
+} from '../utils/deviceId';
 import {
   classifyDictionaryCategory,
   isCompleteWordEntry,
@@ -350,9 +368,10 @@ interface AppContextType {
   ) => Promise<{ ok: boolean; error?: string }>;
   markLecturerNotificationsRead: (lecturerId?: string) => Promise<void>;
   submitLecturerCourseOrder: (payload: {
-    courseId: string;
+    lecturerId?: string;
+    courseId?: string;
     lessonId?: string;
-    purchaseScope: 'full_package' | 'single_lesson';
+    purchaseScope: 'year_package' | 'full_package' | 'single_lesson';
     studentName: string;
     studentWhatsapp: string;
     studentEmail: string;
@@ -363,7 +382,18 @@ interface AppContextType {
   }) => Promise<{ success: boolean; sale?: LecturerSaleRecord; error?: string }>;
   approveLecturerSaleOrder: (saleId: string) => Promise<boolean>;
   rejectLecturerSaleOrder: (saleId: string) => Promise<boolean>;
-  hasLecturerItemAccess: (courseId: string, lessonId?: string) => boolean;
+  hasLecturerItemAccess: (courseId: string, lessonId?: string, lecturerId?: string) => boolean;
+  getLecturerItemAccessStatus: (
+    courseId: string,
+    lessonId?: string,
+    lecturerId?: string
+  ) => {
+    hasAccess: boolean;
+    scope?: 'year_package' | 'full_package' | 'single_lesson' | 'free_preview' | 'admin';
+    daysRemaining: number | null;
+    expiresAtIso: string | null;
+    isExpired: boolean;
+  };
 
   // Package Configuration & Limits
   packages: PackageConfig[];
@@ -487,19 +517,48 @@ interface AppContextType {
   hasPendingVideoOrder: boolean;
   studentHasVideoAccess: (user: User | null | undefined) => boolean;
 
-  // Paid File Download Access (Only active Silver/Gold/Premium within valid dates, or Admin)
+  // Paid File Download Access:
+  // - PDF Books Download: Silver / Gold / Premium / Admin
+  // - Audio Pack Download: Premium / Admin ONLY
   canDownloadPaidContent: boolean;
+  canDownloadPdfBooks: boolean;
+  canDownloadAudioPack: boolean;
 
-  // Dictionary search quota (per device: Guest 20/day, Free Plan 50/day)
+  // Dictionary search quota (per device: Guest 20/day, Free Plan 50/day, Silver 100/day, Gold/Premium Unlimited)
   dailyDictionarySearches: number;
   maxDailyDictionarySearches: number;
   incrementDictionarySearch: (wordKey?: string) => boolean;
   hasSearchedWordToday: (wordKey: string) => boolean;
   canSearchDictionary: boolean;
 
-  // Question & UBT exam quotas
+  // Audio Pack Search Quota (Free 10/day, Silver 30/day, Gold/Premium Unlimited)
+  audioSearchQuota: {
+    used: number;
+    max: number;
+    limit: number;
+    remaining: number;
+    unlimited: boolean;
+    canSearch: boolean;
+    limitReached: boolean;
+  };
+  recordAudioSearch: (query: string) => Promise<{
+    allowed: boolean;
+    limitReached: boolean;
+    used: number;
+    limit: number;
+  }>;
+
+  // Question & UBT exam quotas + 8:00 AM daily unlock state & activity analytics
+  studentStudyProgress: StudentStudyProgress;
+  packageUsageSummary: PackageUsageSummary;
+  syncStudyProgress: () => Promise<void>;
+  recordStudyActivity: (
+    section: 'beginner' | 'books_audio_video',
+    amount?: number,
+    dedupeKey?: string
+  ) => void;
   canSolveQuestionToday: () => { allowed: boolean; remaining: number; max: number };
-  recordQuestionSolved: () => void;
+  recordQuestionSolved: (questionId?: string) => void;
   canStartUbtExamToday: () => { allowed: boolean; remaining: number; max: number };
 
   // Authentication Actions
@@ -514,6 +573,7 @@ interface AppContextType {
   approvePaymentOrder: (orderId: string, assignedUsername?: string) => Promise<void>;
   rejectPaymentOrder: (orderId: string, reason?: string) => Promise<void>;
   markPayHereCredentialsSent: (orderId: string, sent?: boolean) => Promise<boolean>;
+  markStudentWhatsAppSent: (studentId: string, sent?: boolean) => Promise<boolean>;
   refreshData: () => Promise<void>;
 
   addDictionaryWord: (word: Omit<DictionaryWord, 'id' | 'dateAdded'>) => void;
@@ -658,6 +718,165 @@ export const doesStudentOwnOrder = (
   );
 };
 
+const sanitizeFrontendDailyActivityLog = (
+  raw: unknown
+): Record<string, DailySectionActivity> => {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const keys = Object.keys(obj)
+    .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+    .sort()
+    .slice(-45);
+  const out: Record<string, DailySectionActivity> = {};
+  for (const k of keys) {
+    const r = obj[k];
+    if (!r || typeof r !== 'object') continue;
+    const item = r as Record<string, unknown>;
+    const beginner = Math.max(0, Math.floor(Number(item.beginner ?? 0) || 0));
+    const ubtExams = Math.max(0, Math.floor(Number(item.ubtExams ?? 0) || 0));
+    const ubtQuestions = Math.max(0, Math.floor(Number(item.ubtQuestions ?? 0) || 0));
+    const questionsSolved = Math.max(0, Math.floor(Number(item.questionsSolved ?? 0) || 0));
+    const dictionarySearches = Math.max(0, Math.floor(Number(item.dictionarySearches ?? 0) || 0));
+    const booksAudioVideo = Math.max(0, Math.floor(Number(item.booksAudioVideo ?? 0) || 0));
+    out[k] = {
+      date: k,
+      beginner,
+      ubtExams,
+      ubtQuestions,
+      questionsSolved,
+      dictionarySearches,
+      booksAudioVideo,
+      total: beginner + ubtExams + questionsSolved + dictionarySearches + booksAudioVideo,
+    };
+  }
+  return out;
+};
+
+const applyOptimisticDailyActivity = (
+  prog: StudentStudyProgress | undefined,
+  section: 'beginner' | 'ubt_exam' | 'questions' | 'dictionary' | 'books_audio_video',
+  amount = 1,
+  ubtQuestions = 0
+): StudentStudyProgress => {
+  const cycle = getColombo8amCycleKey();
+  const today = getColomboDateKey();
+  const base: StudentStudyProgress = prog
+    ? {
+        ...prog,
+        dailyActivityLog: { ...(prog.dailyActivityLog || {}) },
+      }
+    : {
+        ubtNewExamIds: [],
+        ubtCompletedExamIds: [],
+        ubtBatchCycle: '',
+        questionNewIds: [],
+        questionCompletedIds: [],
+        questionBatchCycle: '',
+        audioSearchCycle: cycle,
+        audioSearchesToday: [],
+        usageCycle: cycle,
+        ubtUsedTodayCount: 0,
+        questionsUsedTodayCount: 0,
+        dictSearchCycle: cycle,
+        dictSearchesToday: [],
+        dailyActivityLog: {},
+      };
+
+  const log = { ...(base.dailyActivityLog || {}) };
+  const prevEntry: DailySectionActivity = log[today] || {
+    date: today,
+    beginner: 0,
+    ubtExams: 0,
+    ubtQuestions: 0,
+    questionsSolved: 0,
+    dictionarySearches: 0,
+    booksAudioVideo: 0,
+    total: 0,
+  };
+  const amt = Math.max(1, Math.floor(Number(amount) || 1));
+  const nextEntry: DailySectionActivity = {
+    ...prevEntry,
+    date: today,
+    beginner: prevEntry.beginner + (section === 'beginner' ? amt : 0),
+    ubtExams: prevEntry.ubtExams + (section === 'ubt_exam' ? amt : 0),
+    ubtQuestions: prevEntry.ubtQuestions + (section === 'ubt_exam' ? Math.max(0, ubtQuestions) : 0),
+    questionsSolved: prevEntry.questionsSolved + (section === 'questions' ? amt : 0),
+    dictionarySearches: prevEntry.dictionarySearches + (section === 'dictionary' ? amt : 0),
+    booksAudioVideo: prevEntry.booksAudioVideo + (section === 'books_audio_video' ? amt : 0),
+    total: 0,
+  };
+  nextEntry.total =
+    nextEntry.beginner +
+    nextEntry.ubtExams +
+    nextEntry.questionsSolved +
+    nextEntry.dictionarySearches +
+    nextEntry.booksAudioVideo;
+  log[today] = nextEntry;
+  return {
+    ...base,
+    dailyActivityLog: sanitizeFrontendDailyActivityLog(log),
+  };
+};
+
+const mapStudyProgressFromDb = (raw: any): StudentStudyProgress => {
+  const cycle = getColombo8amCycleKey();
+  const strArr = (v: unknown) =>
+    Array.isArray(v)
+      ? Array.from(new Set(v.map((x) => String(x || '').trim()).filter(Boolean)))
+      : [];
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ubtNewExamIds: [],
+      ubtCompletedExamIds: [],
+      ubtBatchCycle: '',
+      questionNewIds: [],
+      questionCompletedIds: [],
+      questionBatchCycle: '',
+      audioSearchCycle: cycle,
+      audioSearchesToday: [],
+      usageCycle: cycle,
+      ubtUsedTodayCount: 0,
+      questionsUsedTodayCount: 0,
+      dictSearchCycle: cycle,
+      dictSearchesToday: [],
+      dailyActivityLog: {},
+    };
+  }
+  const usageCycle =
+    typeof raw.usageCycle === 'string' && raw.usageCycle ? raw.usageCycle : cycle;
+  const dictSearchCycle =
+    typeof raw.dictSearchCycle === 'string' && raw.dictSearchCycle ? raw.dictSearchCycle : cycle;
+  const audioSearchCycle =
+    typeof raw.audioSearchCycle === 'string' && raw.audioSearchCycle ? raw.audioSearchCycle : cycle;
+  const sameUsageCycle = usageCycle === cycle;
+  return {
+    ubtNewExamIds: strArr(raw.ubtNewExamIds),
+    ubtCompletedExamIds: strArr(raw.ubtCompletedExamIds),
+    ubtBatchCycle: typeof raw.ubtBatchCycle === 'string' ? raw.ubtBatchCycle : '',
+    ubtLastCompletedAt:
+      typeof raw.ubtLastCompletedAt === 'string' ? raw.ubtLastCompletedAt : undefined,
+    questionNewIds: strArr(raw.questionNewIds),
+    questionCompletedIds: strArr(raw.questionCompletedIds),
+    questionBatchCycle: typeof raw.questionBatchCycle === 'string' ? raw.questionBatchCycle : '',
+    questionLastCompletedAt:
+      typeof raw.questionLastCompletedAt === 'string' ? raw.questionLastCompletedAt : undefined,
+    questionCycleRecycled: Boolean(raw.questionCycleRecycled),
+    ubtCycleRecycled: Boolean(raw.ubtCycleRecycled),
+    audioSearchCycle,
+    audioSearchesToday: audioSearchCycle === cycle ? strArr(raw.audioSearchesToday) : [],
+    usageCycle,
+    ubtUsedTodayCount: sameUsageCycle
+      ? Math.max(0, Math.floor(Number(raw.ubtUsedTodayCount ?? 0) || 0))
+      : 0,
+    questionsUsedTodayCount: sameUsageCycle
+      ? Math.max(0, Math.floor(Number(raw.questionsUsedTodayCount ?? 0) || 0))
+      : 0,
+    dictSearchCycle,
+    dictSearchesToday: dictSearchCycle === cycle ? strArr(raw.dictSearchesToday) : [],
+    dailyActivityLog: sanitizeFrontendDailyActivityLog(raw.dailyActivityLog),
+  };
+};
+
 // Row mappers between database snake_case and Frontend camelCase
 const mapStudentFromDb = (row: any): User => {
   const pkgValid = String(row.package_valid_until || 'pending');
@@ -676,6 +895,19 @@ const mapStudentFromDb = (row: any): User => {
       ? Boolean(row.is_active && approvalStatus === 'approved')
       : approvalStatus === 'approved' && pkgValid !== 'pending';
 
+  const mappedProgress = row.study_progress ? mapStudyProgressFromDb(row.study_progress) : undefined;
+  const colomboToday = getColomboDateKey();
+  const rawDailyQ = Number(row.daily_questions_solved_today ?? 0);
+  const rawLastActive = String(row.last_active_date || colomboToday);
+  const resolvedDailyQ = mappedProgress
+    ? Math.max(
+        mappedProgress.questionsUsedTodayCount || 0,
+        rawLastActive === colomboToday ? rawDailyQ : 0
+      )
+    : rawLastActive === colomboToday
+    ? rawDailyQ
+    : 0;
+
   return {
     id: row.id,
     name: row.name,
@@ -687,12 +919,16 @@ const mapStudentFromDb = (row: any): User => {
     isActive,
     approvalStatus,
     activatedAt: row.activated_at || undefined,
+    createdAt: row.registered_at || row.created_at || row.activated_at || undefined,
+    whatsappSentAt: row.whatsapp_sent_at || undefined,
+    whatsappSentBy: row.whatsapp_sent_by || undefined,
     videoPackageActive: Boolean(row.video_package_active),
     avatar: row.avatar || undefined,
     username: row.username || undefined,
-    dailyQuestionsSolvedToday: Number(row.daily_questions_solved_today ?? 0),
+    dailyQuestionsSolvedToday: resolvedDailyQ,
     totalQuestionsSolved: Number(row.total_questions_solved ?? 0),
-    lastActiveDate: row.last_active_date || new Date().toISOString().split('T')[0],
+    lastActiveDate: rawLastActive,
+    studyProgress: mappedProgress,
   };
 };
 
@@ -712,29 +948,38 @@ const mapStudentToDb = (u: User, includeVideoColumn = false) => ({
   last_active_date: u.lastActiveDate,
 });
 
-const mapPackageFromDb = (row: any): PackageConfig => ({
-  tier: row.tier as PackageTier,
-  name: row.name,
-  badge: row.badge || '',
-  subtitle: row.subtitle,
-  regularPrice: Number(row.regular_price ?? 0),
-  discountedPrice: Number(row.discounted_price ?? 0),
-  discountPercentage:
-    row.discount_percentage !== null && row.discount_percentage !== undefined
-      ? Number(row.discount_percentage)
-      : undefined,
-  durationText: row.duration_text,
-  durationDays: Number(row.duration_days ?? 30),
-  dailyQuestionsLimit: Number(row.daily_questions_limit ?? 5),
-  dailyUbtExamsLimit: Number(row.daily_ubt_exams_limit ?? 1),
-  dailyDictionarySearchesLimit: Number(
-    row.tier === 'free' && Number(row.daily_dictionary_searches_limit ?? 50) === 10
-      ? 50
-      : row.daily_dictionary_searches_limit ?? (row.tier === 'free' ? 50 : 100)
-  ),
-  features: Array.isArray(row.features) ? row.features : [],
-  isPopular: Boolean(row.is_popular),
-});
+const mapPackageFromDb = (row: any): PackageConfig => {
+  const tier = row.tier as PackageTier;
+  const rawUbtLimit = Number(row.daily_ubt_exams_limit ?? (tier === 'silver' ? 2 : tier === 'gold' ? 3 : tier === 'premium' ? 9999 : 1));
+  const resolvedUbtLimit = tier === 'gold' && rawUbtLimit === 4 ? 3 : rawUbtLimit;
+  const resolvedAudioLimit =
+    tier === 'silver' ? 30 : tier === 'gold' || tier === 'premium' ? 9999 : 10;
+
+  return {
+    tier,
+    name: row.name,
+    badge: row.badge || '',
+    subtitle: row.subtitle,
+    regularPrice: Number(row.regular_price ?? 0),
+    discountedPrice: Number(row.discounted_price ?? 0),
+    discountPercentage:
+      row.discount_percentage !== null && row.discount_percentage !== undefined
+        ? Number(row.discount_percentage)
+        : undefined,
+    durationText: row.duration_text,
+    durationDays: Number(row.duration_days ?? 30),
+    dailyQuestionsLimit: Number(row.daily_questions_limit ?? 5),
+    dailyUbtExamsLimit: resolvedUbtLimit,
+    dailyDictionarySearchesLimit: Number(
+      row.tier === 'free' && Number(row.daily_dictionary_searches_limit ?? 50) === 10
+        ? 50
+        : row.daily_dictionary_searches_limit ?? (row.tier === 'free' ? 50 : 100)
+    ),
+    dailyAudioSearchesLimit: resolvedAudioLimit,
+    features: Array.isArray(row.features) ? row.features : [],
+    isPopular: Boolean(row.is_popular),
+  };
+};
 
 const mapPackageToDb = (p: PackageConfig) => ({
   tier: p.tier,
@@ -1633,7 +1878,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [dictionaryCategories, setDictionaryCategories] = useState<string[]>(DEFAULT_CATEGORIES);
   const dictionaryCategoriesRef = useRef<string[]>(dictionaryCategories);
   dictionaryCategoriesRef.current = dictionaryCategories;
-  const [liveMembersCount, setLiveMembersCount] = useState<number>(438);
+  const [liveMembersCount, setLiveMembersCount] = useState<number>(() =>
+    computeDeterministicLiveOnlineCount()
+  );
   const [reviews, setReviews] = useState<StudentReview[]>([]);
   const reviewMetaMapRef = useRef<Record<string, StudentReviewMeta>>({});
   const [bannerAds, setBannerAds] = useState<BannerAd[]>([]);
@@ -1657,7 +1904,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deviceIdRef = useRef<string>(getOrCreateDeviceId());
 
   const [searchedDictWordsToday, setSearchedDictWordsToday] = useState<string[]>([]);
-  const dailyDictionarySearches = searchedDictWordsToday.length;
 
   const [packages, setPackages] = useState<PackageConfig[]>(INITIAL_PACKAGES);
 
@@ -1861,15 +2107,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
   const refreshSeqRef = useRef(0);
+  const inflightRefreshRef = useRef<Promise<void> | null>(null);
   const realtimeDebounceRef = useRef<number | null>(null);
 
   // ==================== FULL LIVE SYNC VIA SERVER GATEWAY (/api/bootstrap) ====================
   const refreshData = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+    if (inflightRefreshRef.current) {
+      return inflightRefreshRef.current;
+    }
+
     const seq = ++refreshSeqRef.current;
     setIsDbSyncing(true);
 
-    try {
-      const res = await fetchBootstrapState<{
+    const job = (async () => {
+      try {
+        const res = await fetchBootstrapState<{
         ok?: boolean;
         session?: Record<string, any>;
         capabilities?: Record<string, any>;
@@ -1944,8 +2199,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 lastActiveDate: new Date().toISOString().split('T')[0],
               }
         );
-      } else if (session?.role === 'guest' && currentUserRef.current) {
-        setCurrentUser(null);
+      } else if (session?.role === 'guest') {
+        clearGatewayToken();
+        if (currentUserRef.current) {
+          setCurrentUser(null);
+        }
       }
 
       if (Array.isArray(data.packages) && data.packages.length > 0) {
@@ -2376,68 +2634,136 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setVideoPackages([]);
       }
 
-      // Sync Lecturer Portal Store (supports both Admin/Owner snake_case and Public camelCase)
+      // Sync Lecturer Portal Store (supports both Admin/Owner snake_case and Public camelCase, with fallbackStore merge)
+      const fbStore =
+        data.fallbackLecturerStore && typeof data.fallbackLecturerStore === 'object'
+          ? (data.fallbackLecturerStore as Partial<LecturerPortalStoreSnapshot>)
+          : null;
+      const fbLecturerMap = new Map<string, LecturerProfile>();
+      for (const fl of Array.isArray(fbStore?.lecturers) ? fbStore!.lecturers : []) {
+        if (fl?.id) fbLecturerMap.set(String(fl.id), fl);
+      }
+      const fbCourseMap = new Map<string, LecturerCoursePackage>();
+      for (const fc of Array.isArray(fbStore?.courses) ? fbStore!.courses : []) {
+        if (fc?.id) fbCourseMap.set(String(fc.id), fc);
+      }
+      const fbSaleMap = new Map<string, LecturerSaleRecord>();
+      for (const fs of Array.isArray(fbStore?.sales) ? fbStore!.sales : []) {
+        if (fs?.id) fbSaleMap.set(String(fs.id), fs);
+      }
+
       const dbLecturers: LecturerProfile[] = Array.isArray(data.lecturers)
-        ? data.lecturers.map((r: any) => ({
-            id: String(r.id),
-            fullName: String(r.fullName ?? r.full_name ?? ''),
-            photoUrl: r.photoUrl || r.photo_url || undefined,
-            nicNumber: r.nicNumber || r.nic_number || undefined,
-            whatsapp: String(r.whatsapp || ''),
-            email: String(r.email || ''),
-            bio: r.bio || undefined,
-            bankName: String(r.bankName ?? r.bank_name ?? ''),
-            bankBranch: String(r.bankBranch ?? r.bank_branch ?? ''),
-            bankAccountHolder: String(r.bankAccountHolder ?? r.bank_account_holder ?? ''),
-            bankAccountNumber: String(r.bankAccountNumber ?? r.bank_account_number ?? ''),
-            commissionPercent: Number(r.commissionPercent ?? r.commission_percent ?? 70),
-            isActive: Boolean(r.isActive ?? r.is_active),
-            approvalStatus: (r.approvalStatus || r.approval_status || 'approved') as any,
-            termsAccepted: Boolean(r.termsAccepted ?? r.terms_accepted ?? true),
-            privacyAccepted: Boolean(r.privacyAccepted ?? r.privacy_accepted ?? true),
-            termsAcceptedAt: r.termsAcceptedAt || r.terms_accepted_at || undefined,
-            createdAt: String(r.createdAt || r.created_at || new Date().toISOString()),
-            updatedAt: r.updatedAt || r.updated_at || undefined,
-          }))
+        ? data.lecturers.map((r: any) => {
+            const fbL = fbLecturerMap.get(String(r.id));
+            return {
+              id: String(r.id),
+              fullName: String(r.fullName ?? r.full_name ?? ''),
+              photoUrl: r.photoUrl || r.photo_url || fbL?.photoUrl || undefined,
+              coverBannerUrl: r.coverBannerUrl || r.cover_banner_url || fbL?.coverBannerUrl || undefined,
+              qualification: r.qualification || fbL?.qualification || undefined,
+              subject: r.subject || fbL?.subject || undefined,
+              batchYear: r.batchYear || r.batch_year || fbL?.batchYear || undefined,
+              nicNumber: r.nicNumber || r.nic_number || fbL?.nicNumber || undefined,
+              whatsapp: String(r.whatsapp || fbL?.whatsapp || ''),
+              email: String(r.email || fbL?.email || ''),
+              bio: r.bio || fbL?.bio || undefined,
+              bankName: String(r.bankName ?? r.bank_name ?? fbL?.bankName ?? ''),
+              bankBranch: String(r.bankBranch ?? r.bank_branch ?? fbL?.bankBranch ?? ''),
+              bankAccountHolder: String(r.bankAccountHolder ?? r.bank_account_holder ?? fbL?.bankAccountHolder ?? ''),
+              bankAccountNumber: String(r.bankAccountNumber ?? r.bank_account_number ?? fbL?.bankAccountNumber ?? ''),
+              commissionPercent: Number(r.commissionPercent ?? r.commission_percent ?? 70),
+              fullYearPackageEnabled: Boolean(
+                r.fullYearPackageEnabled ?? r.full_year_package_enabled ?? fbL?.fullYearPackageEnabled ?? false
+              ),
+              fullYearPackageTitle:
+                r.fullYearPackageTitle || r.full_year_package_title || fbL?.fullYearPackageTitle || undefined,
+              fullYearPackagePrice: Number(
+                r.fullYearPackagePrice ?? r.full_year_package_price ?? fbL?.fullYearPackagePrice ?? 0
+              ),
+              fullYearPackageValidityDays: Number(
+                r.fullYearPackageValidityDays ??
+                  r.full_year_package_validity_days ??
+                  fbL?.fullYearPackageValidityDays ??
+                  -1
+              ),
+              fullYearPackagePayhereUrl:
+                r.fullYearPackagePayhereUrl ||
+                r.full_year_package_payhere_url ||
+                fbL?.fullYearPackagePayhereUrl ||
+                undefined,
+              fullYearPackagePayhereCode:
+                r.fullYearPackagePayhereCode ||
+                r.full_year_package_payhere_code ||
+                fbL?.fullYearPackagePayhereCode ||
+                undefined,
+              isActive: Boolean(r.isActive ?? r.is_active),
+              approvalStatus: (r.approvalStatus || r.approval_status || 'approved') as any,
+              termsAccepted: Boolean(r.termsAccepted ?? r.terms_accepted ?? true),
+              privacyAccepted: Boolean(r.privacyAccepted ?? r.privacy_accepted ?? true),
+              termsAcceptedAt: r.termsAcceptedAt || r.terms_accepted_at || undefined,
+              createdAt: String(r.createdAt || r.created_at || new Date().toISOString()),
+              updatedAt: r.updatedAt || r.updated_at || undefined,
+            };
+          })
         : [];
       const dbLessonsByCourse = new Map<string, any[]>();
       for (const l of Array.isArray(data.lecturerLessons) ? data.lecturerLessons : []) {
         const cid = String(l.course_id);
+        const fbCourse = fbCourseMap.get(cid);
+        const fbLesson = fbCourse?.lessons?.find((fl) => fl.id === String(l.id));
         const list = dbLessonsByCourse.get(cid) || [];
         list.push({
           id: String(l.id),
           courseId: cid,
           lessonNumber: Number(l.lesson_number ?? 1),
           title: String(l.title || ''),
-          description: l.description || undefined,
+          description: l.description || fbLesson?.description || undefined,
           youtubeUrl: String(l.youtube_url || ''),
           price: Number(l.price ?? 0),
-          durationText: l.duration_text || undefined,
-          payhereUrl: l.payhere_url || undefined,
-          payhereCode: l.payhere_code || undefined,
+          durationText: l.duration_text || fbLesson?.durationText || undefined,
+          lessonType: (l.lesson_type || fbLesson?.lessonType || 'video') as 'video' | 'tute',
+          validityDays:
+            l.validity_days !== undefined && l.validity_days !== null
+              ? Number(l.validity_days)
+              : fbLesson?.validityDays ?? -1,
+          payhereUrl: l.payhere_url || fbLesson?.payhereUrl || undefined,
+          payhereCode: l.payhere_code || fbLesson?.payhereCode || undefined,
           isFreePreview: Boolean(l.is_free_preview),
           isActive: Boolean(l.is_active),
         });
         dbLessonsByCourse.set(cid, list);
       }
       const dbCourses: LecturerCoursePackage[] = Array.isArray(data.lecturerCourses)
-        ? data.lecturerCourses.map((c: any) => ({
-            id: String(c.id),
-            lecturerId: String(c.lecturer_id),
-            title: String(c.title || ''),
-            koreanTitle: c.korean_title || undefined,
-            descriptionSinhala: String(c.description_sinhala || ''),
-            thumbnailUrl: c.thumbnail_url || undefined,
-            packagePrice: Number(c.package_price ?? 0),
-            youtubePlaylistUrl: c.youtube_playlist_url || undefined,
-            payhereUrl: c.payhere_url || undefined,
-            payhereCode: c.payhere_code || undefined,
-            allowSingleLessonPurchase: Boolean(c.allow_single_lesson_purchase ?? true),
-            isActive: Boolean(c.is_active ?? true),
-            lessons: dbLessonsByCourse.get(String(c.id)) || [],
-            createdAt: String(c.created_at || new Date().toISOString()),
-            updatedAt: c.updated_at || undefined,
-          }))
+        ? data.lecturerCourses.map((c: any) => {
+            const fbCourse = fbCourseMap.get(String(c.id));
+            return {
+              id: String(c.id),
+              lecturerId: String(c.lecturer_id),
+              title: String(c.title || ''),
+              koreanTitle: c.korean_title || fbCourse?.koreanTitle || undefined,
+              descriptionSinhala: String(c.description_sinhala || ''),
+              thumbnailUrl: c.thumbnail_url || fbCourse?.thumbnailUrl || undefined,
+              courseType:
+                c.course_type === 'class' || c.course_type === 'study_pack'
+                  ? c.course_type
+                  : fbCourse?.courseType || 'study_pack',
+              batchYear: c.batch_year || fbCourse?.batchYear || undefined,
+              subject: c.subject || fbCourse?.subject || undefined,
+              packagePrice: Number(c.package_price ?? 0),
+              validityDays:
+                c.validity_days !== undefined && c.validity_days !== null
+                  ? Number(c.validity_days)
+                  : fbCourse?.validityDays ?? -1,
+              youtubePlaylistUrl: c.youtube_playlist_url || undefined,
+              payhereUrl: c.payhere_url || undefined,
+              payhereCode: c.payhere_code || undefined,
+              allowSingleLessonPurchase: Boolean(c.allow_single_lesson_purchase ?? true),
+              isActive: Boolean(c.is_active ?? true),
+              lessons: dbLessonsByCourse.get(String(c.id)) || [],
+              createdAt: String(c.created_at || new Date().toISOString()),
+              updatedAt: c.updated_at || undefined,
+            };
+          })
         : [];
       const dbSettings: LecturerPayoutSettings = data.lecturerPayoutSettings
         ? {
@@ -2450,33 +2776,47 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         : lecturerStoreRef.current.payoutSettings;
       const dbSales: LecturerSaleRecord[] = Array.isArray(data.lecturerSales)
-        ? data.lecturerSales.map((s: any) => ({
-            id: String(s.id),
-            orderId: String(s.order_id || ''),
-            lecturerId: String(s.lecturer_id),
-            courseId: String(s.course_id),
-            courseTitle: String(s.course_title || ''),
-            lessonId: s.lesson_id || undefined,
-            lessonTitle: s.lesson_title || undefined,
-            purchaseScope: s.purchase_scope === 'single_lesson' ? 'single_lesson' : 'full_package',
-            studentUserId: s.student_user_id || undefined,
-            studentName: String(s.student_name || 'Student'),
-            studentWhatsapp: s.student_whatsapp || undefined,
-            studentEmail: s.student_email || undefined,
-            paymentMethod: (s.payment_method as any) || 'payhere',
-            grossAmount: Number(s.gross_amount ?? 0),
-            payhereFeePercent: Number(s.payhere_fee_percent ?? 0),
-            payhereFeeAmount: Number(s.payhere_fee_amount ?? 0),
-            netAfterGateway: Number(s.net_after_gateway ?? 0),
-            commissionPercent: Number(s.commission_percent ?? 0),
-            lecturerEarningAmount: Number(s.lecturer_earning_amount ?? 0),
-            status: (s.status as any) || 'pending',
-            withdrawalId: s.withdrawal_id || null,
-            slipUrl: s.slip_url || undefined,
-            transactionId: s.transaction_id || undefined,
-            purchasedAt: String(s.purchased_at || new Date().toISOString()),
-            approvedAt: s.approved_at || undefined,
-          }))
+        ? data.lecturerSales.map((s: any) => {
+            const fbSale = fbSaleMap.get(String(s.id));
+            const scope =
+              fbSale?.purchaseScope ||
+              (s.purchase_scope === 'year_package' || s.purchase_scope === 'single_lesson'
+                ? s.purchase_scope
+                : 'full_package');
+            return {
+              id: String(s.id),
+              orderId: String(s.order_id || ''),
+              lecturerId: String(s.lecturer_id),
+              courseId: s.course_id || fbSale?.courseId || undefined,
+              courseTitle: String(s.course_title || fbSale?.courseTitle || ''),
+              lessonId: s.lesson_id || fbSale?.lessonId || undefined,
+              lessonTitle: s.lesson_title || fbSale?.lessonTitle || undefined,
+              batchYear: s.batch_year || fbSale?.batchYear || undefined,
+              purchaseScope: scope as any,
+              validityDays:
+                s.validity_days !== undefined && s.validity_days !== null
+                  ? Number(s.validity_days)
+                  : fbSale?.validityDays ?? -1,
+              accessExpiresAt: s.access_expires_at || fbSale?.accessExpiresAt || null,
+              studentUserId: s.student_user_id || undefined,
+              studentName: String(s.student_name || 'Student'),
+              studentWhatsapp: s.student_whatsapp || undefined,
+              studentEmail: s.student_email || undefined,
+              paymentMethod: (s.payment_method as any) || 'payhere',
+              grossAmount: Number(s.gross_amount ?? 0),
+              payhereFeePercent: Number(s.payhere_fee_percent ?? 0),
+              payhereFeeAmount: Number(s.payhere_fee_amount ?? 0),
+              netAfterGateway: Number(s.net_after_gateway ?? 0),
+              commissionPercent: Number(s.commission_percent ?? 0),
+              lecturerEarningAmount: Number(s.lecturer_earning_amount ?? 0),
+              status: (s.status as any) || 'pending',
+              withdrawalId: s.withdrawal_id || null,
+              slipUrl: s.slip_url || undefined,
+              transactionId: s.transaction_id || undefined,
+              purchasedAt: String(s.purchased_at || new Date().toISOString()),
+              approvedAt: s.approved_at || undefined,
+            };
+          })
         : [];
       const dbWithdrawals: LecturerWithdrawal[] = Array.isArray(data.lecturerWithdrawals)
         ? data.lecturerWithdrawals.map((w: any) => ({
@@ -2521,37 +2861,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         caps?.hasDedicatedLecturerTables &&
         (dbLecturers.length > 0 || dbCourses.length > 0 || dbSales.length > 0 || dbWithdrawals.length > 0)
       ) {
+        // Also retain any fallback year_package sales not yet supported by older lecturer_sales FK if needed
+        const seenSaleIds = new Set(dbSales.map((s) => s.id));
+        const extraFbSales = Array.isArray(fbStore?.sales)
+          ? (fbStore!.sales as LecturerSaleRecord[]).filter((fs) => !seenSaleIds.has(fs.id))
+          : [];
         setLecturerStore({
           lecturers: dbLecturers,
           courses: dbCourses,
-          sales: dbSales,
+          sales: [...dbSales, ...extraFbSales],
           withdrawals: dbWithdrawals,
           notifications: dbNotifs,
           payoutSettings: dbSettings,
           updatedAt: new Date().toISOString(),
         });
-      } else if (data.fallbackLecturerStore && Array.isArray(data.fallbackLecturerStore.lecturers)) {
-        const fb = data.fallbackLecturerStore;
+      } else if (fbStore && Array.isArray(fbStore.lecturers)) {
         setLecturerStore({
-          lecturers: fb.lecturers || [],
-          courses: Array.isArray(fb.courses) ? fb.courses : [],
-          sales: Array.isArray(fb.sales) ? fb.sales : [],
-          withdrawals: Array.isArray(fb.withdrawals) ? fb.withdrawals : [],
-          notifications: Array.isArray(fb.notifications) ? fb.notifications : [],
-          payoutSettings: (fb.payoutSettings as LecturerPayoutSettings) || DEFAULT_LECTURER_PAYOUT_SETTINGS,
-          updatedAt: fb.updatedAt || new Date().toISOString(),
+          lecturers: fbStore.lecturers || [],
+          courses: Array.isArray(fbStore.courses) ? fbStore.courses : [],
+          sales: Array.isArray(fbStore.sales) ? fbStore.sales : [],
+          withdrawals: Array.isArray(fbStore.withdrawals) ? fbStore.withdrawals : [],
+          notifications: Array.isArray(fbStore.notifications) ? fbStore.notifications : [],
+          payoutSettings: (fbStore.payoutSettings as LecturerPayoutSettings) || DEFAULT_LECTURER_PAYOUT_SETTINGS,
+          updatedAt: fbStore.updatedAt || new Date().toISOString(),
         });
       }
     } catch (err) {
-      console.warn('[Gateway] Refresh error:', err);
+      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (!isHidden && !isTransientNetworkError(err)) {
+        console.warn('[Gateway] Refresh error:', err);
+      }
     } finally {
+      inflightRefreshRef.current = null;
       setIsDbSyncing(false);
     }
+    })();
+
+    inflightRefreshRef.current = job;
+    return job;
   }, [runExpiredSlipCleanup]);
 
   // Initial load + visibility-aware gateway polling (no client-side database sockets)
   useEffect(() => {
-    refreshData();
+    void refreshData();
 
     const triggerDebouncedRefresh = () => {
       if (realtimeDebounceRef.current) {
@@ -2577,6 +2929,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     window.addEventListener('focus', triggerDebouncedRefresh);
+    window.addEventListener('online', triggerDebouncedRefresh);
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
@@ -2585,6 +2938,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       window.clearInterval(pollInterval);
       window.removeEventListener('focus', triggerDebouncedRefresh);
+      window.removeEventListener('online', triggerDebouncedRefresh);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [refreshData]);
@@ -2648,11 +3002,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [currentUser, activeView]);
 
-  // 72-Hour multi-layer session persistence (Cookie + SessionStorage + IndexedDB, zero localStorage)
+  // 72-Hour multi-layer session persistence (never wipe storage on initial null mount before async hydration)
+  const prevPersistedUserRef = useRef<User | null>(currentUser);
   useEffect(() => {
     if (currentUser) {
       savePersistedUser(currentUser);
-    } else {
+      prevPersistedUserRef.current = currentUser;
+    } else if (prevPersistedUserRef.current) {
+      prevPersistedUserRef.current = null;
       clearPersistedUser();
     }
   }, [currentUser]);
@@ -2663,7 +3020,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const legacyKeys: string[] = [];
       for (let i = 0; i < window.localStorage.length; i++) {
         const k = window.localStorage.key(i);
-        if (k && k.startsWith('eps_') && k !== 'eps_device_id' && k !== 'eps_legal_lang' && k !== 'eps_player_volume' && !k.startsWith('eps_watched_')) {
+        if (
+          k &&
+          k.startsWith('eps_') &&
+          k !== 'eps_device_id' &&
+          k !== 'eps_legal_lang' &&
+          k !== 'eps_player_volume' &&
+          k !== 'eps_student_session_72h' &&
+          k !== 'eps_gateway_token_72h' &&
+          k !== 'eps_auth_session' &&
+          !k.startsWith('eps_watched_')
+        ) {
           legacyKeys.push(k);
         }
       }
@@ -2684,14 +3051,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [exams]);
 
-  // Live Members counter updates every 5 minutes
+  // Deterministic global sine-wave Live Online counter (300 - 1800, identical across all devices, changes smoothly by ±1)
   useEffect(() => {
-    const interval = setInterval(() => {
-      const nextCount = Math.floor(Math.random() * (850 - 150 + 1)) + 150;
-      setLiveMembersCount(nextCount);
-    }, 5 * 60 * 1000);
-
-    return () => clearInterval(interval);
+    const syncLiveCount = () => {
+      setLiveMembersCount(computeDeterministicLiveOnlineCount());
+    };
+    syncLiveCount();
+    const interval = window.setInterval(syncLiveCount, 2500);
+    return () => window.clearInterval(interval);
   }, []);
 
   // Package Configuration update (Gateway + State)
@@ -2742,10 +3109,73 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id]);
 
-  // Dynamic Dictionary Search Limits:
-  // - Guest (not logged in): max 20 words/day per device
-  // - Free Plan (logged in): max 50 words/day per device
-  // - Silver / Gold / Premium / Admin: package-configured or Unlimited
+  // Fast real-time activation polling when logged-in student is pending Admin approval
+  useEffect(() => {
+    if (currentUser?.role !== 'student' || currentUser.isActive === true) return;
+    const poll = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshData();
+      }
+    }, 5000);
+    return () => window.clearInterval(poll);
+  }, [currentUser?.role, currentUser?.isActive, refreshData]);
+
+  // Guest per-device audio searches stored per 8 AM cycle in sessionStorage
+  const [guestAudioSearchesToday, setGuestAudioSearchesToday] = useState<string[]>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(`eps_audio_q_${getColombo8amCycleKey()}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const studentStudyProgress: StudentStudyProgress = useMemo(() => {
+    if (currentUser?.studyProgress) {
+      return currentUser.studyProgress;
+    }
+    return mapStudyProgressFromDb(null);
+  }, [currentUser?.studyProgress]);
+
+  const syncStudyProgress = useCallback(async () => {
+    if (!currentUserRef.current || currentUserRef.current.role !== 'student') return;
+    try {
+      const res = await callGateway<{ studyProgress?: StudentStudyProgress }>(
+        'sync_student_study_progress',
+        {}
+      );
+      if (res.ok && res.studyProgress) {
+        const mapped = mapStudyProgressFromDb(res.studyProgress);
+        setCurrentUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                dailyQuestionsSolvedToday: mapped.questionsUsedTodayCount ?? 0,
+                studyProgress: mapped,
+              }
+            : null
+        );
+      }
+    } catch {}
+  }, []);
+
+  // Re-sync 8:00 AM daily unlock rollover every minute while student dashboard/session is open
+  const last8amCycleRef = useRef<string>(getColombo8amCycleKey());
+  useEffect(() => {
+    if (currentUser?.role !== 'student' || currentUser?.isActive !== true) return;
+    const timer = window.setInterval(() => {
+      const cur = getColombo8amCycleKey();
+      if (cur !== last8amCycleRef.current) {
+        last8amCycleRef.current = cur;
+        setSearchedDictWordsToday([]);
+        void syncStudyProgress();
+      }
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [currentUser?.role, currentUser?.isActive, syncStudyProgress]);
+
+  // Dynamic Dictionary Search Limits + Cross-Device Student Tracking (ALL tiers including Gold & Premium)
   const isGuestDictionaryUser = !currentUser || currentUser.role === 'guest';
   const currentTier = currentUser?.packageTier || 'free';
   const currentPkg = packages.find((p) => p.tier === currentTier);
@@ -2765,32 +3195,82 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     : currentTier === 'free'
     ? resolvedFreePlanLimit
     : currentPkg?.dailyDictionarySearchesLimit ?? (currentTier === 'silver' ? 100 : 50);
-  const canSearchDictionary = isUnlimitedDictionary
-    ? true
-    : dailyDictionarySearches < maxDailyDictionarySearches;
+
+  const effectiveDictWordsToday = useMemo(() => {
+    const cycle = getColombo8amCycleKey();
+    const stuWords =
+      currentUser?.role === 'student' && studentStudyProgress.dictSearchCycle === cycle
+        ? studentStudyProgress.dictSearchesToday || []
+        : [];
+    return Array.from(new Set([...searchedDictWordsToday, ...stuWords]));
+  }, [currentUser?.role, searchedDictWordsToday, studentStudyProgress]);
+
+  const dailyDictionarySearches = effectiveDictWordsToday.length;
+
+  const canSearchDictionary =
+    currentUser?.role === 'student' && currentUser.isActive !== true
+      ? false
+      : isUnlimitedDictionary
+      ? true
+      : dailyDictionarySearches < maxDailyDictionarySearches;
 
   const hasSearchedWordToday = (wordKey: string): boolean => {
     const clean = wordKey.trim().toLowerCase();
     if (!clean) return false;
-    return searchedDictWordsToday.includes(clean);
+    return effectiveDictWordsToday.includes(clean);
   };
 
   const incrementDictionarySearch = (wordKey?: string): boolean => {
-    if (isUnlimitedDictionary) return true;
-    const today = getColomboDateKey();
     const cleanWord = (wordKey || '').trim().toLowerCase();
+    const cycle = getColombo8amCycleKey();
 
-    if (cleanWord && searchedDictWordsToday.includes(cleanWord)) {
+    if (currentUser?.role === 'student' && currentUser.isActive !== true) {
+      return false;
+    }
+
+    if (cleanWord && effectiveDictWordsToday.includes(cleanWord)) {
       return true;
     }
 
-    if (dailyDictionarySearches >= maxDailyDictionarySearches) {
+    if (!isUnlimitedDictionary && dailyDictionarySearches >= maxDailyDictionarySearches) {
       return false;
     }
 
     const token = cleanWord || `__search_${dailyDictionarySearches + 1}`;
-    const nextWords = [...searchedDictWordsToday, token];
-    setSearchedDictWordsToday(nextWords);
+    setSearchedDictWordsToday((prev) => (prev.includes(token) ? prev : [...prev, token]));
+
+    if (currentUser?.role === 'student') {
+      setCurrentUser((prev) => {
+        if (!prev) return null;
+        const baseProg = mapStudyProgressFromDb(prev.studyProgress);
+        const existingToday =
+          baseProg.dictSearchCycle === cycle ? baseProg.dictSearchesToday || [] : [];
+        const nextDictWords = existingToday.includes(token)
+          ? existingToday
+          : [...existingToday, token];
+        const nextProg = applyOptimisticDailyActivity(
+          {
+            ...baseProg,
+            dictSearchCycle: cycle,
+            dictSearchesToday: nextDictWords,
+          },
+          'dictionary',
+          1
+        );
+        return { ...prev, studyProgress: nextProg };
+      });
+
+      void callGateway<{ studyProgress?: StudentStudyProgress }>('record_dictionary_search', {
+        word: token,
+      })
+        .then((res) => {
+          if (res.ok && res.studyProgress) {
+            const mapped = mapStudyProgressFromDb(res.studyProgress);
+            setCurrentUser((u) => (u ? { ...u, studyProgress: mapped } : null));
+          }
+        })
+        .catch(() => {});
+    }
 
     fetch('/api/dictionary/quota/increment', {
       method: 'POST',
@@ -2798,14 +3278,224 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       body: JSON.stringify({
         deviceId: deviceIdRef.current,
         word: token,
-        limit: maxDailyDictionarySearches,
+        limit: isUnlimitedDictionary ? 9999 : maxDailyDictionarySearches,
       }),
     }).catch(() => {});
 
     return true;
   };
 
-  // Dynamic Question bank limits
+  const audioSearchQuota = useMemo(() => {
+    const cycle = getColombo8amCycleKey();
+    if (currentUser?.role === 'admin') {
+      return {
+        used: 0,
+        max: Infinity,
+        limit: 9999,
+        remaining: Infinity,
+        unlimited: true,
+        canSearch: true,
+        limitReached: false,
+      };
+    }
+    if (currentUser?.role === 'student') {
+      const tier = currentUser.packageTier || 'free';
+      const pkg = packages.find((p) => p.tier === tier);
+      const rawLimit = pkg?.dailyAudioSearchesLimit;
+      const resolvedMax =
+        rawLimit && rawLimit > 0
+          ? rawLimit >= 9999 || rawLimit === -1
+            ? Infinity
+            : rawLimit
+          : tier === 'silver'
+          ? 30
+          : tier === 'gold' || tier === 'premium'
+          ? Infinity
+          : 10;
+      const used =
+        studentStudyProgress.audioSearchCycle === cycle
+          ? studentStudyProgress.audioSearchesToday.length
+          : 0;
+      if (currentUser.isActive !== true) {
+        return {
+          used: 0,
+          max: 0,
+          limit: 0,
+          remaining: 0,
+          unlimited: false,
+          canSearch: false,
+          limitReached: true,
+        };
+      }
+      if (resolvedMax === Infinity) {
+        return {
+          used,
+          max: Infinity,
+          limit: 9999,
+          remaining: Infinity,
+          unlimited: true,
+          canSearch: true,
+          limitReached: false,
+        };
+      }
+      const remaining = Math.max(0, resolvedMax - used);
+      return {
+        used,
+        max: resolvedMax,
+        limit: resolvedMax,
+        remaining,
+        unlimited: false,
+        canSearch: remaining > 0,
+        limitReached: remaining <= 0,
+      };
+    }
+    // Guest audio search limit: 10/day
+    const max = 10;
+    const used = guestAudioSearchesToday.length;
+    const remaining = Math.max(0, max - used);
+    return {
+      used,
+      max,
+      limit: max,
+      remaining,
+      unlimited: false,
+      canSearch: remaining > 0,
+      limitReached: remaining <= 0,
+    };
+  }, [currentUser, packages, studentStudyProgress, guestAudioSearchesToday]);
+
+  const recordAudioSearch = useCallback(
+    async (
+      query: string
+    ): Promise<{ allowed: boolean; limitReached: boolean; used: number; limit: number }> => {
+      const clean = query.trim().toLowerCase();
+      if (!clean) {
+        return {
+          allowed: audioSearchQuota.canSearch,
+          limitReached: audioSearchQuota.limitReached,
+          used: audioSearchQuota.used,
+          limit: audioSearchQuota.max === Infinity ? 9999 : audioSearchQuota.max,
+        };
+      }
+      if (currentUserRef.current?.role === 'admin') {
+        return { allowed: true, limitReached: false, used: 0, limit: 9999 };
+      }
+      if (currentUserRef.current?.role === 'student') {
+        if (currentUserRef.current.isActive !== true) {
+          return { allowed: false, limitReached: true, used: 0, limit: 0 };
+        }
+        const cycle = getColombo8amCycleKey();
+        const curSearches =
+          currentUserRef.current.studyProgress?.audioSearchCycle === cycle
+            ? currentUserRef.current.studyProgress.audioSearchesToday || []
+            : [];
+        if (!curSearches.includes(clean)) {
+          // Optimistically reflect usage & activity immediately
+          setCurrentUser((prev) => {
+            if (!prev) return null;
+            const baseProg = mapStudyProgressFromDb(prev.studyProgress);
+            const list =
+              baseProg.audioSearchCycle === cycle ? baseProg.audioSearchesToday : [];
+            if (list.includes(clean)) return prev;
+            const nextProg = applyOptimisticDailyActivity(
+              {
+                ...baseProg,
+                audioSearchCycle: cycle,
+                audioSearchesToday: [...list, clean],
+              },
+              'books_audio_video',
+              1
+            );
+            return { ...prev, studyProgress: nextProg };
+          });
+        }
+
+        const res = await callGateway<{
+          allowed?: boolean;
+          limitReached?: boolean;
+          used?: number;
+          limit?: number;
+          studyProgress?: StudentStudyProgress;
+        }>('record_audio_search', { query: clean });
+
+        if (res.studyProgress) {
+          const mapped = mapStudyProgressFromDb(res.studyProgress);
+          setCurrentUser((prev) => (prev ? { ...prev, studyProgress: mapped } : null));
+        }
+        const limit = Number(res.limit ?? (audioSearchQuota.max === Infinity ? 9999 : audioSearchQuota.max));
+        const used = Number(res.used ?? audioSearchQuota.used);
+        const allowed = Boolean(res.allowed ?? (limit >= 9999 || used < limit));
+        return {
+          allowed,
+          limitReached: Boolean(res.limitReached ?? !allowed),
+          used,
+          limit,
+        };
+      }
+
+      // Guest flow (10 searches/day)
+      const cycleKey = `eps_audio_q_${getColombo8amCycleKey()}`;
+      if (guestAudioSearchesToday.includes(clean)) {
+        return { allowed: true, limitReached: false, used: guestAudioSearchesToday.length, limit: 10 };
+      }
+      if (guestAudioSearchesToday.length >= 10) {
+        return { allowed: false, limitReached: true, used: guestAudioSearchesToday.length, limit: 10 };
+      }
+      const next = [...guestAudioSearchesToday, clean];
+      setGuestAudioSearchesToday(next);
+      try {
+        window.sessionStorage.setItem(cycleKey, JSON.stringify(next));
+      } catch {}
+      return { allowed: true, limitReached: false, used: next.length, limit: 10 };
+    },
+    [audioSearchQuota, guestAudioSearchesToday]
+  );
+
+  const trackedSessionActivityKeysRef = useRef<Set<string>>(new Set());
+
+  const recordStudyActivity = useCallback(
+    (
+      section: 'beginner' | 'books_audio_video',
+      amount = 1,
+      dedupeKey?: string
+    ) => {
+      const stu = currentUserRef.current;
+      if (!stu || stu.role !== 'student' || stu.isActive !== true) return;
+
+      const today = getColomboDateKey();
+      if (dedupeKey) {
+        const scopedKey = `${stu.id}:${today}:${section}:${dedupeKey}`;
+        if (trackedSessionActivityKeysRef.current.has(scopedKey)) {
+          return;
+        }
+        trackedSessionActivityKeysRef.current.add(scopedKey);
+      }
+
+      const safeAmt = Math.max(1, Math.min(20, Math.floor(Number(amount) || 1)));
+      setCurrentUser((prev) => {
+        if (!prev) return null;
+        return {
+          ...prev,
+          studyProgress: applyOptimisticDailyActivity(prev.studyProgress, section, safeAmt),
+        };
+      });
+
+      void callGateway<{ studyProgress?: StudentStudyProgress }>('record_study_activity', {
+        section,
+        amount: safeAmt,
+      })
+        .then((res) => {
+          if (res.ok && res.studyProgress) {
+            const mapped = mapStudyProgressFromDb(res.studyProgress);
+            setCurrentUser((u) => (u ? { ...u, studyProgress: mapped } : null));
+          }
+        })
+        .catch(() => {});
+    },
+    []
+  );
+
+  // Dynamic Question bank limits (aligned with 8:00 AM New section batch when active student)
   const canSolveQuestionToday = () => {
     if (currentUser?.role === 'admin') {
       return { allowed: true, remaining: 9999, max: 9999 };
@@ -2829,6 +3519,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { allowed: guestDone < max, remaining: Math.max(0, max - guestDone), max };
     }
 
+    if (currentUser.studyProgress) {
+      const newCount = currentUser.studyProgress.questionNewIds.length;
+      return {
+        allowed: newCount > 0,
+        remaining: newCount,
+        max,
+      };
+    }
+
     const remaining = Math.max(0, max - (currentUser.dailyQuestionsSolvedToday || 0));
     return {
       allowed: remaining > 0,
@@ -2848,18 +3547,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const pkg = packages.find((p) => p.tier === userTier);
     const max =
       pkg?.dailyUbtExamsLimit ??
-      (userTier === 'free' ? 1 : userTier === 'silver' ? 1 : userTier === 'gold' ? 5 : 9999);
+      (userTier === 'free' ? 1 : userTier === 'silver' ? 2 : userTier === 'gold' ? 3 : 9999);
 
     if (max >= 9999 || max === -1) {
       return { allowed: true, remaining: 9999, max: 9999 };
     }
 
-    const today = getColomboDateKey();
     if (!currentUser || currentUser.role === 'guest') {
+      const today = getColomboDateKey();
       const doneCount = examAttempts.filter((a) => (a.date || '').startsWith(today)).length;
       return { allowed: doneCount < max, remaining: Math.max(0, max - doneCount), max };
     }
 
+    if (currentUser.studyProgress) {
+      const newCount = currentUser.studyProgress.ubtNewExamIds.length;
+      return {
+        allowed: newCount > 0,
+        remaining: newCount,
+        max,
+      };
+    }
+
+    const today = getColomboDateKey();
     const userDoneToday = examAttempts.filter(
       (a) => a.userId === currentUser.id && (a.date || '').startsWith(today)
     ).length;
@@ -2870,7 +3579,129 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  const recordQuestionSolved = () => {
+  // Authoritative unified Package Usage Summary for Student Dashboard ("මගේ පැකේජය සහ ගෙවීම්" & Overview)
+  const packageUsageSummary: PackageUsageSummary = useMemo(() => {
+    const cycle = getColombo8amCycleKey();
+    const today = getColomboDateKey();
+    const tier: PackageTier = currentUser?.packageTier || 'free';
+    const isInactive = currentUser?.role === 'student' && currentUser.isActive !== true;
+    const pkg = packages.find((p) => p.tier === tier);
+
+    const normalizeLimit = (raw: number | undefined, fallback: number): number => {
+      if (raw === undefined || raw === null || Number.isNaN(raw)) return fallback;
+      if (raw === -1 || raw >= 9999) return 9999;
+      return Math.max(1, raw);
+    };
+
+    const qLimit = normalizeLimit(
+      pkg?.dailyQuestionsLimit,
+      tier === 'silver' ? 20 : tier === 'gold' ? 50 : tier === 'premium' ? 9999 : 5
+    );
+    const ubtLimit = normalizeLimit(
+      pkg?.dailyUbtExamsLimit,
+      tier === 'silver' ? 2 : tier === 'gold' ? 3 : tier === 'premium' ? 9999 : 1
+    );
+    const dictLimit = normalizeLimit(
+      pkg?.dailyDictionarySearchesLimit === 10 && tier === 'free'
+        ? 50
+        : pkg?.dailyDictionarySearchesLimit,
+      tier === 'silver' ? 100 : tier === 'gold' || tier === 'premium' ? 9999 : 50
+    );
+    const audioLimit = normalizeLimit(
+      pkg?.dailyAudioSearchesLimit,
+      tier === 'silver' ? 30 : tier === 'gold' || tier === 'premium' ? 9999 : 10
+    );
+
+    const prog = studentStudyProgress;
+    const todayLog = prog.dailyActivityLog?.[today];
+
+    // Questions used today
+    const qFromBatch =
+      qLimit < 9999 &&
+      !prog.questionCycleRecycled &&
+      prog.questionBatchCycle === cycle &&
+      prog.questionNewIds.length <= qLimit
+        ? Math.max(0, qLimit - prog.questionNewIds.length)
+        : 0;
+    const qUsed = Math.max(
+      prog.usageCycle === cycle ? prog.questionsUsedTodayCount || 0 : 0,
+      todayLog?.questionsSolved || 0,
+      qFromBatch,
+      currentUser?.lastActiveDate === today ? currentUser.dailyQuestionsSolvedToday || 0 : 0
+    );
+
+    // UBT exams used today
+    const ubtAttemptsToday = currentUser
+      ? examAttempts.filter((a) => {
+          if (a.userId !== currentUser.id || !a.date) return false;
+          return getColomboDateKey(new Date(a.date)) === today;
+        }).length
+      : 0;
+    const ubtFromBatch =
+      ubtLimit < 9999 &&
+      !prog.ubtCycleRecycled &&
+      prog.ubtBatchCycle === cycle &&
+      prog.ubtNewExamIds.length <= ubtLimit
+        ? Math.max(0, ubtLimit - prog.ubtNewExamIds.length)
+        : 0;
+    const ubtUsed = Math.max(
+      prog.usageCycle === cycle ? prog.ubtUsedTodayCount || 0 : 0,
+      todayLog?.ubtExams || 0,
+      ubtAttemptsToday,
+      ubtFromBatch
+    );
+
+    // Dictionary searches today
+    const dictUsed = Math.max(
+      dailyDictionarySearches,
+      todayLog?.dictionarySearches || 0
+    );
+
+    // Audio searches today
+    const audioUsed =
+      prog.audioSearchCycle === cycle ? prog.audioSearchesToday.length : 0;
+
+    const buildMetric = (
+      used: number,
+      limit: number,
+      batchRemaining?: number
+    ): PackageQuotaMetric => {
+      const isUnlimited = limit >= 9999;
+      const remaining = isInactive
+        ? 0
+        : isUnlimited
+        ? Infinity
+        : batchRemaining !== undefined
+        ? Math.min(limit, Math.max(0, batchRemaining))
+        : Math.max(0, limit - used);
+      const pct = isUnlimited
+        ? used > 0
+          ? 100
+          : 0
+        : Math.min(100, Math.round((used / Math.max(1, limit)) * 100));
+      return { used, limit, remaining, isUnlimited, pct };
+    };
+
+    return {
+      tier,
+      isInactive,
+      cycleKey: cycle,
+      questions: buildMetric(
+        qUsed,
+        qLimit,
+        currentUser?.studyProgress ? prog.questionNewIds.length : undefined
+      ),
+      ubt: buildMetric(
+        ubtUsed,
+        ubtLimit,
+        currentUser?.studyProgress ? prog.ubtNewExamIds.length : undefined
+      ),
+      dictionary: buildMetric(dictUsed, dictLimit),
+      audio: buildMetric(audioUsed, audioLimit),
+    };
+  }, [currentUser, packages, studentStudyProgress, examAttempts, dailyDictionarySearches]);
+
+  const recordQuestionSolved = (questionId?: string) => {
     if (!currentUser) {
       const today = getColomboDateKey();
       const guestDone = parseInt(getSessionItem(`eps_guest_q_${today}`) || '0', 10);
@@ -2879,18 +3710,64 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setCurrentUser((prev) => {
       if (!prev) return null;
+      const cycle = getColombo8amCycleKey();
+      const today = getColomboDateKey();
+      let nextStudyProgress = mapStudyProgressFromDb(prev.studyProgress);
+      const sameCycle = nextStudyProgress.usageCycle === cycle;
+      const nextUsedToday = (sameCycle ? nextStudyProgress.questionsUsedTodayCount || 0 : 0) + 1;
+
+      if (questionId) {
+        const wasInNew = nextStudyProgress.questionNewIds.includes(questionId);
+        const nextNew = wasInNew
+          ? nextStudyProgress.questionNewIds.filter((id) => id !== questionId)
+          : nextStudyProgress.questionNewIds;
+        const nextComp = nextStudyProgress.questionCompletedIds.includes(questionId)
+          ? nextStudyProgress.questionCompletedIds
+          : [...nextStudyProgress.questionCompletedIds, questionId];
+        nextStudyProgress = {
+          ...nextStudyProgress,
+          questionNewIds: nextNew,
+          questionCompletedIds: nextComp,
+          questionBatchCycle:
+            wasInNew && nextNew.length === 0 ? cycle : nextStudyProgress.questionBatchCycle,
+          questionLastCompletedAt:
+            wasInNew && nextNew.length === 0
+              ? new Date().toISOString()
+              : nextStudyProgress.questionLastCompletedAt,
+        };
+      }
+
+      nextStudyProgress = applyOptimisticDailyActivity(
+        {
+          ...nextStudyProgress,
+          usageCycle: cycle,
+          questionsUsedTodayCount: nextUsedToday,
+        },
+        'questions',
+        1
+      );
+
       const updatedUser: User = {
         ...prev,
-        dailyQuestionsSolvedToday: prev.dailyQuestionsSolvedToday + 1,
+        dailyQuestionsSolvedToday: nextUsedToday,
         totalQuestionsSolved: prev.totalQuestionsSolved + 1,
-        lastActiveDate: new Date().toISOString().split('T')[0],
+        lastActiveDate: today,
+        studyProgress: nextStudyProgress,
       };
       if (updatedUser.role === 'student') {
-        void callGateway('record_question_solved', {
-          dailyQuestionsSolvedToday: updatedUser.dailyQuestionsSolvedToday,
+        void callGateway<{ studyProgress?: StudentStudyProgress }>('record_question_solved', {
+          questionId,
+          dailyQuestionsSolvedToday: nextUsedToday,
           totalQuestionsSolved: updatedUser.totalQuestionsSolved,
-          lastActiveDate: updatedUser.lastActiveDate,
-        }).catch(() => {});
+          lastActiveDate: today,
+        })
+          .then((res) => {
+            if (res.ok && res.studyProgress) {
+              const mapped = mapStudyProgressFromDb(res.studyProgress);
+              setCurrentUser((u) => (u ? { ...u, studyProgress: mapped } : null));
+            }
+          })
+          .catch(() => {});
       }
       return updatedUser;
     });
@@ -2917,8 +3794,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       if (res.ok && res.user?.role === 'admin') {
+        refreshSeqRef.current += 1;
         hasAdminPaymentSessionRef.current = Boolean(res.hasAdminPaymentSession);
         setNeedsAdminPaymentUnlock(!res.hasAdminPaymentSession);
+        savePersistedUser(res.user);
         setCurrentUser(res.user);
         setActiveView('admin');
         setNotification(`සාදරයෙන් පිළිගනිමු, ${res.user.name}! Admin Panel විවෘත කරන ලදී.`);
@@ -2927,8 +3806,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (res.ok && res.student) {
+        refreshSeqRef.current += 1;
         const mapped = mapStudentFromDb(res.student);
         const { user: validStudent, expired } = checkPackageExpired(mapped);
+        savePersistedUser(validStudent);
         setCurrentUser(validStudent);
         setUsers([validStudent]);
         setActiveView('dashboard');
@@ -2986,6 +3867,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       if (res.ok && res.student) {
+        refreshSeqRef.current += 1;
         const newStudent = mapStudentFromDb({
           ...res.student,
           package_tier: 'free',
@@ -2993,6 +3875,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           is_active: false,
           approval_status: 'pending',
         });
+        savePersistedUser(newStudent);
         setUsers((prev) => [newStudent, ...prev]);
         setCurrentUser(newStudent);
         setActiveView('dashboard');
@@ -3014,6 +3897,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
+    refreshSeqRef.current += 1;
     adminPaymentTokenRef.current = null;
     hasAdminPaymentSessionRef.current = false;
     setNeedsAdminPaymentUnlock(false);
@@ -3303,6 +4187,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   };
 
+  // ==================== ADMIN: TRACK STUDENT WHATSAPP LOGIN CREDENTIALS DISPATCH ====================
+  const markStudentWhatsAppSent = async (studentId: string, sent: boolean = true): Promise<boolean> => {
+    if (currentUser?.role !== 'admin') return false;
+    const nowIso = new Date().toISOString();
+    const adminName = currentUser.username || 'admin';
+    const prevStudent = users.find((u) => u.id === studentId);
+
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === studentId
+          ? {
+              ...u,
+              whatsappSentAt: sent ? nowIso : undefined,
+              whatsappSentBy: sent ? adminName : undefined,
+            }
+          : u
+      )
+    );
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.studentId === studentId && o.status === 'approved'
+          ? {
+              ...o,
+              credentialsSentAt: sent ? nowIso : undefined,
+              credentialsSentBy: sent ? adminName : undefined,
+            }
+          : o
+      )
+    );
+
+    try {
+      const res = await callGateway<{
+        whatsappSentAt?: string | null;
+        whatsappSentBy?: string | null;
+      }>('admin_mark_student_whatsapp_sent', {
+        studentId,
+        sent,
+        nowIso,
+      });
+      if (!res.ok) throw new Error(res.error || 'Failed to mark WhatsApp sent');
+
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === studentId
+            ? {
+                ...u,
+                whatsappSentAt: res.whatsappSentAt || undefined,
+                whatsappSentBy: res.whatsappSentBy || undefined,
+              }
+            : u
+        )
+      );
+      setNotification(
+        sent
+          ? 'WhatsApp Login තොරතුරු යැවූ ලැයිස්තුවට සජීවීව සුරකින ලදී!'
+          : 'WhatsApp යැවීමට ඇති නව ගිණුම් ලැයිස්තුවට නැවත ගෙන එන ලදී.'
+      );
+      return true;
+    } catch (err: any) {
+      if (prevStudent) {
+        setUsers((prev) => prev.map((u) => (u.id === studentId ? prevStudent : u)));
+      }
+      setNotification(
+        `ඩේටාබේස් යාවත්කාලීන කිරීම අසාර්ථකයි: ${err?.message || 'කරුණාකර නැවත උත්සාහ කරන්න.'}`
+      );
+      return false;
+    }
+  };
+
   // ==================== ADMIN: TRACK PAYHERE WHATSAPP CREDENTIALS DISPATCH ====================
   const markPayHereCredentialsSent = async (orderId: string, sent: boolean = true): Promise<boolean> => {
     if (currentUser?.role !== 'admin') return false;
@@ -3321,6 +4274,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : o
       )
     );
+    if (prevOrder?.studentId) {
+      void markStudentWhatsAppSent(prevOrder.studentId, sent);
+    }
 
     try {
       const res = await callGateway<{
@@ -3634,10 +4590,58 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       date: new Date().toISOString(),
     };
     setExamAttempts((prev) => [newAttempt, ...prev]);
+
     if (currentUserRef.current && currentUserRef.current.role !== 'guest') {
-      void callGateway('record_exam_attempt', { attemptRow: mapAttemptToDb(newAttempt) }).catch(
-        () => {}
-      );
+      setCurrentUser((prev) => {
+        if (!prev) return prev;
+        const cycle = getColombo8amCycleKey();
+        const baseProg = mapStudyProgressFromDb(prev.studyProgress);
+        const sameCycle = baseProg.usageCycle === cycle;
+        const nextUbtUsed = (sameCycle ? baseProg.ubtUsedTodayCount || 0 : 0) + 1;
+
+        const wasInNew = baseProg.ubtNewExamIds.includes(attempt.examId);
+        const nextNew = wasInNew
+          ? baseProg.ubtNewExamIds.filter((id) => id !== attempt.examId)
+          : baseProg.ubtNewExamIds;
+        const nextComp = baseProg.ubtCompletedExamIds.includes(attempt.examId)
+          ? baseProg.ubtCompletedExamIds
+          : [...baseProg.ubtCompletedExamIds, attempt.examId];
+
+        const nextProg = applyOptimisticDailyActivity(
+          {
+            ...baseProg,
+            ubtNewExamIds: nextNew,
+            ubtCompletedExamIds: nextComp,
+            ubtBatchCycle:
+              wasInNew && nextNew.length === 0 ? cycle : baseProg.ubtBatchCycle,
+            ubtLastCompletedAt:
+              wasInNew && nextNew.length === 0
+                ? new Date().toISOString()
+                : baseProg.ubtLastCompletedAt,
+            usageCycle: cycle,
+            ubtUsedTodayCount: nextUbtUsed,
+          },
+          'ubt_exam',
+          1,
+          attempt.totalQuestions || 0
+        );
+
+        return {
+          ...prev,
+          studyProgress: nextProg,
+        };
+      });
+
+      void callGateway<{ studyProgress?: StudentStudyProgress }>('record_exam_attempt', {
+        attemptRow: mapAttemptToDb(newAttempt),
+      })
+        .then((res) => {
+          if (res.ok && res.studyProgress) {
+            const mapped = mapStudyProgressFromDb(res.studyProgress);
+            setCurrentUser((prev) => (prev ? { ...prev, studyProgress: mapped } : null));
+          }
+        })
+        .catch(() => {});
     }
     return newAttempt;
   };
@@ -4978,6 +5982,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: existing?.id || `lec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         fullName: payload.fullName.trim(),
         photoUrl: payload.photoUrl?.trim() || undefined,
+        coverBannerUrl: payload.coverBannerUrl?.trim() || undefined,
+        qualification: payload.qualification?.trim() || undefined,
+        subject: payload.subject?.trim() || undefined,
+        batchYear: payload.batchYear?.trim() || undefined,
         nicNumber: cleanNic,
         whatsapp: payload.whatsapp.trim(),
         email: cleanEmail,
@@ -4987,6 +5995,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         bankAccountHolder: payload.bankAccountHolder.trim(),
         bankAccountNumber: payload.bankAccountNumber.trim(),
         commissionPercent: Math.max(1, Math.min(100, Number(payload.commissionPercent ?? 70))),
+        fullYearPackageEnabled: Boolean(payload.fullYearPackageEnabled),
+        fullYearPackageTitle: payload.fullYearPackageTitle?.trim() || undefined,
+        fullYearPackagePrice: Math.max(0, Number(payload.fullYearPackagePrice ?? 0)),
+        fullYearPackageValidityDays:
+          payload.fullYearPackageValidityDays !== undefined
+            ? Number(payload.fullYearPackageValidityDays)
+            : -1,
+        fullYearPackagePayhereUrl: payload.fullYearPackagePayhereUrl?.trim() || undefined,
+        fullYearPackagePayhereCode: payload.fullYearPackagePayhereCode?.trim() || undefined,
         isActive: Boolean(payload.isActive),
         approvalStatus: payload.approvalStatus || 'approved',
         createdAt: existing?.createdAt || new Date().toISOString(),
@@ -5010,6 +6027,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: saved.id,
             full_name: saved.fullName,
             photo_url: saved.photoUrl || null,
+            cover_banner_url: saved.coverBannerUrl || null,
+            qualification: saved.qualification || null,
+            subject: saved.subject || null,
+            batch_year: saved.batchYear || null,
             nic_number: saved.nicNumber || '',
             whatsapp: saved.whatsapp,
             email: saved.email,
@@ -5019,6 +6040,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             bank_account_holder: saved.bankAccountHolder,
             bank_account_number: saved.bankAccountNumber,
             commission_percent: saved.commissionPercent,
+            full_year_package_enabled: Boolean(saved.fullYearPackageEnabled),
+            full_year_package_title: saved.fullYearPackageTitle || null,
+            full_year_package_price: saved.fullYearPackagePrice ?? 0,
+            full_year_package_validity_days: saved.fullYearPackageValidityDays ?? -1,
+            full_year_package_payhere_url: saved.fullYearPackagePayhereUrl || null,
+            full_year_package_payhere_code: saved.fullYearPackagePayhereCode || null,
             is_active: saved.isActive,
             approval_status: saved.approvalStatus,
           },
@@ -5121,6 +6148,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           title: l.title.trim(),
           youtubeUrl: l.youtubeUrl.trim(),
           price: Math.max(0, Number(l.price ?? 0)),
+          lessonType: l.lessonType || 'video',
+          validityDays:
+            l.validityDays !== undefined && l.validityDays !== null ? Number(l.validityDays) : -1,
           isActive: l.isActive !== false,
         }))
         .sort((a, b) => a.lessonNumber - b.lessonNumber);
@@ -5132,7 +6162,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         koreanTitle: payload.koreanTitle?.trim() || undefined,
         descriptionSinhala: payload.descriptionSinhala.trim(),
         thumbnailUrl: payload.thumbnailUrl?.trim() || undefined,
+        courseType: payload.courseType || 'study_pack',
+        batchYear: payload.batchYear?.trim() || undefined,
+        subject: payload.subject?.trim() || undefined,
         packagePrice: Math.max(0, Number(payload.packagePrice ?? 0)),
+        validityDays:
+          payload.validityDays !== undefined && payload.validityDays !== null
+            ? Number(payload.validityDays)
+            : -1,
         youtubePlaylistUrl: payload.youtubePlaylistUrl?.trim() || undefined,
         payhereUrl: payload.payhereUrl?.trim() || undefined,
         payhereCode: payload.payhereCode?.trim() || undefined,
@@ -5163,7 +6200,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             korean_title: savedCourse.koreanTitle || null,
             description_sinhala: savedCourse.descriptionSinhala,
             thumbnail_url: savedCourse.thumbnailUrl || null,
+            course_type: savedCourse.courseType || 'study_pack',
+            batch_year: savedCourse.batchYear || null,
+            subject: savedCourse.subject || null,
             package_price: savedCourse.packagePrice,
+            validity_days: savedCourse.validityDays ?? -1,
             youtube_playlist_url: savedCourse.youtubePlaylistUrl || null,
             payhere_url: savedCourse.payhereUrl || null,
             payhere_code: savedCourse.payhereCode || null,
@@ -5179,6 +6220,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             youtube_url: l.youtubeUrl,
             price: l.price,
             duration_text: l.durationText || null,
+            lesson_type: l.lessonType || 'video',
+            validity_days: l.validityDays ?? -1,
             payhere_url: l.payhereUrl || null,
             payhere_code: l.payhereCode || null,
             is_free_preview: Boolean(l.isFreePreview),
@@ -5463,24 +6506,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   }, []);
 
-  const hasLecturerItemAccess = useCallback(
-    (courseId: string, lessonId?: string): boolean => {
-      if (currentUser?.role === 'admin') return true;
-      if (!currentUser || currentUser.role === 'guest') {
-        const allKey = `${courseId}::ALL`;
-        const lessonKey = lessonId ? `${courseId}::${lessonId}` : '';
-        if (studentLecturerUnlocks.includes(allKey)) return true;
-        if (lessonKey && studentLecturerUnlocks.includes(lessonKey)) return true;
-        return false;
+  const getLecturerItemAccessStatus = useCallback(
+    (
+      courseId: string,
+      lessonId?: string,
+      lecturerId?: string
+    ): {
+      hasAccess: boolean;
+      scope?: 'year_package' | 'full_package' | 'single_lesson' | 'free_preview' | 'admin';
+      daysRemaining: number | null;
+      expiresAtIso: string | null;
+      isExpired: boolean;
+    } => {
+      if (currentUser?.role === 'admin') {
+        return { hasAccess: true, scope: 'admin', daysRemaining: null, expiresAtIso: null, isExpired: false };
       }
 
-      if (currentUser.isActive !== true) return false;
+      const courseObj = courseId ? lecturerStore.courses.find((c) => c.id === courseId) : undefined;
+      const targetLecturerId = lecturerId || courseObj?.lecturerId || '';
+      const lessonObj = lessonId && courseObj ? courseObj.lessons.find((l) => l.id === lessonId) : undefined;
+
+      if (lessonObj?.isFreePreview) {
+        return {
+          hasAccess: true,
+          scope: 'free_preview',
+          daysRemaining: null,
+          expiresAtIso: null,
+          isExpired: false,
+        };
+      }
+
+      if (!currentUser || currentUser.role === 'guest') {
+        const yearKey = targetLecturerId ? `${targetLecturerId}::YEAR_ALL` : '';
+        const allKey = courseId ? `${courseId}::ALL` : '';
+        const lessonKey = lessonId && courseId ? `${courseId}::${lessonId}` : '';
+        if (yearKey && studentLecturerUnlocks.includes(yearKey)) {
+          return { hasAccess: true, scope: 'year_package', daysRemaining: null, expiresAtIso: null, isExpired: false };
+        }
+        if (allKey && studentLecturerUnlocks.includes(allKey)) {
+          return { hasAccess: true, scope: 'full_package', daysRemaining: null, expiresAtIso: null, isExpired: false };
+        }
+        if (lessonKey && studentLecturerUnlocks.includes(lessonKey)) {
+          return { hasAccess: true, scope: 'single_lesson', daysRemaining: null, expiresAtIso: null, isExpired: false };
+        }
+        return { hasAccess: false, daysRemaining: null, expiresAtIso: null, isExpired: false };
+      }
+
+      if (currentUser.isActive !== true) {
+        return { hasAccess: false, daysRemaining: null, expiresAtIso: null, isExpired: false };
+      }
       const userId = currentUser.id;
       const userEmail = (currentUser.email || '').trim().toLowerCase();
       const userPhone = normalizeFullPhone(currentUser.whatsapp);
 
-      return lecturerStore.sales.some((s) => {
-        if (s.status !== 'approved' || s.courseId !== courseId) return false;
+      const matchingSales = lecturerStore.sales.filter((s) => {
+        if (s.status !== 'approved') return false;
         const ownerMatch =
           Boolean(userId && s.studentUserId === userId) ||
           (!s.studentUserId &&
@@ -5489,18 +6569,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             Boolean(userPhone) &&
             normalizeFullPhone(s.studentWhatsapp) === userPhone);
         if (!ownerMatch) return false;
+
+        if (s.purchaseScope === 'year_package') {
+          return Boolean(targetLecturerId && s.lecturerId === targetLecturerId);
+        }
+        if (!courseId || s.courseId !== courseId) return false;
         if (s.purchaseScope === 'full_package') return true;
         return Boolean(lessonId && s.lessonId === lessonId);
       });
+
+      if (matchingSales.length === 0) {
+        return { hasAccess: false, daysRemaining: null, expiresAtIso: null, isExpired: false };
+      }
+
+      const nowMs = Date.now();
+      let latestExpired: { expiresAtIso: string | null } | null = null;
+      for (const s of matchingSales) {
+        const exp = getSaleExpiryStatus(s, nowMs);
+        if (exp.isActive) {
+          return {
+            hasAccess: true,
+            scope: s.purchaseScope,
+            daysRemaining: exp.daysRemaining,
+            expiresAtIso: exp.expiresAtIso,
+            isExpired: false,
+          };
+        }
+        if (exp.isExpired) {
+          latestExpired = { expiresAtIso: exp.expiresAtIso };
+        }
+      }
+
+      return {
+        hasAccess: false,
+        daysRemaining: 0,
+        expiresAtIso: latestExpired?.expiresAtIso || null,
+        isExpired: Boolean(latestExpired),
+      };
     },
-    [currentUser, lecturerStore.sales, studentLecturerUnlocks]
+    [currentUser, lecturerStore.courses, lecturerStore.sales, studentLecturerUnlocks]
+  );
+
+  const hasLecturerItemAccess = useCallback(
+    (courseId: string, lessonId?: string, lecturerId?: string): boolean => {
+      return getLecturerItemAccessStatus(courseId, lessonId, lecturerId).hasAccess;
+    },
+    [getLecturerItemAccessStatus]
   );
 
   const submitLecturerCourseOrder = useCallback(
     async (payload: {
-      courseId: string;
+      lecturerId?: string;
+      courseId?: string;
       lessonId?: string;
-      purchaseScope: 'full_package' | 'single_lesson';
+      purchaseScope: 'year_package' | 'full_package' | 'single_lesson';
       studentName: string;
       studentWhatsapp: string;
       studentEmail: string;
@@ -5510,17 +6632,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       slipRawFile?: File | null;
     }): Promise<{ success: boolean; sale?: LecturerSaleRecord; error?: string }> => {
       const snap = lecturerStoreRef.current;
-      const course = snap.courses.find((c) => c.id === payload.courseId);
-      if (!course) {
-        return { success: false, error: 'Selected course not found.' };
-      }
-      const lecturer = snap.lecturers.find((l) => l.id === course.lecturerId);
+
+      const course = payload.courseId ? snap.courses.find((c) => c.id === payload.courseId) : undefined;
+      const targetLecturerId = payload.lecturerId || course?.lecturerId || '';
+      const lecturer = snap.lecturers.find((l) => l.id === targetLecturerId);
+
       if (!lecturer) {
         return { success: false, error: 'Course lecturer not found.' };
       }
 
+      if (payload.purchaseScope !== 'year_package' && !course) {
+        return { success: false, error: 'Selected course not found.' };
+      }
+
       const lesson =
-        payload.purchaseScope === 'single_lesson' && payload.lessonId
+        payload.purchaseScope === 'single_lesson' && course && payload.lessonId
           ? course.lessons.find((l) => l.id === payload.lessonId)
           : undefined;
 
@@ -5528,10 +6654,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: 'Selected lesson not found.' };
       }
 
-      const grossAmount =
-        payload.purchaseScope === 'single_lesson' && lesson
-          ? Number(lesson.price || 0)
-          : Number(course.packagePrice || 0);
+      let grossAmount = 0;
+      let validityDays = -1;
+      let resolvedCourseTitle = '';
+
+      if (payload.purchaseScope === 'year_package') {
+        grossAmount = Number(lecturer.fullYearPackagePrice || 0);
+        validityDays =
+          lecturer.fullYearPackageValidityDays !== undefined
+            ? Number(lecturer.fullYearPackageValidityDays)
+            : -1;
+        resolvedCourseTitle =
+          lecturer.fullYearPackageTitle?.trim() ||
+          `${lecturer.fullName} — ${lecturer.batchYear || ''} Complete Course Package`.trim();
+      } else if (payload.purchaseScope === 'single_lesson' && lesson && course) {
+        grossAmount = Number(lesson.price || 0);
+        validityDays = resolveEffectiveValidityDays(lesson.validityDays, course.validityDays);
+        resolvedCourseTitle = course.title;
+      } else if (course) {
+        grossAmount = Number(course.packagePrice || 0);
+        validityDays =
+          course.validityDays !== undefined && course.validityDays !== null
+            ? Number(course.validityDays)
+            : -1;
+        resolvedCourseTitle = course.title;
+      }
 
       const breakdown = computeLecturerSaleBreakdown({
         grossAmount,
@@ -5555,11 +6702,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: saleId,
         orderId,
         lecturerId: lecturer.id,
-        courseId: course.id,
-        courseTitle: course.title,
+        courseId: course?.id,
+        courseTitle: resolvedCourseTitle,
         lessonId: lesson?.id,
         lessonTitle: lesson ? `#${String(lesson.lessonNumber).padStart(2, '0')} ${lesson.title}` : undefined,
+        batchYear: course?.batchYear || lecturer.batchYear || undefined,
         purchaseScope: payload.purchaseScope,
+        validityDays,
+        accessExpiresAt: null,
         studentUserId: currentUserRef.current?.id,
         studentName: payload.studentName.trim(),
         studentWhatsapp: payload.studentWhatsapp.trim(),
@@ -5591,11 +6741,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: newSale.id,
           order_id: newSale.orderId,
           lecturer_id: newSale.lecturerId,
-          course_id: newSale.courseId,
+          course_id: newSale.courseId || null,
           course_title: newSale.courseTitle,
           lesson_id: newSale.lessonId || null,
           lesson_title: newSale.lessonTitle || null,
+          batch_year: newSale.batchYear || null,
           purchase_scope: newSale.purchaseScope,
+          validity_days: newSale.validityDays ?? -1,
+          access_expires_at: null,
           student_user_id: newSale.studentUserId || null,
           student_name: newSale.studentName,
           student_whatsapp: newSale.studentWhatsapp || null,
@@ -5638,10 +6791,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!target || target.status === 'approved') return false;
 
       const nowIso = new Date().toISOString();
+      const computedExpiresAt = computeExpiryDateIso(nowIso, target.validityDays);
       const updated: LecturerSaleRecord = {
         ...target,
         status: 'approved',
         approvedAt: nowIso,
+        accessExpiresAt: computedExpiresAt,
       };
       const notif: LecturerNotification = {
         id: `ln_${Date.now()}_appr`,
@@ -5664,7 +6819,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         void callGateway('admin_lecturer_sync', {
           op: 'sale_decision',
           saleId,
-          salePatch: { status: 'approved', approved_at: nowIso },
+          salePatch: {
+            status: 'approved',
+            approved_at: nowIso,
+            access_expires_at: computedExpiresAt,
+          },
           fallbackStoreSnapshot: nextSnap,
         });
       }
@@ -5940,7 +7099,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const hasVideoPackageAccess = studentHasVideoAccess(currentUser);
 
-  const canDownloadPaidContent = useMemo(() => {
+  const canDownloadPdfBooks = useMemo(() => {
     if (!currentUser) return false;
     if (currentUser.role === 'admin') return true;
     if (currentUser.role !== 'student') return false;
@@ -5953,6 +7112,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!Number.isNaN(expiryMs) && expiryMs < Date.now()) return false;
     return true;
   }, [currentUser]);
+
+  const canDownloadAudioPack = useMemo(() => {
+    if (!currentUser) return false;
+    if (currentUser.role === 'admin') return true;
+    if (currentUser.role !== 'student') return false;
+    if (currentUser.isActive !== true) return false;
+    if (currentUser.packageTier !== 'premium') return false;
+    const validUntil = currentUser.packageValidUntil;
+    if (validUntil === 'expired' || validUntil === 'pending') return false;
+    if (!validUntil || validUntil === 'unlimited') return true;
+    const expiryMs = new Date(`${validUntil}T23:59:59`).getTime();
+    if (!Number.isNaN(expiryMs) && expiryMs < Date.now()) return false;
+    return true;
+  }, [currentUser]);
+
+  // Backward-compatible alias for PDF/paid materials
+  const canDownloadPaidContent = canDownloadPdfBooks;
 
   const hasPendingVideoOrder = Boolean(
     currentUser &&
@@ -6802,6 +7978,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         approveLecturerSaleOrder,
         rejectLecturerSaleOrder,
         hasLecturerItemAccess,
+        getLecturerItemAccessStatus,
         packages,
         updatePackageConfig,
         liveMembersCount,
@@ -6853,11 +8030,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         hasPendingVideoOrder,
         studentHasVideoAccess,
         canDownloadPaidContent,
+        canDownloadPdfBooks,
+        canDownloadAudioPack,
         dailyDictionarySearches,
         maxDailyDictionarySearches,
         incrementDictionarySearch,
         hasSearchedWordToday,
         canSearchDictionary,
+        audioSearchQuota,
+        recordAudioSearch,
+        studentStudyProgress,
+        packageUsageSummary,
+        syncStudyProgress,
+        recordStudyActivity,
         canSolveQuestionToday,
         canStartUbtExamToday,
         recordQuestionSolved,
@@ -6870,6 +8055,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         approvePaymentOrder,
         rejectPaymentOrder,
         markPayHereCredentialsSent,
+        markStudentWhatsAppSent,
         refreshData,
         addDictionaryWord,
         mergeAutoSavedDictionaryWord,

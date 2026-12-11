@@ -7,6 +7,8 @@ import { FreeResourcesSection } from './FreeResourcesSection';
 import { VideoPackageSection } from './VideoPackageSection';
 import { SupportTicketPage } from './SupportTicketPage';
 import { BeginnerKoreanSection } from './BeginnerKoreanSection';
+import { StudentProgressAnalyticsHero } from './StudentProgressAnalyticsHero';
+import { formatLkrCurrency, getSaleExpiryStatus } from '../utils/lecturerUtils';
 import {
   ArrowRight,
   BookOpen,
@@ -55,15 +57,14 @@ export const StudentDashboard: React.FC = () => {
     questions,
     dictionaryWords,
     videoPackages,
+    lecturers,
+    lecturerSales,
     activeView,
     setActiveView,
     setActiveExamId,
     setActiveModal,
     setSelectedCheckoutPackage,
-    dailyDictionarySearches,
-    maxDailyDictionarySearches,
-    canSolveQuestionToday,
-    canStartUbtExamToday,
+    packageUsageSummary,
     hasVideoPackageAccess,
     hasPendingVideoOrder,
     reviews,
@@ -160,45 +161,51 @@ export const StudentDashboard: React.FC = () => {
 
   const isInactiveStudent = currentUser?.role === 'student' && currentUser.isActive !== true;
   const userTier: PackageTier = currentUser?.packageTier || 'free';
+  const validUntil = currentUser?.packageValidUntil || 'unlimited';
+  const isExpiredStudent =
+    currentUser?.role === 'student' && !isInactiveStudent && validUntil === 'expired';
   const hasPaidExamResultAccess = Boolean(
     currentUser &&
       (currentUser.role === 'admin' ||
         (currentUser.isActive === true &&
           userTier !== 'free' &&
-          currentUser.packageValidUntil !== 'expired' &&
-          currentUser.packageValidUntil !== 'pending'))
+          validUntil !== 'expired' &&
+          validUntil !== 'pending'))
   );
 
-  // Free students get full score access for their first 3 UBT exams completed on any calendar day
-  const unlockedAttemptIdSet = useMemo(() => {
-    const allowedIds = new Set<string>();
-    const countsByDay = new Map<string, number>();
-    // Oldest-first ordering for each day so the 1st, 2nd, 3rd completed on a day are unlocked
-    const chronological = [...userAttempts].reverse();
-    for (const att of chronological) {
-      if (hasPaidExamResultAccess) {
-        allowedIds.add(att.id);
-        continue;
-      }
-      const dayKey = (att.date || '').slice(0, 10) || 'today';
-      const used = countsByDay.get(dayKey) || 0;
-      if (used < 3) {
-        allowedIds.add(att.id);
-        countsByDay.set(dayKey, used + 1);
-      }
+  // Free students get Dashboard Progress Charts visible for 7 days from account activation
+  const freeChartWindow = useMemo(() => {
+    if (!currentUser || currentUser.role !== 'student' || userTier !== 'free') {
+      return { allowed: true, daysLeft: Infinity, daysElapsed: 0 };
     }
-    return allowedIds;
-  }, [userAttempts, hasPaidExamResultAccess]);
+    const anchorRaw = currentUser.activatedAt || currentUser.createdAt;
+    if (!anchorRaw) return { allowed: true, daysLeft: 7, daysElapsed: 0 };
+    const anchorMs = new Date(anchorRaw).getTime();
+    if (Number.isNaN(anchorMs)) return { allowed: true, daysLeft: 7, daysElapsed: 0 };
+    const elapsed = Math.max(0, Math.floor((Date.now() - anchorMs) / 86400000));
+    const left = Math.max(0, 7 - elapsed);
+    return { allowed: elapsed < 7, daysLeft: left, daysElapsed: elapsed };
+  }, [currentUser, userTier]);
 
-  const canViewDashboardSummaryScores = hasPaidExamResultAccess || unlockedAttemptIdSet.size > 0;
+  const canViewDashboardProgressCharts =
+    !isInactiveStudent &&
+    (currentUser?.role === 'admin' || hasPaidExamResultAccess || freeChartWindow.allowed);
+
+  // Immediate exam results shown for all completed exams on active accounts
+  const canViewDashboardSummaryScores = !isInactiveStudent;
   const currentPkg = packages.find((p) => p.tier === userTier);
-  const questionQuota = canSolveQuestionToday();
-  const ubtExamQuota = canStartUbtExamToday();
-  const dailyLimitDisplay = questionQuota.max >= 9999 ? '∞' : questionQuota.max;
-  const ubtLimitDisplay = ubtExamQuota.max >= 9999 ? '∞' : ubtExamQuota.max;
-  const dictLimitDisplay = maxDailyDictionarySearches >= 9999 ? '∞' : maxDailyDictionarySearches;
-
-  const validUntil = currentUser?.packageValidUntil || 'unlimited';
+  const dailyLimitDisplay = packageUsageSummary.questions.isUnlimited
+    ? '∞'
+    : packageUsageSummary.questions.limit;
+  const ubtLimitDisplay = packageUsageSummary.ubt.isUnlimited
+    ? '∞'
+    : packageUsageSummary.ubt.limit;
+  const dictLimitDisplay = packageUsageSummary.dictionary.isUnlimited
+    ? '∞'
+    : packageUsageSummary.dictionary.limit;
+  const audioLimitDisplay = packageUsageSummary.audio.isUnlimited
+    ? '∞'
+    : packageUsageSummary.audio.limit;
   const validityInfo = useMemo(() => {
     if (isInactiveStudent || validUntil === 'pending') {
       return {
@@ -360,9 +367,9 @@ export const StudentDashboard: React.FC = () => {
     },
     {
       id: 'videos',
-      label: 'පාඩම් 60 වීඩියෝ',
-      englishLabel: 'Video Courses',
-      description: 'පාඩම් 60ට අදාළ සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)',
+      label: 'ගුරුවරුන් සහ වීඩියෝ',
+      englishLabel: 'Teachers & Video Courses',
+      description: 'ප්‍රවීණ ගුරුවරුන්ගේ වීඩියෝ පාඨමාලා සහ පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය',
       group: 'resources',
     },
     {
@@ -464,21 +471,32 @@ export const StudentDashboard: React.FC = () => {
                 {items.map((item) => {
                   const isActive = activeCategory === item.id;
                   const countBadge = getCategoryCount(item.id);
+                  const isLockedTab =
+                    isInactiveStudent &&
+                    item.id !== 'overview' &&
+                    item.id !== 'package' &&
+                    item.id !== 'support';
                   return (
                     <button
                       key={item.id}
-                      onClick={() => handleSelectCategory(item.id)}
-                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-bold transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-[#092B63] text-white shadow-xs'
-                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      type="button"
+                      disabled={isLockedTab}
+                      onClick={() => !isLockedTab && handleSelectCategory(item.id)}
+                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-left text-xs font-bold transition-colors ${
+                        isLockedTab
+                          ? 'opacity-45 bg-slate-50 text-slate-400 cursor-not-allowed'
+                          : isActive
+                          ? 'bg-[#092B63] text-white shadow-xs cursor-pointer'
+                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900 cursor-pointer'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
-                        {getCategoryIcon(item.id, isActive)}
+                        {getCategoryIcon(item.id, isActive && !isLockedTab)}
                         <span className="truncate whitespace-nowrap">{item.label}</span>
                       </span>
-                      {countBadge && (
+                      {isLockedTab ? (
+                        <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      ) : countBadge ? (
                         <span
                           className={`text-[10px] font-bold tabular-nums shrink-0 ${
                             isActive ? 'text-blue-100' : 'text-slate-600'
@@ -486,7 +504,7 @@ export const StudentDashboard: React.FC = () => {
                         >
                           {countBadge}
                         </span>
-                      )}
+                      ) : null}
                     </button>
                   );
                 })}
@@ -649,17 +667,30 @@ export const StudentDashboard: React.FC = () => {
               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pb-0.5">
                 {categories.map((cat) => {
                   const isActive = activeCategory === cat.id;
+                  const isLockedTab =
+                    isInactiveStudent &&
+                    cat.id !== 'overview' &&
+                    cat.id !== 'package' &&
+                    cat.id !== 'support';
                   return (
                     <button
                       key={cat.id}
-                      onClick={() => handleSelectCategory(cat.id)}
-                      className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold sm:whitespace-nowrap flex items-center gap-1.5 transition-colors cursor-pointer ${
-                        isActive
-                          ? 'bg-[#092B63] text-white'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                      type="button"
+                      disabled={isLockedTab}
+                      onClick={() => !isLockedTab && handleSelectCategory(cat.id)}
+                      className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold sm:whitespace-nowrap flex items-center gap-1.5 transition-colors ${
+                        isLockedTab
+                          ? 'bg-slate-100 text-slate-400 opacity-50 cursor-not-allowed'
+                          : isActive
+                          ? 'bg-[#092B63] text-white cursor-pointer'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer'
                       }`}
                     >
-                      {getCategoryIcon(cat.id, isActive)}
+                      {isLockedTab ? (
+                        <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      ) : (
+                        getCategoryIcon(cat.id, isActive)
+                      )}
                       <span>{cat.label}</span>
                     </button>
                   );
@@ -705,11 +736,18 @@ export const StudentDashboard: React.FC = () => {
                   </button>
                 ) : (
                   <button
-                    onClick={() => handleSelectCategory('ubt_exam')}
-                    className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+                    type="button"
+                    disabled={isInactiveStudent}
+                    onClick={() => !isInactiveStudent && handleSelectCategory('ubt_exam')}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
+                      isInactiveStudent
+                        ? 'bg-slate-400 opacity-60 cursor-not-allowed'
+                        : 'bg-[#092B63] hover:bg-[#164B9B] cursor-pointer'
+                    }`}
                   >
+                    {isInactiveStudent && <Lock className="w-3.5 h-3.5" />}
                     <span>UBT විභාගයක් අරඹන්න</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
+                    {!isInactiveStudent && <ArrowRight className="w-3.5 h-3.5" />}
                   </button>
                 )}
               </div>
@@ -773,9 +811,49 @@ export const StudentDashboard: React.FC = () => {
               </div>
             )}
 
+            {isExpiredStudent && (
+              <div className="bg-rose-50 border border-rose-300 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-rose-100 border border-rose-300 text-rose-700 flex items-center justify-center shrink-0">
+                    <Clock className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="inline-block px-2 py-0.5 rounded-md bg-rose-200/80 text-rose-950 text-[10px] font-black uppercase tracking-wider">
+                      Package Expired Notification
+                    </div>
+                    <h2 className="text-sm sm:text-base font-black text-rose-950">
+                      ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇත
+                    </h2>
+                    <p className="text-xs text-rose-900 leading-relaxed max-w-2xl">
+                      දැනට ඔබගේ ගිණුම නොමිලේ සැලැස්මේ (Free Plan) සීමාවන්ට අනුව ක්‍රියාත්මක වේ. පෙර පැවති සම්පූර්ණ පහසුකම් නැවත ලබාගැනීමට පැකේජය අලුත් කරන්න.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCheckoutPackage('silver');
+                      setActiveModal('checkout');
+                    }}
+                    className="px-4 py-2.5 rounded-xl text-xs font-bold bg-[#C51D3A] text-white hover:bg-rose-700 cursor-pointer"
+                  >
+                    පැකේජය අලුත් කරන්න →
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* ==================== CATEGORY 1: OVERVIEW ==================== */}
             {activeCategory === 'overview' && (
-              <div className="space-y-6">
+              <div
+                className={
+                  isInactiveStudent
+                    ? 'space-y-6 opacity-45 pointer-events-none select-none grayscale-[25%]'
+                    : 'space-y-6'
+                }
+                aria-disabled={isInactiveStudent}
+              >
                 {/* Welcome Summary Strip */}
                 <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5">
                   <div className="space-y-1">
@@ -791,15 +869,19 @@ export const StudentDashboard: React.FC = () => {
                       </span>
                       <span>·</span>
                       <span className="tabular-nums">
-                        අද UBT විභාග ඉතිරි: <strong>{ubtExamQuota.max >= 9999 ? '∞' : `${ubtExamQuota.remaining}/${ubtLimitDisplay}`}</strong>
+                        අද UBT විභාග: <strong>{packageUsageSummary.ubt.used}/{ubtLimitDisplay}</strong>
                       </span>
                       <span>·</span>
                       <span className="tabular-nums">
-                        අද ප්‍රශ්න: <strong>{currentUser?.dailyQuestionsSolvedToday || 0}/{dailyLimitDisplay}</strong>
+                        අද ප්‍රශ්න: <strong>{packageUsageSummary.questions.used}/{dailyLimitDisplay}</strong>
                       </span>
                       <span>·</span>
                       <span className="tabular-nums">
-                        අද ඩික්ෂනරි සෙවුම්: <strong>{dailyDictionarySearches}/{dictLimitDisplay}</strong>
+                        අද ඩික්ෂනරි සෙවුම්: <strong>{packageUsageSummary.dictionary.used}/{dictLimitDisplay}</strong>
+                      </span>
+                      <span>·</span>
+                      <span className="tabular-nums">
+                        අද Audio සෙවුම්: <strong>{packageUsageSummary.audio.used}/{audioLimitDisplay}</strong>
                       </span>
                     </div>
                   </div>
@@ -817,6 +899,11 @@ export const StudentDashboard: React.FC = () => {
                     </button>
                   )}
                 </div>
+
+                {/* Top-of-Dashboard Multi-Section Student Progress Analytics */}
+                <StudentProgressAnalyticsHero
+                  onNavigateCategory={(cat) => handleSelectCategory(cat)}
+                />
 
                 {/* 60-Lesson Paid Lifetime Video Course Card (Visible to ALL Students) */}
                 <div className="bg-[#092B63] bg-gradient-to-br from-[#092B63] via-[#0F397D] to-[#164B9B] text-white rounded-2xl p-4 sm:p-6 shadow-md border border-blue-900/40">
@@ -1098,10 +1185,14 @@ export const StudentDashboard: React.FC = () => {
                       <FileQuestion className="w-4 h-4 text-[#092B63]" />
                     </div>
                     <div className="text-3xl font-black text-[#092B63] tabular-nums">
-                      {currentUser?.dailyQuestionsSolvedToday || 0}{' '}
+                      {packageUsageSummary.questions.used}{' '}
                       <span className="text-xs font-semibold text-slate-500">/ {dailyLimitDisplay}</span>
                     </div>
-                    <p className="text-[11px] text-slate-500">දෛනික පුහුණු සීමාව</p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      {packageUsageSummary.questions.isUnlimited
+                        ? 'දිනකට සීමාවකින් තොරව පුහුණු විය හැක'
+                        : `අද ඉතිරි ප්‍රශ්න: ${packageUsageSummary.questions.remaining}`}
+                    </p>
                   </div>
 
                   <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
@@ -1163,15 +1254,22 @@ export const StudentDashboard: React.FC = () => {
                   <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                       <div>
-                        <h3 className="text-sm font-black text-slate-900">
-                          UBT විභාග ලකුණු ප්‍රගතිය
-                        </h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-black text-slate-900">
+                            UBT විභාග ලකුණු ප්‍රගතිය
+                          </h3>
+                          {userTier === 'free' && freeChartWindow.allowed && !isInactiveStudent && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold tabular-nums">
+                              දින 7 නොමිලේ ප්‍රස්ථාර · තව දින {freeChartWindow.daysLeft}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500">
-                          {canViewDashboardSummaryScores
+                          {canViewDashboardProgressCharts
                             ? userAttempts.length > 0
                               ? 'ඔබගේ මෑතකාලීන UBT විභාග ලකුණු සටහන'
                               : 'පළමු UBT විභාගය කළ පසු ඔබගේ ලකුණු ප්‍රස්ථාරය මෙහි දිස්වේ'
-                            : 'දෛනික නොමිලේ අවස්ථා 3න් පසු විභාග ලකුණු බැලීමට Silver, Gold හෝ Premium පැකේජයක් අවශ්‍යයි'}
+                            : 'Free ගිණුම් සඳහා ප්‍රගති ප්‍රස්ථාර දින 7ක් නොමිලේ පෙන්වන අතර ඉන්පසු Silver, Gold හෝ Premium පැකේජයක් අවශ්‍යයි'}
                         </p>
                       </div>
                       <span className="text-xs font-bold text-[#092B63] tabular-nums">
@@ -1179,7 +1277,7 @@ export const StudentDashboard: React.FC = () => {
                       </span>
                     </div>
 
-                    {canViewDashboardSummaryScores ? (
+                    {canViewDashboardProgressCharts ? (
                       <div className="h-48 w-full relative flex items-end justify-between gap-2 sm:gap-4 px-1 sm:px-2 pt-6">
                         <div className="absolute inset-x-0 top-6 border-b border-dashed border-slate-200 text-[10px] text-slate-600">
                           <span className="bg-white pr-1">200 (උපරිම)</span>
@@ -1213,7 +1311,7 @@ export const StudentDashboard: React.FC = () => {
                     ) : (
                       <div className="h-48 rounded-xl bg-amber-50/70 border border-dashed border-amber-300 p-4 flex flex-col items-center justify-center text-center gap-3">
                         <p className="text-xs font-bold text-amber-900 max-w-md">
-                          🔒 UBT/OMR විභාග ලකුණු සහ ප්‍රගති විශ්ලේෂණය බැලීමට Silver, Gold හෝ Premium පැකේජයක් මිලදී ගන්න.
+                          🔒 Free ගිණුමේ දින 7 ප්‍රගති ප්‍රස්ථාර කාලසීමාව අවසන් වී ඇත. අඛණ්ඩ ප්‍රස්ථාර විශ්ලේෂණය සඳහා Silver, Gold හෝ Premium පැකේජයක් මිලදී ගන්න.
                         </p>
                         <button
                           type="button"
@@ -1239,13 +1337,13 @@ export const StudentDashboard: React.FC = () => {
                           <div className="flex justify-between font-bold mb-1">
                             <span className="text-slate-700">කියවීම (Reading)</span>
                             <span className="text-[#092B63] tabular-nums">
-                              {canViewDashboardSummaryScores ? `${avgReadingPct}%` : '🔒'}
+                              {canViewDashboardProgressCharts ? `${avgReadingPct}%` : '🔒'}
                             </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-[#092B63] rounded-full"
-                              style={{ width: `${canViewDashboardSummaryScores ? avgReadingPct : 0}%` }}
+                              style={{ width: `${canViewDashboardProgressCharts ? avgReadingPct : 0}%` }}
                             />
                           </div>
                         </div>
@@ -1254,13 +1352,13 @@ export const StudentDashboard: React.FC = () => {
                           <div className="flex justify-between font-bold mb-1">
                             <span className="text-slate-700">ඇසීම (Listening)</span>
                             <span className="text-[#164B9B] tabular-nums">
-                              {canViewDashboardSummaryScores ? `${avgListeningPct}%` : '🔒'}
+                              {canViewDashboardProgressCharts ? `${avgListeningPct}%` : '🔒'}
                             </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-[#164B9B] rounded-full"
-                              style={{ width: `${canViewDashboardSummaryScores ? avgListeningPct : 0}%` }}
+                              style={{ width: `${canViewDashboardProgressCharts ? avgListeningPct : 0}%` }}
                             />
                           </div>
                         </div>
@@ -1269,17 +1367,23 @@ export const StudentDashboard: React.FC = () => {
                           <div className="flex justify-between font-bold mb-1">
                             <span className="text-slate-700">ප්‍රශ්න පුහුණු ප්‍රගතිය</span>
                             <span className="text-emerald-700 tabular-nums">
-                              {Math.min(100, Math.round(((currentUser?.totalQuestionsSolved || 0) / 100) * 100))}%
+                              {canViewDashboardProgressCharts
+                                ? `${Math.min(100, Math.round(((currentUser?.totalQuestionsSolved || 0) / 100) * 100))}%`
+                                : '������'}
                             </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-emerald-600 rounded-full"
                               style={{
-                                width: `${Math.min(
-                                  100,
-                                  Math.round(((currentUser?.totalQuestionsSolved || 0) / 100) * 100)
-                                )}%`,
+                                width: `${
+                                  canViewDashboardProgressCharts
+                                    ? Math.min(
+                                        100,
+                                        Math.round(((currentUser?.totalQuestionsSolved || 0) / 100) * 100)
+                                      )
+                                    : 0
+                                }%`,
                               }}
                             />
                           </div>
@@ -1326,7 +1430,7 @@ export const StudentDashboard: React.FC = () => {
                   ) : (
                     <div className="space-y-3">
                       {userAttempts.map((att) => {
-                        const isLockedOmrAttempt = !unlockedAttemptIdSet.has(att.id);
+                        const isLockedOmrAttempt = isInactiveStudent;
 
                         return (
                           <div
@@ -1476,8 +1580,78 @@ export const StudentDashboard: React.FC = () => {
               </div>
             )}
 
-            {/* ==================== CATEGORY 5B: 60-LESSON VIDEO PACKAGES ==================== */}
-            {!isInactiveStudent && activeCategory === 'videos' && <VideoPackageSection />}
+            {/* ==================== CATEGORY 5B: TEACHERS & VIDEO COURSES ==================== */}
+            {!isInactiveStudent && activeCategory === 'videos' && (() => {
+              const myLecturerSales = lecturerSales.filter((s) => {
+                if (!currentUser) return false;
+                if (s.studentUserId && s.studentUserId === currentUser.id) return true;
+                return (
+                  !s.studentUserId &&
+                  Boolean(currentUser.email) &&
+                  (s.studentEmail || '').trim().toLowerCase() === currentUser.email.trim().toLowerCase()
+                );
+              });
+
+              return (
+                <div className="space-y-6">
+                  {myLecturerSales.length > 0 && (
+                    <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                          <GraduationCap className="w-4 h-4 text-[#092B63]" />
+                          <span>මගේ ගුරුවරුන්ගේ වීඩියෝ පාඨමාලා ඇණවුම් ({myLecturerSales.length})</span>
+                        </h3>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {myLecturerSales.slice(0, 6).map((s) => {
+                          const lecName =
+                            lecturers.find((l) => l.id === s.lecturerId)?.fullName || 'EPS Lecturer';
+                          const exp = getSaleExpiryStatus(s);
+                          return (
+                            <div
+                              key={s.id}
+                              className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="font-black text-slate-900 truncate">
+                                  {s.courseTitle}
+                                  {s.lessonTitle ? ` · ${s.lessonTitle}` : ''}
+                                </div>
+                                <div className="text-[11px] text-slate-500 truncate">
+                                  {lecName} · {formatLkrCurrency(s.grossAmount)}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                {s.status === 'pending' ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-black">
+                                    Pending Approval
+                                  </span>
+                                ) : s.status === 'rejected' ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-black">
+                                    Rejected
+                                  </span>
+                                ) : exp.isExpired ? (
+                                  <span className="px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 text-[10px] font-black">
+                                    Expired
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black tabular-nums">
+                                    {exp.daysRemaining !== null
+                                      ? `තව දින ${exp.daysRemaining}ක්`
+                                      : 'Lifetime Active'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  <VideoPackageSection />
+                </div>
+              );
+            })()}
 
             {/* ==================== CATEGORY 5C: SUPPORT & COMPLAINTS ==================== */}
             {activeCategory === 'support' && (
@@ -1527,36 +1701,94 @@ export const StudentDashboard: React.FC = () => {
                   </div>
 
                   {/* Daily Usage & Plan Limits */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-                      <div className="text-xs font-bold text-slate-500">දෛනික ප්‍රශ්න සීමාව</div>
-                      <div className="text-2xl font-black text-[#092B63] tabular-nums">
-                        {dailyLimitDisplay === '∞' ? 'Unlimited' : `${dailyLimitDisplay} / දිනකට`}
-                      </div>
-                      <div className="text-[11px] text-slate-500 tabular-nums">
-                        අද භාවිතය: {currentUser?.dailyQuestionsSolvedToday || 0}
-                      </div>
-                    </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {[
+                      {
+                        key: 'questions',
+                        title: 'දෛනික ප්‍රශ්න සීමාව',
+                        metric: packageUsageSummary.questions,
+                        accentText: 'text-[#092B63]',
+                        footerExtra: `මුළු කළ ප්‍රශ්න: ${currentUser?.totalQuestionsSolved || 0}`,
+                      },
+                      {
+                        key: 'ubt',
+                        title: 'දෛනික UBT විභාග',
+                        metric: packageUsageSummary.ubt,
+                        accentText: 'text-slate-900',
+                        footerExtra: `මුළු විභාග: ${userAttempts.length}`,
+                      },
+                      {
+                        key: 'dictionary',
+                        title: 'දෛනික ඩික්ෂනරි සෙවුම්',
+                        metric: packageUsageSummary.dictionary,
+                        accentText: 'text-amber-700',
+                        footerExtra: `වචන බැංකුව: ${dictionaryWords.length}+`,
+                      },
+                      {
+                        key: 'audio',
+                        title: 'දෛනික Audio සෙවුම්',
+                        metric: packageUsageSummary.audio,
+                        accentText: 'text-indigo-700',
+                        footerExtra: userTier === 'premium' ? 'MP3 Download ✓' : 'Stream Only',
+                      },
+                    ].map((card) => {
+                      const barColor = card.metric.isUnlimited
+                        ? 'bg-emerald-500'
+                        : card.metric.pct >= 100
+                        ? 'bg-rose-500'
+                        : card.metric.pct >= 70
+                        ? 'bg-amber-500'
+                        : 'bg-[#092B63]';
+                      const barWidth = card.metric.isUnlimited
+                        ? card.metric.used > 0
+                          ? 100
+                          : 12
+                        : Math.max(card.metric.used > 0 ? 6 : 0, card.metric.pct);
 
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-                      <div className="text-xs font-bold text-slate-500">දෛනික UBT විභාග</div>
-                      <div className="text-2xl font-black text-slate-900 tabular-nums">
-                        {ubtLimitDisplay === '∞' ? 'Unlimited' : `${ubtLimitDisplay} / දිනකට`}
-                      </div>
-                      <div className="text-[11px] text-slate-500 tabular-nums">
-                        අද ඉතිරි: {ubtExamQuota.max >= 9999 ? 'Unlimited' : ubtExamQuota.remaining} · මුළු: {userAttempts.length}
-                      </div>
-                    </div>
+                      return (
+                        <div
+                          key={card.key}
+                          className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-col justify-between gap-2.5"
+                        >
+                          <div>
+                            <div className="text-xs font-bold text-slate-600">{card.title}</div>
+                            <div className={`text-2xl font-black ${card.accentText} tabular-nums mt-0.5`}>
+                              {card.metric.isUnlimited ? 'Unlimited' : `${card.metric.limit} / දිනකට`}
+                            </div>
+                          </div>
 
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-                      <div className="text-xs font-bold text-slate-500">දෛනික ඩික්ෂනරි සෙවුම්</div>
-                      <div className="text-2xl font-black text-amber-700 tabular-nums">
-                        {dictLimitDisplay === '∞' ? 'Unlimited' : `${dictLimitDisplay} / දිනකට`}
-                      </div>
-                      <div className="text-[11px] text-slate-500 tabular-nums">
-                        අද සෙවුම්: {dailyDictionarySearches}
-                      </div>
-                    </div>
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 tabular-nums">
+                              <span>
+                                අද භාවිතය: <strong className="text-slate-900">{card.metric.used}</strong>
+                              </span>
+                              <span>
+                                {isInactiveStudent
+                                  ? 'අගුලු දමා ඇත'
+                                  : card.metric.isUnlimited
+                                  ? 'අසීමිතයි'
+                                  : `ඉතිරි: ${card.metric.remaining}`}
+                              </span>
+                            </div>
+
+                            <div className="h-1.5 w-full rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${
+                                  isInactiveStudent ? 'bg-slate-400' : barColor
+                                }`}
+                                style={{ width: `${isInactiveStudent ? 0 : barWidth}%` }}
+                              />
+                            </div>
+
+                            <div className="text-[11px] text-slate-500 tabular-nums">
+                              {isInactiveStudent
+                                ? 'ගිණුම සක්‍රිය කළ පසු විවෘත වේ'
+                                : card.footerExtra}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
 

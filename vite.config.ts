@@ -4,7 +4,10 @@ import browserslist from 'browserslist';
 import {browserslistToTargets, transform as lightningTransform} from 'lightningcss';
 import fs from 'fs';
 import path from 'path';
+import {fileURLToPath} from 'url';
 import {defineConfig, type Plugin} from 'vite';
+
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const MOBILE_COMPAT_TARGETS = browserslistToTargets(
   browserslist('chrome >= 87, safari >= 14, ios_saf >= 14, android >= 87')
@@ -207,12 +210,12 @@ function copyPdfJsAssetsPlugin(): Plugin {
     closeBundle() {
       const copies: Array<[string, string]> = [
         [
-          path.resolve(__dirname, 'node_modules/pdfjs-dist/cmaps'),
-          path.resolve(__dirname, 'dist/pdfjs/cmaps'),
+          path.resolve(ROOT_DIR, 'node_modules/pdfjs-dist/cmaps'),
+          path.resolve(ROOT_DIR, 'dist/pdfjs/cmaps'),
         ],
         [
-          path.resolve(__dirname, 'node_modules/pdfjs-dist/standard_fonts'),
-          path.resolve(__dirname, 'dist/pdfjs/standard_fonts'),
+          path.resolve(ROOT_DIR, 'node_modules/pdfjs-dist/standard_fonts'),
+          path.resolve(ROOT_DIR, 'dist/pdfjs/standard_fonts'),
         ],
       ];
       for (const [src, dest] of copies) {
@@ -230,7 +233,7 @@ export default defineConfig(() => {
     plugins: [react(), tailwindcss(), mobileCssDownlevelPlugin(), copyPdfJsAssetsPlugin()],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(ROOT_DIR, '.'),
       },
     },
     css: {

@@ -65,13 +65,19 @@ export const FreeResourcesSection: React.FC = () => {
     currentUser,
     activeView,
     setActiveView,
-    canDownloadPaidContent,
+    canDownloadPdfBooks,
+    canDownloadAudioPack,
+    audioSearchQuota,
+    recordAudioSearch,
+    recordStudyActivity,
+    studentStudyProgress,
     setNotification,
     setSelectedCheckoutPackage,
     setActiveModal,
   } = useApp();
 
   const [resourceSearchQuery, setResourceSearchQuery] = useState('');
+  const [blockedAudioSearchTerm, setBlockedAudioSearchTerm] = useState<string | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [tracksByResource, setTracksByResource] = useState<
     Record<string, { bookTitle: string; tracks: ZipTrackItem[] }>
@@ -292,8 +298,55 @@ export const FreeResourcesSection: React.FC = () => {
     return instantAudioMatches[0];
   }, [instantAudioMatches, selectedInstantTrackUrl]);
 
+  const normalizedResourceQuery = resourceSearchQuery.trim().toLowerCase();
+  const isQueryTrackedInAudioToday = Boolean(
+    normalizedResourceQuery &&
+      studentStudyProgress?.audioSearchesToday?.includes(normalizedResourceQuery)
+  );
+  const isInstantAudioSearchBlocked = Boolean(
+    normalizedResourceQuery &&
+      currentUser?.role !== 'admin' &&
+      !audioSearchQuota.unlimited &&
+      !isQueryTrackedInAudioToday &&
+      ((audioSearchQuota.limitReached && (instantAudioMatches.length > 0 || blockedAudioSearchTerm === normalizedResourceQuery)) ||
+        blockedAudioSearchTerm === normalizedResourceQuery)
+  );
+
+  // Consume 1 daily audio search slot / activity entry once search settles (650ms debounce) AND produces results
+  useEffect(() => {
+    const q = resourceSearchQuery.trim();
+    const norm = q.toLowerCase();
+    if (
+      !norm ||
+      isHomepagePreview ||
+      currentUser?.role === 'admin' ||
+      instantAudioMatches.length === 0
+    ) {
+      return;
+    }
+    if (studentStudyProgress?.audioSearchesToday?.includes(norm)) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void recordAudioSearch(q).then((res) => {
+        if (!audioSearchQuota.unlimited && (!res.allowed || res.limitReached)) {
+          setBlockedAudioSearchTerm(norm);
+        }
+      });
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [
+    resourceSearchQuery,
+    isHomepagePreview,
+    currentUser?.role,
+    audioSearchQuota.unlimited,
+    instantAudioMatches.length,
+    studentStudyProgress?.audioSearchesToday,
+    recordAudioSearch,
+  ]);
+
   const handleDownloadPdf = (res: StudyResource): boolean => {
-    if (!canDownloadPaidContent) {
+    if (!canDownloadPdfBooks) {
       setNotification(PAID_DOWNLOAD_REQUIRED_MSG);
       return false;
     }
@@ -301,6 +354,7 @@ export const FreeResourcesSection: React.FC = () => {
     const { downloadUrl, isPlaceholder } = getPdfResourceLinks(res.pdfUrl);
 
     if (downloadUrl && !isPlaceholder) {
+      recordStudyActivity('books_audio_video', 1, `pdf_dl_${res.id}`);
       setNotification(`${res.title} PDF ගොනුව බාගත වෙමින් පවතී...`);
       const a = document.createElement('a');
       a.href = downloadUrl;
@@ -333,8 +387,8 @@ export const FreeResourcesSection: React.FC = () => {
   };
 
   const handleDownloadAudio = (res: StudyResource) => {
-    if (!canDownloadPaidContent) {
-      setNotification(PAID_DOWNLOAD_REQUIRED_MSG);
+    if (!canDownloadAudioPack) {
+      setNotification('ශබ්ද පට (Audio Pack) බාගත කිරීම Premium පැකේජය සඳහා පමණි.');
       return;
     }
 
@@ -342,6 +396,7 @@ export const FreeResourcesSection: React.FC = () => {
     const targetUrl = audioInfo.downloadUrl || extractCleanMediaUrl(res.audioUrl);
     if (!targetUrl) return;
 
+    recordStudyActivity('books_audio_video', 1, `audio_dl_${res.id}`);
     setNotification(`${res.audioTitle || res.title} Listening ගොනුව බාගත වෙමින් පවතී...`);
     const a = document.createElement('a');
     a.href = targetUrl;
@@ -352,10 +407,11 @@ export const FreeResourcesSection: React.FC = () => {
   };
 
   const handleDownloadInstantClip = (track: ZipTrackItem) => {
-    if (!canDownloadPaidContent) {
-      setNotification(PAID_DOWNLOAD_REQUIRED_MSG);
+    if (!canDownloadAudioPack) {
+      setNotification('ශබ්ද පට (Audio Pack) බාගත කිරීම Premium පැකේජය සඳහා පමණි.');
       return;
     }
+    recordStudyActivity('books_audio_video', 1, `clip_dl_${track.streamUrl}`);
     const a = document.createElement('a');
     a.href = `${track.streamUrl}&download=1`;
     a.download = track.name;
@@ -382,12 +438,14 @@ export const FreeResourcesSection: React.FC = () => {
 
     const { previewUrl, downloadUrl, isPlaceholder } = getPdfResourceLinks(res.pdfUrl);
     if (previewUrl && !isPlaceholder) {
+      recordStudyActivity('books_audio_video', 1, `pdf_view_${res.id}`);
       setActivePdfPreviewModal({
         title: res.title,
         rawPdfUrl: res.pdfUrl,
         downloadUrl,
       });
     } else if (res.chapters && res.chapters.length > 0) {
+      recordStudyActivity('books_audio_video', 1, `pdf_ch_${res.id}`);
       setActiveChaptersModal(res);
     } else {
       handleDownloadPdf(res);
@@ -752,8 +810,8 @@ export const FreeResourcesSection: React.FC = () => {
               {isHomepagePreview
                 ? 'ප්‍රධාන EPS-TOPIK පොත් වර්ග 3 ක් පහතින් දැක්වේ. සියලුම PDF පොත්, ශ්‍රව්‍ය ගොනු සහ පාඩම් බැලීමට See More ක්ලික් කරන්න.'
                 : 'සියලුම පෙළපොත්, ව්‍යාකරණ, ප්‍රශ්න පත්‍ර සහ ශ්‍රවණ ගොනු කාණ්ඩ අනුව පහතින් සොයාගෙන කියවීමට සහ සවන් දීමට හැකිය.'}
-              {!canDownloadPaidContent &&
-                ' (PDF හා ශබ්ද ගොනු Download කිරීම සඳහා Silver, Gold හෝ Premium පැකේජයක් අවශ්‍ය වේ.)'}
+              {!canDownloadPdfBooks &&
+                ' (PDF බාගත කිරීමට Silver, Gold හෝ Premium පැකේජයක්ද, ශබ්ද පට බාගත කිරීමට Premium පැකේජයක්ද අවශ්‍ය වේ.)'}
             </p>
           </div>
 
@@ -909,15 +967,67 @@ export const FreeResourcesSection: React.FC = () => {
                 </div>
               )}
 
+              {/* Daily Audio Search Quota Indicator */}
+              {!audioSearchQuota.unlimited && currentUser?.role !== 'admin' && (
+                <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-bold text-slate-700">
+                  <span className="flex items-center gap-1.5">
+                    <Headphones className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span className="tabular-nums">
+                      අද දින ශබ්ද පට (Audio) සෙවුම්: <strong>{audioSearchQuota.used} / {audioSearchQuota.limit}</strong>
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCheckoutPackage(studentTier === 'free' ? 'silver' : 'gold');
+                      setActiveModal('checkout');
+                    }}
+                    className="text-[#092B63] hover:text-[#164B9B] hover:underline cursor-pointer"
+                  >
+                    Unlimited Audio සෙවුම් සඳහා Upgrade කරන්න →
+                  </button>
+                </div>
+              )}
+
+              {/* Instant Listening Search Limit Reached Card */}
+              {isInstantAudioSearchBlocked && (
+                <div className="max-w-3xl mx-auto p-4 sm:p-5 rounded-2xl bg-amber-50 border-2 border-amber-300 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-300 text-amber-800 flex items-center justify-center shrink-0">
+                      <Lock className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <div className="text-xs sm:text-sm font-black text-amber-950">
+                        අද දින ශබ්ද පට සෙවුම් සීමාව ({audioSearchQuota.limit}) අවසන් වී ඇත
+                      </div>
+                      <p className="text-[11px] sm:text-xs text-amber-900 leading-relaxed">
+                        ඔබගේ {studentTier.toUpperCase()} පැකේජයේ දෛනික ශබ්ද පට සෙවුම් ප්‍රමාණය සම්පූර්ණයි. හෙට උදෑසන 8:00ට නැවත අලුත් වේ, නැතහොත් Gold හෝ Premium පැකේජයකට මාරු වන්න.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedCheckoutPackage(studentTier === 'free' ? 'silver' : 'gold');
+                      setActiveModal('checkout');
+                    }}
+                    className="px-4 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                    <span>පැකේජය Upgrade කරන්න</span>
+                  </button>
+                </div>
+              )}
+
               {/* Instant Listening Search Result Player RIGHT HERE under the search bar! */}
-              {resourceSearchQuery.trim() && !activeInstantMatch && isProbingAnyAudio && (
+              {!isInstantAudioSearchBlocked && resourceSearchQuery.trim() && !activeInstantMatch && isProbingAnyAudio && (
                 <div className="max-w-3xl mx-auto px-4 py-3 rounded-2xl bg-blue-50 border border-blue-200 flex items-center gap-2.5 text-xs font-bold text-[#092B63]">
                   <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
                   <span>"{resourceSearchQuery.trim()}" සඳහා ශබ්ද පට සොයමින්...</span>
                 </div>
               )}
 
-              {resourceSearchQuery.trim() && activeInstantMatch && (
+              {!isInstantAudioSearchBlocked && resourceSearchQuery.trim() && activeInstantMatch && (
                 <div className="max-w-3xl mx-auto p-4 rounded-2xl bg-emerald-50/80 border-2 border-emerald-400 shadow-sm space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
@@ -938,7 +1048,11 @@ export const FreeResourcesSection: React.FC = () => {
                       onClick={() => handleDownloadInstantClip(activeInstantMatch.track)}
                       className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 hover:bg-emerald-100 text-[11px] font-bold text-emerald-900 flex items-center gap-1 shrink-0 cursor-pointer"
                     >
-                      <Download className="w-3 h-3" />
+                      {canDownloadAudioPack ? (
+                        <Download className="w-3 h-3" />
+                      ) : (
+                        <Lock className="w-3 h-3 text-amber-600" />
+                      )}
                       <span>Download Clip</span>
                     </button>
                   </div>
@@ -948,8 +1062,8 @@ export const FreeResourcesSection: React.FC = () => {
                     controls
                     playsInline
                     x-webkit-airplay="allow"
-                    controlsList={!canDownloadPaidContent ? 'nodownload' : undefined}
-                    onContextMenu={!canDownloadPaidContent ? (e) => e.preventDefault() : undefined}
+                    controlsList={!canDownloadAudioPack ? 'nodownload' : undefined}
+                    onContextMenu={!canDownloadAudioPack ? (e) => e.preventDefault() : undefined}
                     preload="metadata"
                     src={
                       activeInstantMatch.track.streamUrl
@@ -1112,6 +1226,7 @@ export const FreeResourcesSection: React.FC = () => {
                                 compact
                                 hideTopDownloadButton
                                 externalSearchQuery={resourceSearchQuery}
+                                externalSearchBlocked={isInstantAudioSearchBlocked}
                                 onTracksLoaded={(tracks) =>
                                   setTracksByResource((prev) => {
                                     if (prev[res.id]?.tracks === tracks) return prev;
@@ -1130,13 +1245,9 @@ export const FreeResourcesSection: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => handleDownloadPdf(res)}
-                              className={`w-full sm:w-auto sm:flex-1 py-2.5 px-4 rounded-xl text-xs font-bold text-white transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer sm:whitespace-nowrap text-center ${
-                                canDownloadPaidContent
-                                  ? 'bg-[#092B63] hover:bg-[#164B9B]'
-                                  : 'bg-[#092B63] hover:bg-[#164B9B]'
-                              }`}
+                              className="w-full sm:w-auto sm:flex-1 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer sm:whitespace-nowrap text-center"
                             >
-                              {canDownloadPaidContent ? (
+                              {canDownloadPdfBooks ? (
                                 <Download className="w-4 h-4 shrink-0" />
                               ) : (
                                 <Lock className="w-3.5 h-3.5 shrink-0 text-amber-300" />
@@ -1150,12 +1261,16 @@ export const FreeResourcesSection: React.FC = () => {
                                 onClick={() => handleDownloadAudio(res)}
                                 className="w-full sm:w-auto sm:flex-1 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors flex items-center justify-center gap-2 shadow-xs cursor-pointer sm:whitespace-nowrap text-center"
                               >
-                                {canDownloadPaidContent ? (
+                                {canDownloadAudioPack ? (
                                   <Headphones className="w-4 h-4 shrink-0" />
                                 ) : (
                                   <Lock className="w-3.5 h-3.5 shrink-0 text-amber-300" />
                                 )}
-                                <span>Listening Download කරන්න</span>
+                                <span>
+                                  {canDownloadAudioPack
+                                    ? 'Listening Download කරන්න'
+                                    : 'Listening Download (Premium)'}
+                                </span>
                               </button>
                             )}
 
@@ -1308,7 +1423,7 @@ export const FreeResourcesSection: React.FC = () => {
                 }}
                 className="px-5 py-2 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] flex items-center gap-1.5 cursor-pointer"
               >
-                {canDownloadPaidContent ? (
+                {canDownloadPdfBooks ? (
                   <Download className="w-3.5 h-3.5" />
                 ) : (
                   <Lock className="w-3.5 h-3.5 text-amber-300" />

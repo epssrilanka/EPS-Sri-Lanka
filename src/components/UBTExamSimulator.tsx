@@ -25,6 +25,11 @@ import {
   ColorBlindnessResultCard,
   ColorBlindnessTest,
 } from './ColorBlindnessTest';
+import {
+  formatCountdownToNext8am,
+  getColombo8amCycleKey,
+  getNext8amColomboTimestamp,
+} from '../utils/deviceId';
 
 const getTodayColomboDate = (): string => {
   try {
@@ -79,6 +84,8 @@ export const UBTExamSimulator: React.FC = () => {
     examAttempts,
     recordExamAttempt,
     canStartUbtExamToday,
+    studentStudyProgress,
+    syncStudyProgress,
     setActiveModal,
     setSelectedCheckoutPackage,
     setNotification,
@@ -91,6 +98,8 @@ export const UBTExamSimulator: React.FC = () => {
 
   // Lobby filter tab
   const [lobbyFilter, setLobbyFilter] = useState<'all' | 'ubt' | 'omr'>('all');
+  const [countdownText, setCountdownText] = useState<string>(() => formatCountdownToNext8am().text);
+  const lastCycleRef = useRef<string>(getColombo8amCycleKey());
 
   // Selected Exam
   const exam = exams.find((e) => e.id === activeExamId);
@@ -141,6 +150,30 @@ export const UBTExamSimulator: React.FC = () => {
     }
   }, [exams]);
 
+  // Sync daily 8 AM study progress on mount & rollover
+  useEffect(() => {
+    if (currentUser?.role === 'student' && currentUser.isActive === true) {
+      void syncStudyProgress();
+    }
+  }, [currentUser?.id, currentUser?.isActive, currentUser?.packageTier, syncStudyProgress]);
+
+  useEffect(() => {
+    const tick = () => {
+      const now = new Date();
+      setCountdownText(formatCountdownToNext8am(now).text);
+      const currentCycle = getColombo8amCycleKey(now);
+      if (currentCycle !== lastCycleRef.current) {
+        lastCycleRef.current = currentCycle;
+        if (currentUser?.role === 'student' && currentUser.isActive === true) {
+          void syncStudyProgress();
+        }
+      }
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [currentUser?.role, currentUser?.isActive, syncStudyProgress]);
+
   const [dailyAttemptOrdinal, setDailyAttemptOrdinal] = useState<number>(() =>
     readDailyAttemptCount(currentUser?.id)
   );
@@ -156,8 +189,12 @@ export const UBTExamSimulator: React.FC = () => {
       currentUser.packageValidUntil !== 'pending'
   );
   const isPaidOrAdmin = currentUser?.role === 'admin' || isPaidMember;
-  const canViewExamResults = isPaidOrAdmin || unlockedForCurrentAttempt;
+  // Immediate score shown upon completion of every allowed exam
+  const canViewExamResults = !isInactiveStudent && unlockedForCurrentAttempt;
   const ubtQuota = canStartUbtExamToday();
+
+  const newExamIdSet = new Set(studentStudyProgress?.ubtNewExamIds || []);
+  const completedExamIdSet = new Set(studentStudyProgress?.ubtCompletedExamIds || []);
 
   // Eagerly preload question & option images around the active question index for instant transitions
   useEffect(() => {
@@ -180,6 +217,13 @@ export const UBTExamSimulator: React.FC = () => {
 
   const hasExamAccess = (ex: UBTExam) => {
     if (currentUser?.role === 'admin') return true;
+    if (
+      currentUser?.role === 'student' &&
+      currentUser.isActive === true &&
+      (newExamIdSet.has(ex.id) || completedExamIdSet.has(ex.id))
+    ) {
+      return true;
+    }
     if (ex.examMode === 'omr') {
       if (ex.isFreeOnHomepage) return true;
       const allowed = ex.omrAllowedTiers || ['silver', 'gold', 'premium'];
@@ -222,7 +266,7 @@ export const UBTExamSimulator: React.FC = () => {
     const nextOrdinal = Math.max(readDailyAttemptCount(currentUser?.id), dbTodayCount) + 1;
     writeDailyAttemptCount(nextOrdinal, currentUser?.id);
     setDailyAttemptOrdinal(nextOrdinal);
-    setUnlockedForCurrentAttempt(isPaidOrAdmin || nextOrdinal <= 3);
+    setUnlockedForCurrentAttempt(!isInactiveStudent);
 
     const latestAnswers = userAnswersRef.current;
 
@@ -432,12 +476,27 @@ export const UBTExamSimulator: React.FC = () => {
     }
     setAudioPlayCount((prev) => ({ ...prev, [qId]: currentPlays + 1 }));
 
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'ko-KR';
-      utterance.rate = 0.8;
-      window.speechSynthesis.speak(utterance);
+    const fallbackSpeech = () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = 'ko-KR';
+          utterance.rate = 0.82;
+          window.speechSynthesis.speak(utterance);
+        } catch {}
+      }
+    };
+
+    try {
+      const audio = new Audio(`/api/dictionary/tts?lang=ko&text=${encodeURIComponent(text.slice(0, 220))}`);
+      audio.onerror = () => fallbackSpeech();
+      const playPromise = audio.play();
+      if (playPromise) {
+        playPromise.catch(() => fallbackSpeech());
+      }
+    } catch {
+      fallbackSpeech();
     }
   };
 
@@ -459,10 +518,11 @@ export const UBTExamSimulator: React.FC = () => {
       setActiveModal('checkout');
       return;
     }
+    const isAlreadyUnlockedOrCompleted = newExamIdSet.has(ex.id) || completedExamIdSet.has(ex.id);
     const latestUbtQuota = canStartUbtExamToday();
-    if (!latestUbtQuota.allowed) {
+    if (!isAlreadyUnlockedOrCompleted && !latestUbtQuota.allowed) {
       setNotification(
-        `අද දින UBT විභාග සීමාව (${latestUbtQuota.max} / දිනකට) සම්පූර්ණයි. වැඩි විභාග ප්‍රමාණයක් සඳහා පැකේජය Upgrade කරන්න.`
+        `අද දින නව UBT විභාග සීමාව සම්පූර්ණයි. ඊළඟ විභාගය උදෑසන 8:00ට අන්ලොක් වේ.`
       );
       setSelectedCheckoutPackage(userTier === 'free' ? 'silver' : 'gold');
       setActiveModal('checkout');
@@ -502,6 +562,146 @@ export const UBTExamSimulator: React.FC = () => {
       lobbyFilter === 'all' ? true : lobbyFilter === 'omr' ? ex.examMode === 'omr' : ex.examMode !== 'omr'
     );
 
+    const isStudentWithDailyBatch =
+      currentUser?.role === 'student' &&
+      currentUser.isActive === true &&
+      Boolean(studentStudyProgress);
+
+    const examById = new Map(filteredExams.map((e) => [e.id, e]));
+    const newExams = isStudentWithDailyBatch
+      ? (studentStudyProgress!.ubtNewExamIds
+          .map((id) => examById.get(id))
+          .filter(Boolean) as UBTExam[])
+      : filteredExams;
+
+    const completedExams = isStudentWithDailyBatch
+      ? (studentStudyProgress!.ubtCompletedExamIds
+          .map((id) => examById.get(id))
+          .filter(Boolean) as UBTExam[])
+      : [];
+
+    const latestAttemptMap = new Map<string, (typeof examAttempts)[number]>();
+    if (currentUser) {
+      for (const att of examAttempts) {
+        if (att.userId !== currentUser.id) continue;
+        if (!latestAttemptMap.has(att.examId)) {
+          latestAttemptMap.set(att.examId, att);
+        }
+      }
+    }
+
+    const renderExamCard = (ex: UBTExam, isCompletedSection = false) => {
+      const isOmr = ex.examMode === 'omr';
+      const allowed = hasExamAccess(ex);
+      const qCount = isOmr ? ex.omrTotalQuestions || 40 : ex.questions.length;
+      const attemptInfo = latestAttemptMap.get(ex.id);
+
+      return (
+        <div
+          key={`${isCompletedSection ? 'comp' : 'new'}_${ex.id}`}
+          className={`bg-white rounded-2xl border p-4 sm:p-6 flex flex-col justify-between transition-all ${
+            isCompletedSection
+              ? 'border-emerald-200 hover:border-emerald-400 hover:shadow-md'
+              : isOmr
+              ? 'border-indigo-200 hover:border-indigo-400 hover:shadow-md'
+              : 'border-slate-200 hover:border-blue-300 hover:shadow-md'
+          }`}
+        >
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {isCompletedSection && (
+                  <span className="text-[10px] font-black px-2.5 py-0.5 rounded uppercase tracking-wider bg-emerald-600 text-white">
+                    ✓ සම්පූර්ණයි
+                  </span>
+                )}
+                {isOmr ? (
+                  <span className="text-[10px] font-black px-2.5 py-0.5 rounded uppercase tracking-wider bg-indigo-700 text-white">
+                    OMR PDF + Sheet
+                  </span>
+                ) : null}
+                <span
+                  className={`text-[10px] font-bold px-2.5 py-0.5 rounded uppercase tracking-wider ${
+                    ex.packageTier === 'all'
+                      ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                      : ex.packageTier === 'free'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : ex.packageTier === 'silver'
+                      ? 'bg-blue-50 text-blue-800 border border-blue-200'
+                      : ex.packageTier === 'gold'
+                      ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                      : 'bg-purple-50 text-purple-800 border border-purple-200'
+                  }`}
+                >
+                  {isOmr && ex.omrAllowedTiers
+                    ? ex.omrAllowedTiers.join(' / ')
+                    : ex.packageTier === 'all'
+                    ? 'සියලුම පැකේජ'
+                    : ex.packageTier === 'free'
+                    ? 'නොමිලේ (Free Exam)'
+                    : `${ex.packageTier.toUpperCase()} Package`}
+                </span>
+              </div>
+              <span className="text-xs font-bold text-slate-500 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" />
+                <span>{ex.durationMinutes} Mins</span>
+              </span>
+            </div>
+
+            <h3 className="text-lg font-bold text-slate-900">{ex.title}</h3>
+            {ex.sinhalaTitle && (
+              <p className="text-xs font-medium text-slate-600">{ex.sinhalaTitle}</p>
+            )}
+            {ex.description && (
+              <p className="text-xs text-slate-500 leading-relaxed">{ex.description}</p>
+            )}
+
+            {isCompletedSection && attemptInfo && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-emerald-900">ඔබ ලබාගත් ලකුණු:</span>
+                <span className="font-black text-[#092B63] tabular-nums">
+                  {attemptInfo.totalScore} / {ex.totalMarks} ({attemptInfo.passed ? 'PASS ✓' : 'FAIL'})
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-5 sm:pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between mt-4 gap-2.5">
+            <span className="text-xs font-bold text-slate-700">
+              ප්‍රශ්න {qCount}ක් · ලකුණු {ex.totalMarks}
+            </span>
+            <button
+              type="button"
+              onMouseEnter={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
+              onFocus={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
+              onTouchStart={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
+              onClick={() => handleStartExamClick(ex)}
+              className={`w-full sm:w-auto justify-center px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer ${
+                !allowed
+                  ? 'bg-amber-600 hover:bg-amber-700'
+                  : isCompletedSection
+                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                  : isOmr
+                  ? 'bg-indigo-700 hover:bg-indigo-800'
+                  : 'bg-[#092B63] hover:bg-[#164B9B]'
+              }`}
+            >
+              {!allowed && <Lock className="w-3.5 h-3.5" />}
+              <span>
+                {!allowed
+                  ? 'පැකේජය Upgrade කරන්න'
+                  : isCompletedSection
+                  ? 'නැවත පුහුණු වන්න →'
+                  : isOmr
+                  ? 'OMR විභාගය අරඹන්න →'
+                  : 'විභාගය අරඹන්න →'}
+              </span>
+            </button>
+          </div>
+        </div>
+      );
+    };
+
     return (
       <section className="py-16 bg-slate-50 min-h-[700px]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
@@ -516,12 +716,22 @@ export const UBTExamSimulator: React.FC = () => {
             <p className="text-slate-600 text-sm">
               කොරියාවේ EPS-TOPIK UBT පරිගණක විභාග මෙන්ම PDF ප්‍රශ්න පත්‍ර + OMR Answer Sheet විභාග අත්හදා බලන්න.
             </p>
-            {currentUser?.role === 'student' && ubtQuota.max < 9999 && (
-              <div className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 bg-white border border-slate-200 px-3.5 py-1.5 rounded-lg tabular-nums">
-                <span>අද දින ඉතිරි UBT විභාග:</span>
-                <strong className={ubtQuota.allowed ? 'text-[#092B63]' : 'text-red-700'}>
-                  {ubtQuota.remaining} / {ubtQuota.max}
-                </strong>
+            {currentUser?.role === 'student' && (
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {ubtQuota.max < 9999 && (
+                  <div className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 bg-white border border-slate-200 px-3.5 py-1.5 rounded-lg tabular-nums">
+                    <span>අද නව විභාග ඉතිරි:</span>
+                    <strong className={newExams.length > 0 ? 'text-[#092B63]' : 'text-amber-700'}>
+                      {studentStudyProgress ? newExams.length : ubtQuota.remaining} / {ubtQuota.max}
+                    </strong>
+                  </div>
+                )}
+                {userTier !== 'premium' && (
+                  <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#092B63] bg-blue-50 border border-blue-200 px-3.5 py-1.5 rounded-lg tabular-nums">
+                    <Clock className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                    <span>මීළඟ උදෑසන 8:00 අන්ලොක්: {countdownText}</span>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -548,99 +758,95 @@ export const UBTExamSimulator: React.FC = () => {
             ))}
           </div>
 
-          {/* Exam Cards Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {filteredExams.map((ex) => {
-              const isOmr = ex.examMode === 'omr';
-              const allowed = hasExamAccess(ex);
-              const qCount = isOmr ? ex.omrTotalQuestions || 40 : ex.questions.length;
+          {isStudentWithDailyBatch ? (
+            <div className="space-y-10">
+              {/* Section 1: New Daily Unlocked Exams */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div>
+                    <h3 className="text-lg font-black text-[#092B63] flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-amber-500" />
+                      <span>1. නව විභාග (New · {newExams.length})</span>
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      ඔබගේ පැකේජයට අනුව දිනකට අන්ලොක් වන නව UBT විභාග. සියල්ල සම්පූර්ණ කළ පසු ඊළඟ උදෑසන 8:00ට අලුත් වේ.
+                    </p>
+                  </div>
+                  {studentStudyProgress?.ubtCycleRecycled && (
+                    <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800">
+                      අතරින් පතරින් පුනරීක්ෂණ වටය
+                    </span>
+                  )}
+                </div>
 
-              return (
-                <div
-                  key={ex.id}
-                  className={`bg-white rounded-2xl border p-4 sm:p-6 flex flex-col justify-between transition-all ${
-                    isOmr
-                      ? 'border-indigo-200 hover:border-indigo-400 hover:shadow-md'
-                      : 'border-slate-200 hover:border-blue-300 hover:shadow-md'
-                  }`}
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {isOmr ? (
-                          <span className="text-[10px] font-black px-2.5 py-0.5 rounded uppercase tracking-wider bg-indigo-700 text-white">
-                            OMR PDF + Sheet
-                          </span>
-                        ) : null}
-                        <span
-                          className={`text-[10px] font-bold px-2.5 py-0.5 rounded uppercase tracking-wider ${
-                            ex.packageTier === 'all'
-                              ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                              : ex.packageTier === 'free'
-                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                              : ex.packageTier === 'silver'
-                              ? 'bg-blue-50 text-blue-800 border border-blue-200'
-                              : ex.packageTier === 'gold'
-                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                              : 'bg-purple-50 text-purple-800 border border-purple-200'
-                          }`}
-                        >
-                          {isOmr && ex.omrAllowedTiers
-                            ? ex.omrAllowedTiers.join(' / ')
-                            : ex.packageTier === 'all'
-                            ? 'සියලුම පැකේජ'
-                            : ex.packageTier === 'free'
-                            ? 'නොමිලේ (Free Exam)'
-                            : `${ex.packageTier.toUpperCase()} Package`}
-                        </span>
-                      </div>
-                      <span className="text-xs font-bold text-slate-500 flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" />
-                        <span>{ex.durationMinutes} Mins</span>
-                      </span>
+                {newExams.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {newExams.map((ex) => renderExamCard(ex, false))}
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-2xl border-2 border-dashed border-amber-300 p-6 sm:p-8 text-center space-y-3">
+                    <div className="w-12 h-12 rounded-full bg-amber-50 border border-amber-200 text-amber-700 mx-auto flex items-center justify-center">
+                      <Clock className="w-6 h-6" />
                     </div>
-
-                    <h3 className="text-lg font-bold text-slate-900">{ex.title}</h3>
-                    {ex.sinhalaTitle && (
-                      <p className="text-xs font-medium text-slate-600">{ex.sinhalaTitle}</p>
-                    )}
-                    {ex.description && (
-                      <p className="text-xs text-slate-500 leading-relaxed">{ex.description}</p>
+                    <h4 className="text-base sm:text-lg font-black text-slate-900">
+                      අද දින නව UBT විභාග සම්පූර්ණයි!
+                    </h4>
+                    <p className="text-xs sm:text-sm text-slate-600 max-w-xl mx-auto leading-relaxed">
+                      නව කොටසේ විභාග සියල්ල අවසන් කර ඇත. ඊළඟ දෛනික විභාග කොටස හෙට උදෑසන <strong>8:00ට</strong> (ශ්‍රී ලංකා වේලාවෙන්) අන්ලොක් වනු ඇත.
+                    </p>
+                    <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-50 border border-blue-200 text-xs font-black text-[#092B63] tabular-nums">
+                      <Clock className="w-4 h-4 text-blue-700" />
+                      <span>ඉතිරි කාලය: {countdownText}</span>
+                    </div>
+                    {userTier !== 'premium' && (
+                      <div className="pt-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCheckoutPackage(userTier === 'free' ? 'silver' : userTier === 'silver' ? 'gold' : 'premium');
+                            setActiveModal('checkout');
+                          }}
+                          className="px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-extrabold cursor-pointer"
+                        >
+                          වැඩි දෛනික විභාග සඳහා පැකේජය Upgrade කරන්න →
+                        </button>
+                      </div>
                     )}
                   </div>
+                )}
+              </div>
 
-                  <div className="pt-5 sm:pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between mt-4 gap-2.5">
-                    <span className="text-xs font-bold text-slate-700">
-                      ප්‍රශ්න {qCount}ක් · ලකුණු {ex.totalMarks}
-                    </span>
-                    <button
-                      type="button"
-                      onMouseEnter={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
-                      onFocus={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
-                      onTouchStart={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
-                      onClick={() => handleStartExamClick(ex)}
-                      className={`w-full sm:w-auto justify-center px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer ${
-                        !allowed
-                          ? 'bg-amber-600 hover:bg-amber-700'
-                          : isOmr
-                          ? 'bg-indigo-700 hover:bg-indigo-800'
-                          : 'bg-[#092B63] hover:bg-[#164B9B]'
-                      }`}
-                    >
-                      {!allowed && <Lock className="w-3.5 h-3.5" />}
-                      <span>
-                        {!allowed
-                          ? 'පැකේජය Upgrade කරන්න'
-                          : isOmr
-                          ? 'OMR විභාගය අරඹන්න →'
-                          : 'විභාගය අරඹන්න →'}
-                      </span>
-                    </button>
+              {/* Section 2: Completed Exams */}
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+                  <div>
+                    <h3 className="text-lg font-black text-emerald-800 flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <span>2. සම්පූර්ණ කළ විභාග (Completed · {completedExams.length})</span>
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      ඔබ දැනටමත් අවසන් කළ විභාග හා ලබාගත් ලකුණු මෙහි දැක්වේ. අවශ්‍ය නම් නැවත පුහුණු විය හැක.
+                    </p>
                   </div>
                 </div>
-              );
-            })}
-          </div>
+
+                {completedExams.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {completedExams.map((ex) => renderExamCard(ex, true))}
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                    තවමත් සම්පූර්ණ කළ UBT විභාග කිසිවක් නොමැත. ඉහත නව විභාග කොටසින් විභාගයක් ආරම්භ කරන්න.
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            /* Guest or Admin Lobby Grid */
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {filteredExams.map((ex) => renderExamCard(ex, false))}
+            </div>
+          )}
         </div>
       </section>
     );
@@ -1323,7 +1529,7 @@ export const UBTExamSimulator: React.FC = () => {
                       <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded">
                         {isPaidOrAdmin
                           ? `⭐ Unlocked (${userTier.toUpperCase()} Member)`
-                          : `✓ අද නොමිලේ ප්‍රතිඵල (${Math.min(3, dailyAttemptOrdinal)}/3)`}
+                          : '✓ ක්ෂණික ප්‍රතිඵල (Completed)'}
                       </span>
                     </div>
 

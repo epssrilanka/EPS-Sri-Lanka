@@ -1,10 +1,10 @@
 // ============================================================================
-// Persistent 72-Hour Multi-Layer Session Storage (Cookie + SessionStorage + IndexedDB)
-// Zero localStorage usage; resilient on iOS Safari, Android Chrome, & WebViews.
+// Persistent 72-Hour Multi-Layer Session Storage
+// (LocalStorage + SessionStorage + IndexedDB + Partitioned Cookie)
+// Resilient across browser refreshes, hard reloads, iOS Safari, Android Chrome, & preview iframes.
 // ============================================================================
 
 export const SESSION_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
-const SESSION_MAX_AGE_SEC = 72 * 60 * 60;
 
 const STUDENT_SESSION_KEY = 'eps_student_session_72h';
 const PUBLISHER_SESSION_KEY = 'eps_publisher_session_72h';
@@ -64,14 +64,51 @@ function writeCookieRaw(name: string, value: string, maxAgeSec: number): void {
         }
       })();
     const encoded = encodeURIComponent(value);
-    // Primary first-party 72h cookie
-    document.cookie = `${name}=${encoded}; max-age=${maxAgeSec}; path=/; SameSite=Lax${isHttps ? '; Secure' : ''}`;
-    // Inside cross-origin HTTPS iframes (e.g. preview frames), also attempt SameSite=None
-    if (isHttps && isIframe && maxAgeSec > 0 && !readCookieRaw(name)) {
-      document.cookie = `${name}=${encoded}; max-age=${maxAgeSec}; path=/; SameSite=None; Secure`;
+    if (maxAgeSec <= 0) {
+      document.cookie = `${name}=; max-age=0; path=/; SameSite=Lax${isHttps ? '; Secure' : ''}`;
+      if (isHttps) {
+        document.cookie = `${name}=; max-age=0; path=/; SameSite=None; Secure; Partitioned`;
+        document.cookie = `${name}=; max-age=0; path=/; SameSite=None; Secure`;
+      }
+      return;
+    }
+    if (isHttps && isIframe) {
+      document.cookie = `${name}=${encoded}; max-age=${maxAgeSec}; path=/; SameSite=None; Secure; Partitioned`;
+      if (!readCookieRaw(name)) {
+        document.cookie = `${name}=${encoded}; max-age=${maxAgeSec}; path=/; SameSite=None; Secure`;
+      }
+    } else {
+      document.cookie = `${name}=${encoded}; max-age=${maxAgeSec}; path=/; SameSite=Lax${isHttps ? '; Secure' : ''}`;
     }
   } catch {
     // Ignore cookie errors in restricted contexts
+  }
+}
+
+function readLocalStorageRaw(key: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalStorageRaw(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore Private Mode / quota errors
+  }
+}
+
+function removeLocalStorageRaw(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore errors
   }
 }
 
@@ -219,7 +256,7 @@ async function deleteIdbValue(key: string): Promise<void> {
 }
 
 function readSyncEnvelope<T>(key: string, legacyKey?: string): T | null {
-  const sources = [readSessionStorageRaw(key), readCookieRaw(key)];
+  const sources = [readSessionStorageRaw(key), readLocalStorageRaw(key), readCookieRaw(key)];
   for (const raw of sources) {
     if (!raw) continue;
     try {
@@ -231,7 +268,7 @@ function readSyncEnvelope<T>(key: string, legacyKey?: string): T | null {
   }
 
   if (legacyKey) {
-    const legacyRaw = readSessionStorageRaw(legacyKey);
+    const legacyRaw = readSessionStorageRaw(legacyKey) || readLocalStorageRaw(legacyKey);
     if (legacyRaw) {
       try {
         return JSON.parse(legacyRaw) as T;
@@ -249,6 +286,7 @@ function writeEnvelope<T>(key: string, data: T, ttlMs: number = SESSION_TTL_MS):
   };
   const serialized = JSON.stringify(envelope);
   writeSessionStorageRaw(key, serialized);
+  writeLocalStorageRaw(key, serialized);
   // Cookies have ~4KB limit per cookie; write cookie if under safe threshold
   if (serialized.length < 3600) {
     writeCookieRaw(key, serialized, Math.floor(ttlMs / 1000));
@@ -258,8 +296,12 @@ function writeEnvelope<T>(key: string, data: T, ttlMs: number = SESSION_TTL_MS):
 
 function clearEnvelope(key: string, legacyKey?: string): void {
   removeSessionStorageRaw(key);
+  removeLocalStorageRaw(key);
   writeCookieRaw(key, '', 0);
-  if (legacyKey) removeSessionStorageRaw(legacyKey);
+  if (legacyKey) {
+    removeSessionStorageRaw(legacyKey);
+    removeLocalStorageRaw(legacyKey);
+  }
   void deleteIdbValue(key);
 }
 
@@ -272,6 +314,7 @@ async function readAsyncEnvelope<T>(key: string): Promise<T | null> {
     const remainingMs = Math.max(60_000, idbVal.expiresAt - Date.now());
     const serialized = JSON.stringify(idbVal);
     writeSessionStorageRaw(key, serialized);
+    writeLocalStorageRaw(key, serialized);
     if (serialized.length < 3600) {
       writeCookieRaw(key, serialized, Math.floor(remainingMs / 1000));
     }
@@ -348,6 +391,29 @@ export function savePersistedPublisherChat(session: PersistedPublisherChatSessio
 
 export function clearPersistedPublisherChat(): void {
   clearEnvelope(PUB_CHAT_SESSION_KEY);
+}
+
+// ---------- Signed Gateway Token 72h Helpers (LocalStorage + SessionStorage + Cookie + IndexedDB) ----------
+const GATEWAY_TOKEN_SESSION_KEY = 'eps_gateway_token_72h';
+
+export function readPersistedGatewayTokenSync(): string | null {
+  const token = readSyncEnvelope<string>(GATEWAY_TOKEN_SESSION_KEY);
+  return typeof token === 'string' && token.trim() ? token.trim() : null;
+}
+
+export async function readPersistedGatewayTokenAsync(): Promise<string | null> {
+  const token = await readAsyncEnvelope<string>(GATEWAY_TOKEN_SESSION_KEY);
+  return typeof token === 'string' && token.trim() ? token.trim() : null;
+}
+
+export function savePersistedGatewayToken(token: string): void {
+  const clean = String(token || '').trim();
+  if (!clean) return;
+  writeEnvelope<string>(GATEWAY_TOKEN_SESSION_KEY, clean, SESSION_TTL_MS);
+}
+
+export function clearPersistedGatewayToken(): void {
+  clearEnvelope(GATEWAY_TOKEN_SESSION_KEY);
 }
 
 // ---------- Mobile Keyboard Input Sanitization Helper ----------

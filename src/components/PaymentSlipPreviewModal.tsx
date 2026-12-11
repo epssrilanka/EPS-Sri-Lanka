@@ -117,6 +117,7 @@ export const PaymentSlipPreviewModal: React.FC<PaymentSlipPreviewModalProps> = (
             cMapPacked: true,
             standardFontDataUrl: '/pdfjs/standard_fonts/',
             useSystemFonts: true,
+            verbosity: pdfjsLib.VerbosityLevel.ERRORS,
           });
 
           const pdfDoc = await loadingTask.promise;
@@ -200,6 +201,7 @@ export const PaymentSlipPreviewModal: React.FC<PaymentSlipPreviewModalProps> = (
             cMapPacked: true,
             standardFontDataUrl: '/pdfjs/standard_fonts/',
             useSystemFonts: true,
+            verbosity: pdfjsLib.VerbosityLevel.ERRORS,
           });
           const pdfDoc = await imgPdfTask.promise;
           const rendered: RenderedPage[] = [];
