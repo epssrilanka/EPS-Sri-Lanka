@@ -4809,10 +4809,10 @@ export const AdminPanel: React.FC = () => {
                   <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <div className="font-extrabold">
-                      PayHere & Payment Security 100% සක්‍රිය කිරීමට Supabase SQL Script එක Run කරන්න:
+                      PayHere & Payment Security Database එකේ සක්‍රිය කරන්න:
                     </div>
                     <p className="text-[11px] text-amber-900 leading-relaxed">
-                      ව්‍යාපෘතියේ ඇති <code>supabase_payhere_payment_security_schema.sql</code> ගොනුව Supabase SQL Editor හි Run කළ පසු, Admin හැර වෙනත් කිසිවෙකුට Database එකෙන් Payment Links, Bank Accounts හෝ QR Codes වෙනස් කිරීමට හෝ මැකීමට නොහැකි වේ.
+                      Supabase RLS Security Policy සක්‍රිය කළ පසු, Admin හැර වෙනත් කිසිවෙකුට Database එකෙන් Payment Links, Bank Accounts හෝ QR Codes වෙනස් කිරීමට හෝ මැකීමට නොහැකි වේ.
                     </p>
                   </div>
                 </div>

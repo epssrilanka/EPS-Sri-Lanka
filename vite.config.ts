@@ -228,9 +228,122 @@ function copyPdfJsAssetsPlugin(): Plugin {
   };
 }
 
+const strictUtf8Decoder = new TextDecoder('utf-8', {fatal: true});
+const windows1252Decoder = new TextDecoder('windows-1252');
+
+function isValidUtf8Seq(buf: Buffer, i: number): number {
+  const b0 = buf[i];
+  if (b0 < 0x80) return 1;
+  if (b0 >= 0xc2 && b0 <= 0xdf && i + 1 < buf.length) {
+    const b1 = buf[i + 1];
+    if ((b1 & 0xc0) === 0x80) return 2;
+  } else if (b0 >= 0xe0 && b0 <= 0xef && i + 2 < buf.length) {
+    const b1 = buf[i + 1];
+    const b2 = buf[i + 2];
+    if (
+      (b1 & 0xc0) === 0x80 &&
+      (b2 & 0xc0) === 0x80 &&
+      !(b0 === 0xe0 && b1 < 0xa0) &&
+      !(b0 === 0xed && b1 >= 0xa0)
+    ) {
+      return 3;
+    }
+  } else if (b0 >= 0xf0 && b0 <= 0xf4 && i + 3 < buf.length) {
+    const b1 = buf[i + 1];
+    const b2 = buf[i + 2];
+    const b3 = buf[i + 3];
+    if (
+      (b1 & 0xc0) === 0x80 &&
+      (b2 & 0xc0) === 0x80 &&
+      (b3 & 0xc0) === 0x80 &&
+      !(b0 === 0xf0 && b1 < 0x90) &&
+      !(b0 === 0xf4 && b1 >= 0x90)
+    ) {
+      return 4;
+    }
+  }
+  return 0;
+}
+
+function repairBufferToUtf8(buf: Buffer): {changed: boolean; content: string} {
+  // UTF-16 LE BOM
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return {changed: true, content: buf.subarray(2).toString('utf16le')};
+  }
+  // UTF-16 BE BOM
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.from(buf.subarray(2));
+    for (let i = 0; i + 1 < swapped.length; i += 2) {
+      const tmp = swapped[i];
+      swapped[i] = swapped[i + 1];
+      swapped[i + 1] = tmp;
+    }
+    return {changed: true, content: swapped.toString('utf16le')};
+  }
+
+  let hasBom = false;
+  let slice = buf;
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    hasBom = true;
+    slice = buf.subarray(3);
+  }
+
+  try {
+    const decoded = strictUtf8Decoder.decode(slice);
+    return {changed: hasBom, content: decoded};
+  } catch {
+    // Mixed/corrupted encoding (e.g. Windows-1252 bytes inside UTF-8 file)
+    let repaired = '';
+    let i = 0;
+    while (i < slice.length) {
+      const seqLen = isValidUtf8Seq(slice, i);
+      if (seqLen > 0) {
+        repaired += slice.subarray(i, i + seqLen).toString('utf8');
+        i += seqLen;
+      } else {
+        repaired += windows1252Decoder.decode(slice.subarray(i, i + 1));
+        i += 1;
+      }
+    }
+    return {changed: true, content: repaired};
+  }
+}
+
+function normalizeDirectoryUtf8(dirPath: string): void {
+  if (!fs.existsSync(dirPath)) return;
+  for (const entry of fs.readdirSync(dirPath, {withFileTypes: true})) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      normalizeDirectoryUtf8(fullPath);
+    } else if (/\.(ts|tsx|js|jsx|css|json)$/.test(entry.name)) {
+      const buf = fs.readFileSync(fullPath);
+      const {changed, content} = repairBufferToUtf8(buf);
+      if (changed) {
+        fs.writeFileSync(fullPath, content, 'utf8');
+      }
+    }
+  }
+}
+
+function utf8SourceGuardPlugin(): Plugin {
+  return {
+    name: 'eps-utf8-source-guard',
+    enforce: 'pre',
+    buildStart() {
+      normalizeDirectoryUtf8(path.resolve(ROOT_DIR, 'src'));
+    },
+  };
+}
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss(), mobileCssDownlevelPlugin(), copyPdfJsAssetsPlugin()],
+    plugins: [
+      utf8SourceGuardPlugin(),
+      react(),
+      tailwindcss(),
+      mobileCssDownlevelPlugin(),
+      copyPdfJsAssetsPlugin(),
+    ],
     resolve: {
       alias: {
         '@': path.resolve(ROOT_DIR, '.'),
