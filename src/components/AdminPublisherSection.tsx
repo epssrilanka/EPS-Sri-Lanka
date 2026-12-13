@@ -10,7 +10,10 @@ import {
   PublisherWithdrawalStatus,
 } from '../types';
 import { downloadAdminWithdrawalAuditPdf } from '../utils/publisherPdf';
-import { formatWhatsAppDirectUrl } from '../utils/chatAttachments';
+import {
+  formatWhatsAppDirectUrl,
+  openWhatsAppBusinessDirect,
+} from '../utils/chatAttachments';
 import { getCheckoutPackageDisplayName } from '../utils/payhereUtils';
 import { openSafeExternalLink } from '../utils/imageUtils';
 import { AdminPublisherChatConsole } from './AdminPublisherChatConsole';
@@ -588,7 +591,7 @@ export const AdminPublisherSection: React.FC = () => {
     }
   };
 
-  const buildPublisherWhatsAppUrl = (pub: PublisherProfile): string => {
+  const buildPublisherWhatsAppMessage = (pub: PublisherProfile): string => {
     const origin =
       typeof window !== 'undefined' ? window.location.origin : 'https://eps-sri-lanka.pages.dev';
     const portalUrl = `${origin}/publisher`;
@@ -602,7 +605,7 @@ export const AdminPublisherSection: React.FC = () => {
         ? `${pub.commissionValue}%`
         : `රු. ${pub.commissionValue.toLocaleString()}`;
 
-    const message = [
+    return [
       `ආයුබෝවන් ${pub.fullName},`,
       `EPS Sri Lanka Content Creator / Publisher වැඩසටහනට ඔබව සාදරයෙන් පිළිගනිමු!`,
       ``,
@@ -619,9 +622,10 @@ export const AdminPublisherSection: React.FC = () => {
       ``,
       `මෙම Promo Code එක හරහා ලියාපදිංචි වන සිසුන්ගෙන් ලැබෙන ආදායම සජීවීව ඔබගේ Publisher Dashboard එකෙන් නැරඹිය හැකිය.`,
     ].join('\n');
-
-    return formatWhatsAppDirectUrl(pub.whatsapp, message);
   };
+
+  const buildPublisherWhatsAppUrl = (pub: PublisherProfile): string =>
+    formatWhatsAppDirectUrl(pub.whatsapp, buildPublisherWhatsAppMessage(pub));
 
   const handleWithdrawalStep = async (
     wd: PublisherWithdrawal,
@@ -1633,14 +1637,22 @@ export const AdminPublisherSection: React.FC = () => {
 
                     {/* Action Footer */}
                     <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openSafeExternalLink(waUrl)}
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={(e) =>
+                          openWhatsAppBusinessDirect(
+                            pub.whatsapp,
+                            buildPublisherWhatsAppMessage(pub),
+                            e
+                          )
+                        }
                         className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
-                        <span>WhatsApp මගින් Login විස්තර හා Promo Code යවන්න</span>
-                      </button>
+                        <span>WhatsApp Business මගින් Login විස්තර හා Promo Code යවන්න</span>
+                      </a>
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button

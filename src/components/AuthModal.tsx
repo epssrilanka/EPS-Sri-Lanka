@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
+import { sanitizeMobileAuthInput, sanitizeMobilePasswordInput } from '../utils/persistentSession';
 import { AlertCircle, Eye, EyeOff, Loader2, LogIn, X } from 'lucide-react';
 
 export const AuthModal: React.FC = () => {
@@ -25,8 +26,8 @@ export const AuthModal: React.FC = () => {
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const cleanId = identifier.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim();
-    const cleanPw = password.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+    const cleanId = sanitizeMobileAuthInput(identifier).replace(/\s+/g, ' ').trim();
+    const cleanPw = sanitizeMobilePasswordInput(password);
     if (!cleanId || !cleanPw) {
       setErrorMsg('කරුණාකර Username සහ Password ඇතුළත් කරන්න.');
       return;
@@ -49,9 +50,9 @@ export const AuthModal: React.FC = () => {
   const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    const cleanName = name.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ').trim();
-    const cleanNic = nic.replace(/[\u200B-\u200D\uFEFF\u00A0\s]/g, '').toUpperCase();
-    const cleanWhatsapp = whatsapp.replace(/[\u200B-\u200D\uFEFF\u00A0]/g, '').trim();
+    const cleanName = sanitizeMobileAuthInput(name).replace(/\s+/g, ' ').trim();
+    const cleanNic = sanitizeMobileAuthInput(nic).replace(/\s+/g, '').toUpperCase();
+    const cleanWhatsapp = sanitizeMobileAuthInput(whatsapp).replace(/\s+/g, '');
     if (!cleanName || !cleanNic || !cleanWhatsapp) {
       setErrorMsg('කරුණාකර ඔබගේ නම, NIC අංකය සහ WhatsApp අංකය ඇතුළත් කරන්න.');
       return;
@@ -62,7 +63,7 @@ export const AuthModal: React.FC = () => {
       name: cleanName,
       nic: cleanNic,
       whatsapp: cleanWhatsapp,
-      email: email.replace(/[\u200B-\u200D\uFEFF\u00A0\s]/g, '').trim() || undefined,
+      email: sanitizeMobileAuthInput(email).replace(/\s+/g, '').toLowerCase() || undefined,
       password: cleanWhatsapp,
     });
     setIsSubmitting(false);
@@ -189,6 +190,9 @@ export const AuthModal: React.FC = () => {
                     name="password"
                     type={showPassword ? 'text' : 'password'}
                     autoComplete="current-password"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}

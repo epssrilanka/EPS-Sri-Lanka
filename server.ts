@@ -1584,8 +1584,11 @@ async function createApp() {
         forwardedProto === 'https' ||
         originHeader.startsWith('https://') ||
         refererHeader.startsWith('https://');
+      const secFetchDest = String(req.headers['sec-fetch-dest'] || '').toLowerCase();
+      const secFetchSite = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+      const isCrossSiteIframe = secFetchDest === 'iframe' || secFetchSite === 'cross-site';
 
-      const result = await handleGatewayAction(body, env, claims, isHttps);
+      const result = await handleGatewayAction(body, env, claims, isHttps, isCrossSiteIframe);
       res.setHeader('Cache-Control', 'no-store');
       if (result.setCookie) {
         res.setHeader('Set-Cookie', result.setCookie);

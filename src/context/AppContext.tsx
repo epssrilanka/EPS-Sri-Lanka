@@ -79,6 +79,7 @@ import {
 } from '../utils/lecturerUtils';
 import {
   computeDeterministicLiveOnlineCount,
+  stepOrganicLiveOnlineCount,
   getColombo8amCycleKey,
   getColomboDateKey,
   getOrCreateDeviceId,
@@ -104,13 +105,18 @@ import {
   type LegalPolicyKey,
 } from '../data/legalPoliciesData';
 import {
+  clearPersistedLecturer,
   clearPersistedPublisher,
   clearPersistedUser,
+  readPersistedLecturerAsync,
+  readPersistedLecturerSync,
   readPersistedPublisherAsync,
   readPersistedPublisherSync,
   readPersistedUserAsync,
   readPersistedUserSync,
   sanitizeMobileAuthInput,
+  sanitizeMobilePasswordInput,
+  savePersistedLecturer,
   savePersistedPublisher,
   savePersistedUser,
 } from '../utils/persistentSession';
@@ -1912,7 +1918,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   lecturerStoreRef.current = lecturerStore;
   const hasDedicatedLecturerTablesRef = useRef<boolean>(false);
 
-  const [loggedInLecturerId, setLoggedInLecturerId] = useState<string | null>(null);
+  const initialLecturerSession = readPersistedLecturerSync();
+  const [loggedInLecturerId, setLoggedInLecturerId] = useState<string | null>(
+    () => initialLecturerSession?.lecturerId || null
+  );
 
   const [studentLecturerUnlocks, setStudentLecturerUnlocks] = useState<string[]>(() => {
     try {
@@ -2111,11 +2120,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const realtimeDebounceRef = useRef<number | null>(null);
 
   // ==================== FULL LIVE SYNC VIA SERVER GATEWAY (/api/bootstrap) ====================
-  const refreshData = useCallback(async () => {
+  const refreshData = useCallback(async (force = false) => {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return;
     }
-    if (inflightRefreshRef.current) {
+    if (inflightRefreshRef.current && !force) {
       return inflightRefreshRef.current;
     }
 
@@ -2129,7 +2138,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         session?: Record<string, any>;
         capabilities?: Record<string, any>;
         data?: Record<string, any>;
-      }>();
+      }>({ force });
       if (seq !== refreshSeqRef.current) return;
       if (!res?.ok || !res.data) return;
 
@@ -2200,7 +2209,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }
         );
       } else if (session?.role === 'guest') {
-        clearGatewayToken();
+        if (!session?.lecturerId && !session?.hasPublisherSession && !session?.hasAdminPaymentSession) {
+          clearGatewayToken();
+        }
         if (currentUserRef.current) {
           setCurrentUser(null);
         }
@@ -2988,6 +2999,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsPublisherLoggedIn(true);
       });
     }
+    void readPersistedLecturerAsync().then((lecSession) => {
+      if (!active || !lecSession?.lecturerId) return;
+      setLoggedInLecturerId((prev) => prev || lecSession.lecturerId);
+    });
     return () => {
       active = false;
     };
@@ -3051,14 +3066,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [exams]);
 
-  // Deterministic global sine-wave Live Online counter (300 - 1800, identical across all devices, changes smoothly by ±1)
+  // Realistic organic Live Online counter (time-of-day baseline + unpredictable deltas at irregular intervals)
   useEffect(() => {
-    const syncLiveCount = () => {
-      setLiveMembersCount(computeDeterministicLiveOnlineCount());
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const scheduleNextTick = () => {
+      const delayMs = 2400 + Math.floor(Math.random() * 4800);
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        setLiveMembersCount((prev) => stepOrganicLiveOnlineCount(prev));
+        scheduleNextTick();
+      }, delayMs);
     };
-    syncLiveCount();
-    const interval = window.setInterval(syncLiveCount, 2500);
-    return () => window.clearInterval(interval);
+
+    scheduleNextTick();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
   }, []);
 
   // Package Configuration update (Gateway + State)
@@ -3776,7 +3802,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ==================== SECURE AUTHENTICATION VIA GATEWAY ====================
   const login = async (identifier: string, password: string): Promise<LoginResult> => {
     const cleanIdentifier = sanitizeMobileAuthInput(identifier).replace(/\s+/g, ' ').trim();
-    const cleanPassword = sanitizeMobileAuthInput(password);
+    const cleanPassword = sanitizeMobilePasswordInput(password);
 
     if (!cleanIdentifier || !cleanPassword) {
       return { success: false, error: 'කරුණාකර Username සහ Password ඇතුළත් කරන්න.' };
@@ -3801,7 +3827,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCurrentUser(res.user);
         setActiveView('admin');
         setNotification(`සාදරයෙන් පිළිගනිමු, ${res.user.name}! Admin Panel විවෘත කරන ලදී.`);
-        void refreshData();
+        void refreshData(true);
         return { success: true };
       }
 
@@ -3820,7 +3846,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? `සාදරයෙන් පිළිගනිමු, ${validStudent.name}! ඔබගේ ගිණුම Admin අනුමැතිය ලැබෙන තෙක් රැඳී පවතී.`
             : `සාදරයෙන් පිළිගනිමු, ${validStudent.name}!`
         );
-        void refreshData();
+        void refreshData(true);
         return { success: true };
       }
 
@@ -3851,7 +3877,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanEmail =
       sanitizeMobileAuthInput(payload.email || '').toLowerCase() ||
       `${cleanWhatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
-    const cleanPassword = sanitizeMobileAuthInput(payload.password || '') || cleanWhatsapp;
+    const cleanPassword = sanitizeMobilePasswordInput(payload.password || '') || cleanWhatsapp;
 
     if (!cleanName || !cleanNic || !cleanWhatsapp) {
       return { success: false, error: 'කරුණාකර නම, NIC අංකය සහ WhatsApp අංකය ඇතුළත් කරන්න.' };
@@ -3882,7 +3908,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNotification(
           `ලියාපදිංචිය සම්පූර්ණයි, ${newStudent.name}! Admin විසින් ඔබගේ ගිණුම සක්‍රිය කළ පසු සියලු පහසුකම් විවෘත වනු ඇත.`
         );
-        void refreshData();
+        void refreshData(true);
         return { success: true };
       }
 
@@ -4091,15 +4117,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       studentId: studentIdToSync,
       studentRow: mapStudentToDb(syncedStudent, hasStudentsVideoColumnRef.current),
       isVideoCourse: isVideoCourseOrder,
-      upsertCredentials: !isExistingStudentAccount
-        ? {
-            p_student_id: syncedStudent.id,
-            p_nic: order.nic || '',
-            p_whatsapp: order.whatsapp,
-            p_login_username: username,
-            p_password: order.whatsapp,
-          }
-        : undefined,
+      isExistingStudentAccount,
+      upsertCredentials:
+        username && order.whatsapp
+          ? {
+              p_student_id: syncedStudent.id,
+              p_nic: order.nic || username,
+              p_whatsapp: order.whatsapp,
+              p_login_username: username,
+              p_password: order.whatsapp,
+            }
+          : undefined,
     });
 
     if (!res.ok) {
@@ -5186,7 +5214,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loginPublisher = useCallback(
     async (email: string, nic: string): Promise<{ success: boolean; error?: string }> => {
       const cleanEmail = sanitizeMobileAuthInput(email).replace(/\s+/g, '').toLowerCase();
-      const rawPass = sanitizeMobileAuthInput(nic);
+      const rawPass = sanitizeMobilePasswordInput(nic);
 
       if (!cleanEmail || !rawPass.replace(/\s+/g, '')) {
         return {
@@ -5212,20 +5240,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         }
 
+        refreshSeqRef.current += 1;
         const token = String(res.publisherToken);
         publisherTokenRef.current = token;
         savePersistedPublisher({ token, email: cleanEmail });
         setIsPublisherLoggedIn(true);
         setNotification('Signed in to the Publisher Portal successfully!');
+        void refreshData(true);
         return { success: true };
       } catch (err: any) {
         return { success: false, error: err?.message || 'Publisher sign-in failed. Please try again.' };
       }
     },
-    []
+    [refreshData]
   );
 
   const logoutPublisher = useCallback(() => {
+    refreshSeqRef.current += 1;
     publisherTokenRef.current = null;
     clearPersistedPublisher();
     setIsPublisherLoggedIn(false);
@@ -5763,7 +5794,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const loginLecturer = useCallback(
     async (email: string, nic: string): Promise<{ success: boolean; error?: string }> => {
       const cleanEmail = sanitizeMobileAuthInput(email).replace(/\s+/g, '').toLowerCase();
-      const rawPass = sanitizeMobileAuthInput(nic);
+      const rawPass = sanitizeMobilePasswordInput(nic);
       if (!cleanEmail || !rawPass.replace(/\s+/g, '')) {
         return { success: false, error: 'Please enter both your Username and Password.' };
       }
@@ -5782,6 +5813,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         }
 
+        refreshSeqRef.current += 1;
         const matchedLecturer = res.lecturer;
         setLecturerStore((prev) => {
           const exists = prev.lecturers.some((l) => l.id === matchedLecturer.id);
@@ -5792,8 +5824,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lecturerStoreRef.current = nextSnap;
           return nextSnap;
         });
+        savePersistedLecturer({
+          lecturerId: matchedLecturer.id,
+          email: matchedLecturer.email || cleanEmail,
+        });
         setLoggedInLecturerId(matchedLecturer.id);
         setNotification(`Welcome back, ${matchedLecturer.fullName}!`);
+        void refreshData(true);
         return { success: true };
       } catch {
         return {
@@ -5802,10 +5839,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
     },
-    []
+    [refreshData]
   );
 
   const logoutLecturer = useCallback(() => {
+    refreshSeqRef.current += 1;
+    clearPersistedLecturer();
     setLoggedInLecturerId(null);
     void callGateway('logout_lecturer', {}).catch(() => {});
     setNotification('Signed out from the Lecturer Portal.');

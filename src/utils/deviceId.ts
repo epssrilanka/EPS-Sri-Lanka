@@ -96,16 +96,58 @@ export function formatCountdownToNext8am(now: Date = new Date()): {
   };
 }
 
-export function computeDeterministicLiveOnlineCount(nowMs: number = Date.now()): number {
+export function computeLiveOnlineBaseline(nowMs: number = Date.now()): number {
+  // Sri Lanka (UTC+5:30) active study curve: quieter late night, steady day, busiest 18:00-23:00
+  const { hour, minute } = getColomboClockParts(new Date(nowMs));
+  const hourFloat = hour + minute / 60;
+  let timeTarget = 840;
+  if (hourFloat >= 0 && hourFloat < 5.5) {
+    timeTarget = 380 + (hourFloat / 5.5) * 90;
+  } else if (hourFloat >= 5.5 && hourFloat < 10) {
+    timeTarget = 470 + ((hourFloat - 5.5) / 4.5) * 420;
+  } else if (hourFloat >= 10 && hourFloat < 17) {
+    timeTarget = 890 + Math.sin(((hourFloat - 10) / 7) * Math.PI) * 210;
+  } else if (hourFloat >= 17 && hourFloat < 22.5) {
+    timeTarget = 1040 + Math.sin(((hourFloat - 17) / 5.5) * Math.PI) * 430;
+  } else {
+    timeTarget = 720 - ((hourFloat - 22.5) / 1.5) * 220;
+  }
+
+  // Gentle organic tide so consecutive loads start at realistic varied values
   const tMin = nowMs / 60000;
-  // Smooth sum of sines strictly within [-1, 1], mapped smoothly onto [300, 1800].
-  // Because frequencies are gentle in epoch minutes, consecutive 3s ticks change by 0 or ±1 only.
-  const wave =
-    0.58 * Math.sin(tMin * 0.011 + 0.4) +
-    0.27 * Math.sin(tMin * 0.029 + 1.7) +
-    0.15 * Math.sin(tMin * 0.067 + 3.1);
-  const normalized = Math.max(0, Math.min(1, (wave + 1) / 2));
-  return Math.round(300 + normalized * 1500);
+  const tide =
+    45 * Math.sin(tMin * 0.043 + 0.7) +
+    28 * Math.sin(tMin * 0.11 + 2.3) +
+    19 * Math.cos(tMin * 0.27 + 1.1);
+
+  return Math.round(Math.max(320, Math.min(1790, timeTarget + tide)));
+}
+
+export function computeDeterministicLiveOnlineCount(nowMs: number = Date.now()): number {
+  const base = computeLiveOnlineBaseline(nowMs);
+  const microOffset = Math.floor(Math.random() * 19) - 9;
+  return Math.max(320, Math.min(1820, base + microOffset));
+}
+
+export function stepOrganicLiveOnlineCount(currentCount: number, nowMs: number = Date.now()): number {
+  const baseline = computeLiveOnlineBaseline(nowMs);
+  const drift = baseline - currentCount;
+
+  // Varied non-uniform deltas (-9 to +10) so updates never tick +-1 like a clock
+  const magnitudes = [1, 2, 2, 3, 4, 5, 6, 7, 9, 11];
+  const stepSize = magnitudes[Math.floor(Math.random() * magnitudes.length)];
+
+  // Slight gravity toward time-of-day baseline mixed with independent up/down randomness
+  const upProbability = Math.max(0.28, Math.min(0.72, 0.5 + drift / 260));
+  const direction = Math.random() < upProbability ? 1 : -1;
+
+  // Occasional brief hold (0 change ~10% of ticks) or asymmetric jump
+  if (Math.random() < 0.08) {
+    return currentCount;
+  }
+
+  const next = currentCount + direction * stepSize;
+  return Math.max(310, Math.min(1840, next));
 }
 
 const DEVICE_ID_KEY = 'eps_device_id';

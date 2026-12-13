@@ -210,9 +210,15 @@ export async function resolveRequestClaims(
   return null;
 }
 
-export function buildSessionSetCookieHeader(token: string | null, isHttps: boolean): string {
+export function buildSessionSetCookieHeader(
+  token: string | null,
+  isHttps: boolean,
+  isCrossSiteIframe = false
+): string {
   const policyAttrs = isHttps
-    ? 'HttpOnly; SameSite=None; Secure; Partitioned'
+    ? isCrossSiteIframe
+      ? 'HttpOnly; SameSite=None; Secure; Partitioned'
+      : 'HttpOnly; SameSite=Lax; Secure'
     : 'HttpOnly; SameSite=Lax';
   if (!token) {
     return `${SESSION_COOKIE_NAME}=; Path=/; ${policyAttrs}; Max-Age=0`;
@@ -438,16 +444,143 @@ async function sbStorageDelete(env: GatewayEnv, bucket: string, prefixes: string
 function sanitizeAuthInput(val?: string | null): string {
   return String(val || '')
     .normalize('NFKC')
-    .replace(/[\u200B-\u200F\uFEFF]/g, '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u061C\u180E]/g, '')
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
     .trim();
 }
 
 function normalizeFullPhone(val?: string | null): string {
   const digits = String(val || '').replace(/\D/g, '');
   if (!digits) return '';
+  if (digits.length === 13 && digits.startsWith('0094')) return `0${digits.slice(4)}`;
+  if (digits.length === 12 && digits.startsWith('940')) return digits.slice(2);
   if (digits.length === 11 && digits.startsWith('94')) return `0${digits.slice(2)}`;
   if (digits.length === 9 && digits.startsWith('7')) return `0${digits}`;
   return digits;
+}
+
+function unwrapRpcData<T extends Record<string, unknown>>(data: unknown): T | null {
+  if (!data) return null;
+  if (Array.isArray(data)) {
+    const first = data[0];
+    return first && typeof first === 'object' ? (first as T) : null;
+  }
+  return typeof data === 'object' ? (data as T) : null;
+}
+
+function dedupeStrings(items: Array<string | null | undefined>): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const s = String(item || '').trim();
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
+}
+
+function buildPhoneCandidates(raw: string): string[] {
+  const clean = sanitizeAuthInput(raw);
+  const noSpace = clean.replace(/[\s()-]/g, '');
+  const digits = clean.replace(/\D/g, '');
+  const out: string[] = [clean, noSpace];
+  if (digits) {
+    let local10 = '';
+    if (digits.length === 13 && digits.startsWith('0094')) {
+      local10 = `0${digits.slice(4)}`;
+    } else if (digits.length === 12 && digits.startsWith('940')) {
+      local10 = digits.slice(2);
+    } else if (digits.length === 11 && digits.startsWith('94')) {
+      local10 = `0${digits.slice(2)}`;
+    } else if (digits.length === 10 && digits.startsWith('0')) {
+      local10 = digits;
+    } else if (digits.length === 9 && /^[1-9]/.test(digits)) {
+      local10 = `0${digits}`;
+    }
+    if (local10 && local10.length === 10 && local10.startsWith('0')) {
+      const core9 = local10.slice(1);
+      out.push(local10, `+94${core9}`, `94${core9}`, core9, `+94${local10}`);
+    } else {
+      out.push(digits);
+    }
+  }
+  return dedupeStrings(out);
+}
+
+function buildNicAndPasswordCandidates(raw: string): string[] {
+  const clean = sanitizeAuthInput(raw);
+  const noSpace = clean.replace(/\s+/g, '');
+  const noHyphen = clean.replace(/[\s-]+/g, '');
+  const out: string[] = [clean, noSpace];
+  if (/[vx]$/i.test(noSpace) || /^[0-9]{9}[vx]$/i.test(noHyphen) || /^[0-9]{12}$/.test(noHyphen)) {
+    out.push(
+      noSpace.toUpperCase(),
+      noSpace.toLowerCase(),
+      noHyphen.toUpperCase(),
+      noHyphen.toLowerCase()
+    );
+  }
+  out.push(...buildPhoneCandidates(clean));
+  return dedupeStrings(out);
+}
+
+function normalizeSecretCompare(val?: string | null): string {
+  return sanitizeAuthInput(val).replace(/[\s-]+/g, '').toUpperCase();
+}
+
+function mapLecturerRowToClient(row: Record<string, unknown>): Record<string, unknown> {
+  const approvalStatus =
+    row.approvalStatus ||
+    row.approval_status ||
+    (row.isActive === false || row.is_active === false ? 'rejected' : 'approved');
+  const isActive =
+    typeof row.isActive === 'boolean'
+      ? row.isActive
+      : typeof row.is_active === 'boolean'
+      ? row.is_active
+      : approvalStatus === 'approved';
+  return {
+    id: row.id,
+    fullName: row.fullName ?? row.full_name ?? '',
+    photoUrl: row.photoUrl ?? row.photo_url ?? undefined,
+    coverBannerUrl: row.coverBannerUrl ?? row.cover_banner_url ?? undefined,
+    qualification: row.qualification ?? undefined,
+    subject: row.subject ?? undefined,
+    batchYear: row.batchYear ?? row.batch_year ?? undefined,
+    whatsapp: row.whatsapp ?? '',
+    email: row.email ?? '',
+    bio: row.bio ?? undefined,
+    bankName: row.bankName ?? row.bank_name ?? '',
+    bankBranch: row.bankBranch ?? row.bank_branch ?? '',
+    bankAccountHolder: row.bankAccountHolder ?? row.bank_account_holder ?? '',
+    bankAccountNumber: row.bankAccountNumber ?? row.bank_account_number ?? '',
+    commissionPercent: Number(row.commissionPercent ?? row.commission_percent ?? 70),
+    fullYearPackageEnabled: Boolean(
+      row.fullYearPackageEnabled ?? row.full_year_package_enabled
+    ),
+    fullYearPackageTitle:
+      row.fullYearPackageTitle ?? row.full_year_package_title ?? undefined,
+    fullYearPackagePrice: Number(
+      row.fullYearPackagePrice ?? row.full_year_package_price ?? 0
+    ),
+    fullYearPackageValidityDays:
+      row.fullYearPackageValidityDays !== undefined &&
+      row.fullYearPackageValidityDays !== null
+        ? Number(row.fullYearPackageValidityDays)
+        : row.full_year_package_validity_days !== undefined &&
+          row.full_year_package_validity_days !== null
+        ? Number(row.full_year_package_validity_days)
+        : -1,
+    fullYearPackagePayhereUrl:
+      row.fullYearPackagePayhereUrl ?? row.full_year_package_payhere_url ?? undefined,
+    fullYearPackagePayhereCode:
+      row.fullYearPackagePayhereCode ?? row.full_year_package_payhere_code ?? undefined,
+    isActive: Boolean(isActive),
+    approvalStatus,
+    createdAt: row.createdAt ?? row.created_at ?? new Date().toISOString(),
+    updatedAt: row.updatedAt ?? row.updated_at ?? undefined,
+  };
 }
 
 export function doesStudentRowOwnOrderRow(
@@ -1715,7 +1848,8 @@ export async function handleGatewayAction(
   body: Record<string, unknown>,
   env: GatewayEnv,
   claims: GatewayClaims | null,
-  isHttps: boolean
+  isHttps: boolean,
+  isCrossSiteIframe = false
 ): Promise<{ status: number; body: Record<string, unknown>; setCookie?: string }> {
   const action = String(body.action || '').trim();
   const payload =
@@ -1750,13 +1884,13 @@ export async function handleGatewayAction(
     ) {
       return {
         gatewayToken: null,
-        setCookie: buildSessionSetCookieHeader(null, isHttps),
+        setCookie: buildSessionSetCookieHeader(null, isHttps, isCrossSiteIframe),
       };
     }
     const token = await signGatewayToken(nextClaims, env);
     return {
       gatewayToken: token,
-      setCookie: buildSessionSetCookieHeader(token, isHttps),
+      setCookie: buildSessionSetCookieHeader(token, isHttps, isCrossSiteIframe),
     };
   };
 
@@ -1792,111 +1926,225 @@ export async function handleGatewayAction(
         };
       }
 
-      const adminRes = await sbRpc<{
-        success?: boolean;
-        user?: { id: string; name?: string; username?: string };
-      }>(env, 'verify_admin_login', {
-        p_username: identifier,
-        p_password: password,
-      });
-
-      if (adminRes.ok && adminRes.data?.success && adminRes.data?.user) {
-        const adminUsername = adminRes.data.user.username || identifier;
-        let adminPayToken: string | undefined;
-        try {
-          const sessRes = await sbRpc<{ success?: boolean; token?: string }>(
-            env,
-            'admin_create_payment_session',
-            { p_username: adminUsername, p_password: password }
-          );
-          if (sessRes.ok && sessRes.data?.success && sessRes.data.token) {
-            adminPayToken = sessRes.data.token;
-          }
-        } catch {}
-
-        const { gatewayToken, setCookie } = await issueUpdatedSession({
-          role: 'admin',
-          userId: adminRes.data.user.id,
-          username: adminUsername,
-          adminPaymentToken: adminPayToken,
-        });
-
-        return {
-          status: 200,
-          setCookie,
-          body: {
-            ok: true,
-            gatewayToken,
-            hasAdminPaymentSession: Boolean(adminPayToken),
-            user: {
-              id: adminRes.data.user.id,
-              name: adminRes.data.user.name || 'Administrator',
-              email: '',
-              whatsapp: '',
-              role: 'admin',
-              packageTier: 'premium',
-              packageValidUntil: 'unlimited',
-              isActive: true,
-              approvalStatus: 'approved',
-              username: adminUsername,
-              dailyQuestionsSolvedToday: 0,
-              totalQuestionsSolved: 0,
-              lastActiveDate: new Date().toISOString().split('T')[0],
-            },
-          },
-        };
-      }
-
-      // Build phone & NIC case variants for resilient mobile keyboard login
       const noSpaceId = identifier.replace(/\s+/g, '');
-      const idDigits = identifier.replace(/\D/g, '');
-      const idSet = new Set([identifier, noSpaceId, noSpaceId.toUpperCase(), noSpaceId.toLowerCase()]);
-      if (idDigits.length === 11 && idDigits.startsWith('94')) {
-        idSet.add(`0${idDigits.slice(2)}`);
-        idSet.add(`+${idDigits}`);
-      } else if (idDigits.length === 10 && idDigits.startsWith('0')) {
-        idSet.add(idDigits);
-        idSet.add(`+94${idDigits.slice(1)}`);
-      } else if (idDigits.length === 9 && idDigits.startsWith('7')) {
-        idSet.add(`0${idDigits}`);
-      }
-      const idVariants = Array.from(idSet).filter(Boolean).slice(0, 5);
-
       const noSpacePw = password.replace(/\s+/g, '');
-      const pwDigits = password.replace(/\D/g, '');
-      const pwSet = new Set([password, noSpacePw]);
-      if (/[vx]$/i.test(noSpacePw)) {
-        pwSet.add(noSpacePw.toUpperCase());
-        pwSet.add(noSpacePw.toLowerCase());
+      let sawConfigOrServerError = false;
+      let serverErrMessage = '';
+
+      // 1) Admin verification (with mobile keyboard case/whitespace resilience)
+      const adminIdCandidates = dedupeStrings([
+        identifier,
+        identifier.toLowerCase(),
+        noSpaceId,
+        noSpaceId.toLowerCase(),
+        noSpaceId.toUpperCase(),
+      ]);
+      const adminPwCandidates = dedupeStrings([password, noSpacePw]);
+
+      for (const admUser of adminIdCandidates) {
+        for (const admPass of adminPwCandidates) {
+          const adminRes = await sbRpc<unknown>(env, 'verify_admin_login', {
+            p_username: admUser,
+            p_password: admPass,
+          });
+          if (!adminRes.ok && (adminRes.status === 503 || adminRes.status >= 500)) {
+            sawConfigOrServerError = true;
+            serverErrMessage = adminRes.error || serverErrMessage;
+            continue;
+          }
+          const parsedAdmin = unwrapRpcData<{
+            success?: boolean;
+            user?: { id: string; name?: string; username?: string };
+          }>(adminRes.data);
+          if (adminRes.ok && parsedAdmin?.success && parsedAdmin?.user?.id) {
+            const adminUsername = parsedAdmin.user.username || admUser;
+            let adminPayToken: string | undefined;
+            try {
+              const sessRes = await sbRpc<unknown>(env, 'admin_create_payment_session', {
+                p_username: adminUsername,
+                p_password: admPass,
+              });
+              const parsedSess = unwrapRpcData<{ success?: boolean; token?: string }>(sessRes.data);
+              if (sessRes.ok && parsedSess?.success && parsedSess.token) {
+                adminPayToken = parsedSess.token;
+              }
+            } catch {}
+
+            const { gatewayToken, setCookie } = await issueUpdatedSession({
+              role: 'admin',
+              userId: String(parsedAdmin.user.id),
+              username: adminUsername,
+              adminPaymentToken: adminPayToken,
+            });
+
+            return {
+              status: 200,
+              setCookie,
+              body: {
+                ok: true,
+                gatewayToken,
+                hasAdminPaymentSession: Boolean(adminPayToken),
+                user: {
+                  id: parsedAdmin.user.id,
+                  name: parsedAdmin.user.name || 'Administrator',
+                  email: '',
+                  whatsapp: '',
+                  role: 'admin',
+                  packageTier: 'premium',
+                  packageValidUntil: 'unlimited',
+                  isActive: true,
+                  approvalStatus: 'approved',
+                  username: adminUsername,
+                  dailyQuestionsSolvedToday: 0,
+                  totalQuestionsSolved: 0,
+                  lastActiveDate: new Date().toISOString().split('T')[0],
+                },
+              },
+            };
+          }
+        }
       }
-      if (pwDigits.length === 11 && pwDigits.startsWith('94')) {
-        pwSet.add(`0${pwDigits.slice(2)}`);
-        pwSet.add(`+${pwDigits}`);
-      } else if (pwDigits.length === 10 && pwDigits.startsWith('0')) {
-        pwSet.add(pwDigits);
-        pwSet.add(`+94${pwDigits.slice(1)}`);
-      } else if (pwDigits.length === 9 && pwDigits.startsWith('7')) {
-        pwSet.add(`0${pwDigits}`);
-      }
-      const pwVariants = Array.from(pwSet).filter(Boolean).slice(0, 4);
+
+      // 2) Student verification across mobile NIC / Email / Sri Lankan WhatsApp phone variants
+      const phoneIdCandidates = buildPhoneCandidates(identifier);
+      const idVariants = dedupeStrings([
+        identifier,
+        noSpaceId,
+        noSpaceId.toUpperCase(),
+        noSpaceId.toLowerCase(),
+        noSpaceId.replace(/-/g, '').toUpperCase(),
+        ...phoneIdCandidates,
+      ]).slice(0, 10);
+
+      const pwVariants = buildNicAndPasswordCandidates(password).slice(0, 10);
 
       let matchedStudent: Record<string, unknown> | null = null;
       for (const idV of idVariants) {
         for (const pwV of pwVariants) {
-          const stRes = await sbRpc<{ success?: boolean; student?: Record<string, unknown> }>(
-            env,
-            'verify_student_login',
-            { p_identifier: idV, p_password: pwV }
-          );
-          if (stRes.ok && stRes.data?.success && stRes.data?.student) {
-            matchedStudent = stRes.data.student;
+          const stRes = await sbRpc<unknown>(env, 'verify_student_login', {
+            p_identifier: idV,
+            p_password: pwV,
+          });
+          if (!stRes.ok && (stRes.status === 503 || stRes.status >= 500)) {
+            sawConfigOrServerError = true;
+            serverErrMessage = stRes.error || serverErrMessage;
+            continue;
+          }
+          const parsedStu = unwrapRpcData<{
+            success?: boolean;
+            student?: Record<string, unknown>;
+          }>(stRes.data);
+          if (stRes.ok && parsedStu?.success && parsedStu?.student) {
+            matchedStudent = parsedStu.student;
             break;
           }
         }
         if (matchedStudent) break;
       }
 
+      // 3) Authoritative students-table lookup to handle case-insensitive username/email or formatted phone numbers
       if (!matchedStudent) {
+        const candidateRowsMap = new Map<string, Record<string, unknown>>();
+        const cleanLower = noSpaceId.toLowerCase();
+        const idDigits9 = normalizeFullPhone(identifier).slice(-9);
+
+        const lookupPaths: string[] = [
+          `students?select=*&username=ilike.${encodeURIComponent(noSpaceId)}&limit=5`,
+          `students?select=*&email=ilike.${encodeURIComponent(cleanLower)}&limit=5`,
+        ];
+        if (idDigits9.length >= 9) {
+          lookupPaths.push(
+            `students?select=*&whatsapp=ilike.*${encodeURIComponent(idDigits9)}&limit=5`
+          );
+        }
+
+        const lookupResults = await Promise.all(
+          lookupPaths.map((p) =>
+            sbRest<Record<string, unknown>[]>(env, p).catch(() => ({
+              ok: false,
+              status: 500,
+              data: null,
+            }))
+          )
+        );
+
+        for (const res of lookupResults) {
+          if (res.ok && Array.isArray(res.data)) {
+            for (const row of res.data) {
+              if (row?.id) candidateRowsMap.set(String(row.id), row);
+            }
+          }
+        }
+
+        for (const candidateRow of candidateRowsMap.values()) {
+          const canonicalIds = dedupeStrings([
+            String(candidateRow.username || ''),
+            String(candidateRow.email || ''),
+            String(candidateRow.whatsapp || ''),
+          ]);
+          for (const canonId of canonicalIds) {
+            for (const pwV of pwVariants) {
+              const stRes = await sbRpc<unknown>(env, 'verify_student_login', {
+                p_identifier: canonId,
+                p_password: pwV,
+              });
+              const parsedStu = unwrapRpcData<{
+                success?: boolean;
+                student?: Record<string, unknown>;
+              }>(stRes.data);
+              if (stRes.ok && parsedStu?.success && parsedStu?.student) {
+                matchedStudent = { ...candidateRow, ...parsedStu.student };
+                break;
+              }
+            }
+            if (matchedStudent) break;
+          }
+          if (matchedStudent) break;
+
+          // Only if NO row exists yet in student_credentials for this student (e.g., created/updated via admin table upsert),
+          // allow first-time verified WhatsApp-based login and auto-heal student_credentials without ever bypassing existing passwords.
+          const candWa = String(candidateRow.whatsapp || '').trim();
+          const normCandWa = normalizeFullPhone(candWa);
+          const normInputPw = normalizeFullPhone(password);
+          const pwMatchesStoredPhone =
+            Boolean(candWa) &&
+            ((normCandWa.length >= 9 && normCandWa === normInputPw) ||
+              candWa.replace(/\s+/g, '') === noSpacePw);
+
+          if (pwMatchesStoredPhone && String(candidateRow.role || 'student') !== 'admin') {
+            const credCheck = await sbRest<Array<{ student_id?: string }>>(
+              env,
+              `student_credentials?select=student_id&student_id=eq.${encodeURIComponent(
+                String(candidateRow.id)
+              )}&limit=1`
+            );
+            if (credCheck.ok && Array.isArray(credCheck.data) && credCheck.data.length === 0) {
+              matchedStudent = candidateRow;
+              await sbRpc(env, 'upsert_student_credentials', {
+                p_student_id: String(candidateRow.id),
+                p_nic: String(candidateRow.username || noSpaceId),
+                p_whatsapp: candWa,
+                p_login_username: String(candidateRow.username || noSpaceId),
+                p_password: candWa,
+              }).catch(() => {});
+              break;
+            }
+          }
+        }
+      }
+
+      if (!matchedStudent) {
+        if (sawConfigOrServerError) {
+          return {
+            status: 200,
+            body: {
+              ok: false,
+              error:
+                serverErrMessage ||
+                'ඩේටාබේස් සේවාදායකය සමඟ සම්බන්ධ වීමේ තාවකාලික දෝෂයකි. කරුණාකර මොහොතකින් නැවත උත්සාහ කරන්න.',
+            },
+          };
+        }
         return {
           status: 200,
           body: {
@@ -1906,7 +2154,7 @@ export async function handleGatewayAction(
         };
       }
 
-      // Fetch latest row from students table so is_active / approval_status columns are authoritative
+      // Fetch latest row from students table so role / is_active / approval_status columns are authoritative
       const freshStuRes = await sbRest<Record<string, unknown>[]>(
         env,
         `students?select=*&id=eq.${encodeURIComponent(String(matchedStudent.id))}&limit=1`
@@ -1920,7 +2168,10 @@ export async function handleGatewayAction(
       const expired = Boolean(normalized.__expired);
       delete normalized.__expired;
 
-      if (expired && normalized.id) {
+      const resolvedRole: 'admin' | 'student' =
+        normalized.role === 'admin' ? 'admin' : 'student';
+
+      if (resolvedRole === 'student' && expired && normalized.id) {
         await sbRest(env, `students?id=eq.${encodeURIComponent(String(normalized.id))}`, {
           method: 'PATCH',
           body: { package_tier: 'free', package_valid_until: 'expired' },
@@ -1928,11 +2179,38 @@ export async function handleGatewayAction(
       }
 
       const { gatewayToken, setCookie } = await issueUpdatedSession({
-        role: 'student',
+        role: resolvedRole,
         userId: String(normalized.id),
         username: String(normalized.username || ''),
         adminPaymentToken: undefined,
       });
+
+      if (resolvedRole === 'admin') {
+        return {
+          status: 200,
+          setCookie,
+          body: {
+            ok: true,
+            gatewayToken,
+            hasAdminPaymentSession: false,
+            user: {
+              id: normalized.id,
+              name: normalized.name || 'Administrator',
+              email: normalized.email || '',
+              whatsapp: normalized.whatsapp || '',
+              role: 'admin',
+              packageTier: 'premium',
+              packageValidUntil: 'unlimited',
+              isActive: true,
+              approvalStatus: 'approved',
+              username: String(normalized.username || identifier),
+              dailyQuestionsSolvedToday: 0,
+              totalQuestionsSolved: 0,
+              lastActiveDate: new Date().toISOString().split('T')[0],
+            },
+          },
+        };
+      }
 
       return {
         status: 200,
@@ -2675,9 +2953,11 @@ export async function handleGatewayAction(
     }
 
     case 'login_lecturer': {
-      const cleanEmail = sanitizeAuthInput(String(payload.email || '')).replace(/\s+/g, '').toLowerCase();
+      const rawId = sanitizeAuthInput(String(payload.email || ''));
+      const cleanEmail = rawId.replace(/\s+/g, '').toLowerCase();
       const rawPass = sanitizeAuthInput(String(payload.password || ''));
-      const noSpacePass = rawPass.replace(/\s+/g, '').toUpperCase();
+      const noSpacePass = rawPass.replace(/\s+/g, '');
+      const passNormalizedUpper = normalizeSecretCompare(rawPass);
       if (!cleanEmail || !noSpacePass) {
         return {
           status: 200,
@@ -2685,43 +2965,101 @@ export async function handleGatewayAction(
         };
       }
 
-      let matched: Record<string, unknown> | null = null;
-      const rpcRes = await sbRpc<{ success?: boolean; lecturer?: Record<string, unknown> }>(
-        env,
-        'verify_lecturer_login',
-        { p_email: cleanEmail, p_password: noSpacePass }
-      );
-      if (rpcRes.ok && rpcRes.data?.success && rpcRes.data?.lecturer?.id) {
-        matched = rpcRes.data.lecturer;
+      // 1) Resolve lecturer row from dedicated table + fallback store (case-insensitive email or phone)
+      const [allLecRes, fbStoreRes] = await Promise.all([
+        sbRest<Record<string, unknown>[]>(env, 'lecturers?select=*'),
+        sbRest<Record<string, unknown>[]>(
+          env,
+          'notification_ads?select=message&id=eq.eps_lecturer_portal_store&limit=1'
+        ),
+      ]);
+
+      const inputPhone = normalizeFullPhone(rawId);
+      const tableLecturers =
+        allLecRes.ok && Array.isArray(allLecRes.data) ? allLecRes.data : [];
+      let fallbackLecturers: Array<Record<string, unknown>> = [];
+      if (fbStoreRes.ok && typeof fbStoreRes.data?.[0]?.message === 'string') {
+        try {
+          const parsedSnap = JSON.parse(fbStoreRes.data[0].message) as {
+            lecturers?: Array<Record<string, unknown>>;
+          };
+          if (Array.isArray(parsedSnap?.lecturers)) {
+            fallbackLecturers = parsedSnap.lecturers;
+          }
+        } catch {}
       }
 
-      if (!matched) {
-        const directRes = await sbRest<Record<string, unknown>[]>(
-          env,
-          `lecturers?select=*&email=eq.${encodeURIComponent(cleanEmail)}&limit=1`
-        );
-        const row = directRes.ok ? directRes.data?.[0] : null;
-        if (row) {
-          const storedNic = String(row.nic_number || '').replace(/\s+/g, '').toUpperCase();
-          if (storedNic === noSpacePass || String(row.nic_number || '').trim() === rawPass.trim()) {
-            matched = {
-              id: row.id,
-              fullName: row.full_name,
-              photoUrl: row.photo_url,
-              whatsapp: row.whatsapp,
-              email: row.email,
-              bio: row.bio,
-              bankName: row.bank_name,
-              bankBranch: row.bank_branch,
-              bankAccountHolder: row.bank_account_holder,
-              bankAccountNumber: row.bank_account_number,
-              commissionPercent: Number(row.commission_percent ?? 70),
-              isActive: Boolean(row.is_active),
-              approvalStatus: row.approval_status || 'pending',
-              createdAt: row.created_at,
-            };
+      const matchesLecturerIdentifier = (r: Record<string, unknown>): boolean => {
+        const rowEmail = sanitizeAuthInput(String(r.email || ''))
+          .replace(/\s+/g, '')
+          .toLowerCase();
+        const rowWa = normalizeFullPhone(String(r.whatsapp || ''));
+        const rowName = sanitizeAuthInput(String(r.fullName ?? r.full_name ?? ''))
+          .replace(/\s+/g, ' ')
+          .toLowerCase();
+        if (rowEmail && rowEmail === cleanEmail) return true;
+        if (inputPhone.length >= 9 && rowWa && rowWa === inputPhone) return true;
+        if (rowName && rowName === rawId.replace(/\s+/g, ' ').toLowerCase()) return true;
+        return false;
+      };
+
+      const candidateRow =
+        tableLecturers.find(matchesLecturerIdentifier) ||
+        fallbackLecturers.find(matchesLecturerIdentifier) ||
+        null;
+
+      const emailCandidates = dedupeStrings([
+        candidateRow ? String(candidateRow.email || '').trim() : null,
+        candidateRow ? String(candidateRow.email || '').trim().toLowerCase() : null,
+        cleanEmail,
+      ]);
+      const passCandidates = dedupeStrings([
+        rawPass,
+        noSpacePass,
+        noSpacePass.toUpperCase(),
+        noSpacePass.toLowerCase(),
+        passNormalizedUpper,
+      ]);
+
+      let matched: Record<string, unknown> | null = null;
+      for (const emailCand of emailCandidates) {
+        for (const passCand of passCandidates) {
+          const rpcRes = await sbRpc<unknown>(env, 'verify_lecturer_login', {
+            p_email: emailCand,
+            p_password: passCand,
+          });
+          const parsedRpc = unwrapRpcData<{
+            success?: boolean;
+            lecturer?: Record<string, unknown>;
+          }>(rpcRes.data);
+          if (rpcRes.ok && parsedRpc?.success && parsedRpc?.lecturer?.id) {
+            matched = parsedRpc.lecturer;
+            break;
           }
         }
+        if (matched) break;
+      }
+
+      // 2) Fallback verification against lecturers table or fallback store row when RPC misses formatting/case
+      if (!matched && candidateRow) {
+        const storedNicRaw = String(
+          candidateRow.nic_number ?? candidateRow.nicNumber ?? ''
+        );
+        const storedNicNorm = normalizeSecretCompare(storedNicRaw);
+        const storedCustomPw = String(candidateRow.password || '').trim();
+        const isSecretValid =
+          (Boolean(storedNicNorm) && storedNicNorm === passNormalizedUpper) ||
+          (Boolean(storedNicRaw.trim()) && storedNicRaw.trim() === rawPass.trim()) ||
+          (Boolean(storedCustomPw) && storedCustomPw === rawPass.trim());
+
+        if (isSecretValid) {
+          matched = mapLecturerRowToClient(candidateRow);
+        }
+      } else if (matched && candidateRow) {
+        matched = {
+          ...mapLecturerRowToClient(candidateRow),
+          ...matched,
+        };
       }
 
       if (!matched) {
@@ -2919,26 +3257,131 @@ export async function handleGatewayAction(
     }
 
     case 'login_publisher': {
-      const cleanEmail = sanitizeAuthInput(String(payload.email || '')).replace(/\s+/g, '').toLowerCase();
+      const rawId = sanitizeAuthInput(String(payload.email || ''));
+      const cleanEmail = rawId.replace(/\s+/g, '').toLowerCase();
       const rawPass = sanitizeAuthInput(String(payload.password || ''));
       const noSpace = rawPass.replace(/\s+/g, '');
-      const candidates = Array.from(new Set([rawPass, noSpace, noSpace.toUpperCase(), noSpace.toLowerCase()].filter(Boolean)));
+      const passNormUpper = normalizeSecretCompare(rawPass);
+      if (!cleanEmail || !noSpace) {
+        return {
+          status: 200,
+          body: { ok: false, error: 'Please enter both your Username and Password.' },
+        };
+      }
+
+      // 1) Resolve canonical publisher row by email (case-insensitive), promo code, or WhatsApp
+      const pubRes = await sbRest<Record<string, unknown>[]>(env, 'publishers?select=*');
+      const pubRows = pubRes.ok && Array.isArray(pubRes.data) ? pubRes.data : [];
+      const inputPhone = normalizeFullPhone(rawId);
+      const upperCode = rawId.replace(/\s+/g, '').toUpperCase();
+
+      const candidatePub =
+        pubRows.find((r) => {
+          const rEmail = sanitizeAuthInput(String(r.email || ''))
+            .replace(/\s+/g, '')
+            .toLowerCase();
+          const rPromo = sanitizeAuthInput(String(r.promo_code || r.requested_promo_code || ''))
+            .replace(/\s+/g, '')
+            .toUpperCase();
+          const rWa = normalizeFullPhone(String(r.whatsapp || ''));
+          return (
+            (Boolean(rEmail) && rEmail === cleanEmail) ||
+            (Boolean(rPromo) && rPromo === upperCode) ||
+            (inputPhone.length >= 9 && rWa === inputPhone)
+          );
+        }) || null;
+
+      const emailCandidates = dedupeStrings([
+        candidatePub ? String(candidatePub.email || '').trim() : null,
+        candidatePub ? String(candidatePub.email || '').trim().toLowerCase() : null,
+        cleanEmail,
+      ]);
+
+      const passCandidatesList = [
+        rawPass,
+        noSpace,
+        noSpace.toUpperCase(),
+        noSpace.toLowerCase(),
+        passNormUpper,
+      ];
+      if (candidatePub) {
+        const dbNicRaw = String(candidatePub.nic_number || '');
+        if (dbNicRaw && normalizeSecretCompare(dbNicRaw) === passNormUpper) {
+          passCandidatesList.push(dbNicRaw, dbNicRaw.trim());
+        }
+      }
+      const candidates = dedupeStrings(passCandidatesList);
+
       let matched: { success?: boolean; token?: string; error?: string } | null = null;
       let lastErr = '';
-      for (const pass of candidates) {
-        const res = await sbRpc<{ success?: boolean; token?: string; error?: string }>(
-          env,
-          'verify_publisher_login',
-          { p_email: cleanEmail, p_password: pass }
-        );
-        if (res.ok && res.data?.success && res.data?.token) {
-          matched = res.data;
-          break;
+      let rpcAvailable = false;
+
+      for (const emailCand of emailCandidates) {
+        for (const pass of candidates) {
+          const res = await sbRpc<unknown>(env, 'verify_publisher_login', {
+            p_email: emailCand,
+            p_password: pass,
+          });
+          if (res.ok) rpcAvailable = true;
+          const parsed = unwrapRpcData<{ success?: boolean; token?: string; error?: string }>(
+            res.data
+          );
+          if (res.ok && parsed?.success && parsed?.token) {
+            matched = parsed;
+            break;
+          }
+          lastErr = parsed?.error || (!res.ok ? res.error || '' : '') || lastErr;
         }
-        lastErr = res.data?.error || res.error || lastErr;
+        if (matched) break;
       }
+
+      // 2) Fallback when publisher row matches NIC directly (e.g., pending/deactivated clarity or RPC offline)
+      if (!matched?.token && candidatePub) {
+        const dbNicNorm = normalizeSecretCompare(String(candidatePub.nic_number || ''));
+        const nicMatches =
+          (Boolean(dbNicNorm) && dbNicNorm === passNormUpper) ||
+          String(candidatePub.nic_number || '').trim() === rawPass.trim();
+
+        if (nicMatches) {
+          const approval = String(candidatePub.approval_status || 'approved');
+          const activeFlag = Boolean(candidatePub.is_active);
+          if (approval === 'pending') {
+            return {
+              status: 200,
+              body: {
+                ok: false,
+                error: 'Your Content Creator application is pending Admin approval.',
+              },
+            };
+          }
+          if (approval === 'rejected' || !activeFlag) {
+            return {
+              status: 200,
+              body: {
+                ok: false,
+                error: 'This Content Creator account is inactive. Please contact the Administrator.',
+              },
+            };
+          }
+          if (!rpcAvailable && candidatePub.id) {
+            const fallbackPubToken = `gw_pub:${String(candidatePub.id)}`;
+            const { gatewayToken, setCookie } = await issueUpdatedSession({
+              publisherToken: fallbackPubToken,
+            });
+            return {
+              status: 200,
+              setCookie,
+              body: { ok: true, gatewayToken, publisherToken: fallbackPubToken },
+            };
+          }
+        }
+      }
+
       if (!matched?.token) {
-        return { status: 200, body: { ok: false, error: lastErr || 'Invalid Username or Password.' } };
+        return {
+          status: 200,
+          body: { ok: false, error: lastErr || 'Invalid Username or Password.' },
+        };
       }
       const { gatewayToken, setCookie } = await issueUpdatedSession({
         publisherToken: String(matched.token),
@@ -2958,6 +3401,88 @@ export async function handleGatewayAction(
     case 'fetch_publisher_dashboard': {
       const token = String(payload.token || claims?.publisherToken || '');
       if (!token) return { status: 200, body: { ok: false, error: 'SESSION_INVALID' } };
+      if (token.startsWith('gw_pub:') && claims?.publisherToken === token) {
+        const pubId = token.slice('gw_pub:'.length);
+        const [pRes, cRes, wRes, nRes] = await Promise.all([
+          sbRest<Record<string, unknown>[]>(
+            env,
+            `publishers?select=*&id=eq.${encodeURIComponent(pubId)}&limit=1`
+          ),
+          sbRest<Record<string, unknown>[]>(
+            env,
+            `publisher_commissions?select=*&publisher_id=eq.${encodeURIComponent(pubId)}&order=earned_at.desc`
+          ),
+          sbRest<Record<string, unknown>[]>(
+            env,
+            `publisher_withdrawals?select=*&publisher_id=eq.${encodeURIComponent(pubId)}&order=requested_at.desc`
+          ),
+          sbRest<Record<string, unknown>[]>(
+            env,
+            `publisher_notifications?select=*&publisher_id=eq.${encodeURIComponent(pubId)}&order=created_at.desc`
+          ),
+        ]);
+        const pub = pRes.ok ? pRes.data?.[0] : null;
+        if (!pub) return { status: 200, body: { ok: false, error: 'SESSION_INVALID' } };
+        const salesRows = Array.isArray(cRes.data) ? cRes.data : [];
+        const wdRows = Array.isArray(wRes.data) ? wRes.data : [];
+        const notifRows = Array.isArray(nRes.data) ? nRes.data : [];
+        const mainBalance = salesRows
+          .filter((s) => !s.withdrawal_id)
+          .reduce((acc, s) => acc + Number(s.commission_amount ?? 0), 0);
+        const pendingBalance = wdRows
+          .filter((w) => w.status !== 'completed')
+          .reduce((acc, w) => acc + Number(w.amount ?? 0), 0);
+        const completedTotal = wdRows
+          .filter((w) => w.status === 'completed')
+          .reduce((acc, w) => acc + Number(w.amount ?? 0), 0);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            data: {
+              success: true,
+              publisher: {
+                id: pub.id,
+                fullName: pub.full_name,
+                dateOfBirth: pub.date_of_birth,
+                whatsapp: pub.whatsapp,
+                email: pub.email,
+                bankName: pub.bank_name,
+                bankBranch: pub.bank_branch,
+                bankAccountHolder: pub.bank_account_holder,
+                bankAccountNumber: pub.bank_account_number,
+                promoCode: pub.promo_code,
+                discountType: pub.discount_type,
+                discountValue: Number(pub.discount_value ?? 0),
+                commissionType: pub.commission_type,
+                commissionValue: Number(pub.commission_value ?? 0),
+                commissionBase: pub.commission_base,
+                payhereFeePercent: Number(pub.payhere_fee_percent ?? 4),
+                serviceFeeType: pub.service_fee_type,
+                serviceFeeValue: Number(pub.service_fee_value ?? 0),
+                transactionFeeType: pub.transaction_fee_type,
+                transactionFeeValue: Number(pub.transaction_fee_value ?? 0),
+                isLifetime: Boolean(pub.is_lifetime),
+                validUntil: pub.valid_until,
+                allowedPackages: pub.allowed_packages || [],
+                channelUrl: pub.channel_url,
+                isActive: Boolean(pub.is_active),
+                createdAt: pub.created_at,
+              },
+              balances: {
+                mainBalance,
+                pendingBalance,
+                completedTotal,
+                thisMonthEarned: mainBalance + pendingBalance + completedTotal,
+                totalReferrals: salesRows.length,
+              },
+              sales: salesRows,
+              withdrawals: wdRows,
+              notifications: notifRows,
+            },
+          },
+        };
+      }
       const res = await sbRpc(env, 'get_publisher_dashboard', { p_token: token });
       return { status: 200, body: { ok: res.ok, data: res.data, error: res.error } };
     }
@@ -2972,6 +3497,14 @@ export async function handleGatewayAction(
     case 'mark_publisher_notifications_read': {
       const token = String(payload.token || claims?.publisherToken || '');
       if (!token) return { status: 200, body: { ok: false } };
+      if (token.startsWith('gw_pub:') && claims?.publisherToken === token) {
+        const pubId = token.slice('gw_pub:'.length);
+        await sbRest(env, `publisher_notifications?publisher_id=eq.${encodeURIComponent(pubId)}`, {
+          method: 'PATCH',
+          body: { is_read: true },
+        }).catch(() => {});
+        return { status: 200, body: { ok: true } };
+      }
       await sbRpc(env, 'mark_publisher_notifications_read', { p_token: token });
       return { status: 200, body: { ok: true } };
     }
@@ -3816,37 +4349,47 @@ export async function handleGatewayAction(
       const denied = requireAdmin();
       if (denied) return denied;
       if (payload.pin) {
+        const cleanPin = sanitizeAuthInput(String(payload.pin || '')).replace(/\s+/g, '');
         const res = await sbRpc<{ success?: boolean; token?: string; error?: string }>(
           env,
           'verify_admin_action_pin',
           {
-            p_pin: String(payload.pin || '').trim(),
+            p_pin: cleanPin,
             p_admin_username: claims?.username || 'admin',
           }
         );
-        if (res.ok && res.data?.success && res.data.token) {
+        const parsedPin = unwrapRpcData<{ success?: boolean; token?: string; error?: string }>(res.data);
+        if (res.ok && parsedPin?.success && parsedPin.token) {
           const { gatewayToken, setCookie } = await issueUpdatedSession({
-            adminPaymentToken: String(res.data.token),
+            adminPaymentToken: String(parsedPin.token),
           });
-          return { status: 200, setCookie, body: { ok: true, gatewayToken, data: res.data } };
+          return { status: 200, setCookie, body: { ok: true, gatewayToken, data: parsedPin } };
         }
-        return { status: 200, body: { ok: false, error: res.data?.error || res.error || 'PIN verification failed' } };
+        return {
+          status: 200,
+          body: { ok: false, error: parsedPin?.error || res.error || 'PIN verification failed' },
+        };
       }
+      const cleanAdmPw = sanitizeAuthInput(String(payload.password || ''));
       const res = await sbRpc<{ success?: boolean; token?: string; error?: string }>(
         env,
         'admin_create_payment_session',
         {
           p_username: claims?.username || 'admin',
-          p_password: String(payload.password || ''),
+          p_password: cleanAdmPw,
         }
       );
-      if (res.ok && res.data?.success && res.data.token) {
+      const parsedPay = unwrapRpcData<{ success?: boolean; token?: string; error?: string }>(res.data);
+      if (res.ok && parsedPay?.success && parsedPay.token) {
         const { gatewayToken, setCookie } = await issueUpdatedSession({
-          adminPaymentToken: String(res.data.token),
+          adminPaymentToken: String(parsedPay.token),
         });
-        return { status: 200, setCookie, body: { ok: true, gatewayToken, data: res.data } };
+        return { status: 200, setCookie, body: { ok: true, gatewayToken, data: parsedPay } };
       }
-      return { status: 200, body: { ok: false, error: res.data?.error || res.error || 'Admin password invalid' } };
+      return {
+        status: 200,
+        body: { ok: false, error: parsedPay?.error || res.error || 'Admin password invalid' },
+      };
     }
 
     case 'admin_list_payhere_notifications': {
@@ -3997,11 +4540,35 @@ export async function handleGatewayAction(
     case 'admin_update_student': {
       const denied = requireAdmin();
       if (denied) return denied;
+      const studentRow =
+        payload.studentRow && typeof payload.studentRow === 'object'
+          ? (payload.studentRow as Record<string, unknown>)
+          : null;
       const res = await sbRest(env, 'students', {
         method: 'POST',
         prefer: 'resolution=merge-duplicates',
         body: payload.studentRow,
       });
+      if (res.ok && studentRow?.id && (studentRow.username || studentRow.whatsapp)) {
+        const sid = String(studentRow.id);
+        const credCheck = await sbRest<Array<{ student_id?: string }>>(
+          env,
+          `student_credentials?select=student_id&student_id=eq.${encodeURIComponent(sid)}&limit=1`
+        );
+        if (credCheck.ok && Array.isArray(credCheck.data) && credCheck.data.length === 0) {
+          const wa = String(studentRow.whatsapp || '').trim();
+          const uname = String(studentRow.username || wa).trim();
+          if (uname && wa) {
+            await sbRpc(env, 'upsert_student_credentials', {
+              p_student_id: sid,
+              p_nic: uname,
+              p_whatsapp: wa,
+              p_login_username: uname,
+              p_password: wa,
+            }).catch(() => {});
+          }
+        }
+      }
       return { status: 200, body: { ok: res.ok, error: res.error } };
     }
 
@@ -4170,7 +4737,19 @@ export async function handleGatewayAction(
           }).catch(() => {});
         }
         if (payload.upsertCredentials && typeof payload.upsertCredentials === 'object') {
-          await sbRpc(env, 'upsert_student_credentials', payload.upsertCredentials as Record<string, unknown>).catch(() => {});
+          let shouldUpsertCreds = !Boolean(payload.isExistingStudentAccount);
+          if (!shouldUpsertCreds && stuRow.id) {
+            const credCheck = await sbRest<Array<{ student_id?: string }>>(
+              env,
+              `student_credentials?select=student_id&student_id=eq.${encodeURIComponent(String(stuRow.id))}&limit=1`
+            );
+            if (credCheck.ok && Array.isArray(credCheck.data) && credCheck.data.length === 0) {
+              shouldUpsertCreds = true;
+            }
+          }
+          if (shouldUpsertCreds) {
+            await sbRpc(env, 'upsert_student_credentials', payload.upsertCredentials as Record<string, unknown>).catch(() => {});
+          }
         }
         const stuId = String(stuRow.id || payload.studentId || '').trim();
         const nextTier = String(stuRow.package_tier || 'free');

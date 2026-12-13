@@ -340,12 +340,41 @@ export const QuestionsPractice: React.FC = () => {
   };
 
   const speakKoreanText = (text: string, rate = 0.85) => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'ko-KR';
-      utterance.rate = rate;
-      window.speechSynthesis.speak(utterance);
+    const clean = text.trim().slice(0, 220);
+    if (!clean) return;
+
+    const fallbackSpeech = () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          window.speechSynthesis.cancel();
+          window.setTimeout(() => {
+            try {
+              const utterance = new SpeechSynthesisUtterance(clean);
+              utterance.lang = 'ko-KR';
+              utterance.rate = rate;
+              window.speechSynthesis.speak(utterance);
+            } catch {
+              // ignore
+            }
+          }, 60);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    try {
+      stopOngoingAudio();
+      const audio = new Audio(`/api/dictionary/tts?lang=ko&text=${encodeURIComponent(clean)}`);
+      audio.playbackRate = rate < 0.78 ? 0.82 : 1.0;
+      audioPlayerRef.current = audio;
+      audio.onerror = () => fallbackSpeech();
+      const playPromise = audio.play();
+      if (playPromise) {
+        playPromise.catch(() => fallbackSpeech());
+      }
+    } catch {
+      fallbackSpeech();
     }
   };
 

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { openSafeExternalLink } from '../utils/imageUtils';
+import { sanitizeMobileAuthInput, sanitizeMobilePasswordInput } from '../utils/persistentSession';
 import {
   extractPayIdFromUrl,
   matchPayHereLinksForCheckout,
@@ -519,13 +520,15 @@ export const PackagePurchaseModal: React.FC = () => {
   const handleQuickExistingLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
-    if (!loginIdentifier.trim() || !loginPassword) {
+    const cleanId = sanitizeMobileAuthInput(loginIdentifier);
+    const cleanPw = sanitizeMobilePasswordInput(loginPassword);
+    if (!cleanId || !cleanPw) {
       setLoginError('කරුණාකර Username සහ Password ඇතුළත් කරන්න.');
       return;
     }
 
     setIsLoggingIn(true);
-    const res = await login(loginIdentifier, loginPassword);
+    const res = await login(cleanId, cleanPw);
     setIsLoggingIn(false);
 
     if (!res.success) {
@@ -1441,6 +1444,7 @@ export const PackagePurchaseModal: React.FC = () => {
                           type="text"
                           autoComplete="username"
                           autoCapitalize="none"
+                          autoCorrect="off"
                           spellCheck={false}
                           required
                           value={loginIdentifier}
@@ -1457,6 +1461,9 @@ export const PackagePurchaseModal: React.FC = () => {
                             name="password"
                             type={showLoginPassword ? 'text' : 'password'}
                             autoComplete="current-password"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
                             required
                             value={loginPassword}
                             onChange={(e) => setLoginPassword(e.target.value)}

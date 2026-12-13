@@ -1022,36 +1022,39 @@ export function attachDictionaryServer(app: express.Application) {
       return;
     }
 
-    try {
-      const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${ttsLang}&client=tw-ob&ttsspeed=1&q=${encodeURIComponent(
-        rawText
-      )}`;
-      const upstream = await fetch(ttsUrl, {
-        headers: {
-          'User-Agent': BROWSER_UA,
-          Referer: 'https://translate.google.com/',
-        },
-        signal: AbortSignal.timeout(7000),
-      });
+    const clients = ['tw-ob', 'gtx'];
+    for (const client of clients) {
+      try {
+        const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&tl=${ttsLang}&client=${client}&ttsspeed=0.95&q=${encodeURIComponent(
+          rawText
+        )}`;
+        const upstream = await fetch(ttsUrl, {
+          headers: {
+            'User-Agent': BROWSER_UA,
+            Referer: 'https://translate.google.com/',
+          },
+          signal: AbortSignal.timeout(7000),
+        });
 
-      if (!upstream.ok) {
-        res.status(502).send('Audio unavailable');
+        if (!upstream.ok) {
+          continue;
+        }
+
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        if (buf.length < 100) {
+          continue;
+        }
+
+        setCached(ttsCache, cacheKey, buf, MAX_TTS_CACHE, TTS_CACHE_TTL_MS);
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', buf.length);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        res.send(buf);
         return;
+      } catch {
+        // try next TTS client
       }
-
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.length < 100) {
-        res.status(502).send('Audio unavailable');
-        return;
-      }
-
-      setCached(ttsCache, cacheKey, buf, MAX_TTS_CACHE, TTS_CACHE_TTL_MS);
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Content-Length', buf.length);
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(buf);
-    } catch {
-      res.status(502).send('Audio unavailable');
     }
+    res.status(502).send('Audio unavailable');
   });
 }

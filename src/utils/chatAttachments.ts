@@ -187,18 +187,111 @@ export function getAttachmentDownloadHref(src: string, fileName?: string): strin
   return src;
 }
 
-export function formatWhatsAppDirectUrl(rawPhone: string, prefillMessage: string): string {
+export function normalizeSriLankanWhatsAppPhone(rawPhone: string): string {
   const digits = (rawPhone || '').replace(/\D/g, '');
-  let normalized = digits;
   if (digits.startsWith('0') && digits.length === 10) {
-    normalized = `94${digits.slice(1)}`;
-  } else if (digits.length === 9 && digits.startsWith('7')) {
-    normalized = `94${digits}`;
-  } else if (!digits.startsWith('94') && digits.length > 0 && digits.length <= 10) {
-    normalized = digits;
+    return `94${digits.slice(1)}`;
   }
+  if (digits.length === 9 && digits.startsWith('7')) {
+    return `94${digits}`;
+  }
+  return digits;
+}
+
+export function formatWhatsAppWebUrl(rawPhone: string, prefillMessage: string): string {
+  const normalized = normalizeSriLankanWhatsAppPhone(rawPhone);
   const encodedMsg = encodeURIComponent(prefillMessage);
   return normalized
     ? `https://wa.me/${normalized}?text=${encodedMsg}`
     : `https://wa.me/?text=${encodedMsg}`;
+}
+
+export function formatWhatsAppDirectUrl(rawPhone: string, prefillMessage: string): string {
+  const normalized = normalizeSriLankanWhatsAppPhone(rawPhone);
+  const encodedMsg = encodeURIComponent(prefillMessage);
+  const webFallbackUrl = formatWhatsAppWebUrl(rawPhone, prefillMessage);
+
+  if (typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent || '';
+    const params = normalized
+      ? `phone=${encodeURIComponent(normalized)}&text=${encodedMsg}`
+      : `text=${encodedMsg}`;
+
+    // Target official WhatsApp Business Android package (com.whatsapp.w4b) with automatic wa.me fallback
+    if (/android/i.test(ua)) {
+      return `intent://send?${params}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(
+        webFallbackUrl
+      )};end`;
+    }
+
+    // Target WhatsApp Business iOS URL scheme
+    if (/iphone|ipad|ipod/i.test(ua)) {
+      return `whatsapp-smb://send?${params}`;
+    }
+  }
+
+  return webFallbackUrl;
+}
+
+export function openWhatsAppBusinessDirect(
+  rawPhone: string,
+  prefillMessage: string,
+  event?: { preventDefault?: () => void }
+): void {
+  const webFallbackUrl = formatWhatsAppWebUrl(rawPhone, prefillMessage);
+  const normalized = normalizeSriLankanWhatsAppPhone(rawPhone);
+  const encodedMsg = encodeURIComponent(prefillMessage);
+  const params = normalized
+    ? `phone=${encodeURIComponent(normalized)}&text=${encodedMsg}`
+    : `text=${encodedMsg}`;
+
+  if (typeof navigator !== 'undefined' && typeof window !== 'undefined') {
+    const ua = navigator.userAgent || '';
+
+    if (/android/i.test(ua)) {
+      event?.preventDefault?.();
+      const intentUrl = `intent://send?${params}#Intent;scheme=whatsapp;package=com.whatsapp.w4b;S.browser_fallback_url=${encodeURIComponent(
+        webFallbackUrl
+      )};end`;
+      window.location.assign(intentUrl);
+      return;
+    }
+
+    if (/iphone|ipad|ipod/i.test(ua)) {
+      event?.preventDefault?.();
+      const smbUrl = `whatsapp-smb://send?${params}`;
+      let didLeavePage = false;
+      const onVisibilityOrHide = () => {
+        if (document.visibilityState === 'hidden') didLeavePage = true;
+      };
+      document.addEventListener('visibilitychange', onVisibilityOrHide);
+      window.addEventListener('pagehide', onVisibilityOrHide, { once: true });
+
+      window.location.assign(smbUrl);
+
+      window.setTimeout(() => {
+        document.removeEventListener('visibilitychange', onVisibilityOrHide);
+        if (!didLeavePage && document.visibilityState === 'visible') {
+          window.location.assign(webFallbackUrl);
+        }
+      }, 1350);
+      return;
+    }
+  }
+
+  // Desktop fallback: if triggered from a button (not an <a> tag), open wa.me in a new tab
+  if (!event) {
+    try {
+      const a = document.createElement('a');
+      a.href = webFallbackUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      // ignore
+    }
+  }
 }

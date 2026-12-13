@@ -9,6 +9,7 @@ import {
 } from '../types';
 import { PublisherEarningsChart } from './PublisherEarningsChart';
 import { downloadPublisherPaySheetPdf } from '../utils/publisherPdf';
+import { sanitizeMobileAuthInput, sanitizeMobilePasswordInput } from '../utils/persistentSession';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -333,12 +334,14 @@ export const PublisherPortalPage: React.FC = () => {
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
-    if (!emailInput.trim() || !nicInput.trim()) {
+    const cleanUser = sanitizeMobileAuthInput(emailInput);
+    const cleanPass = sanitizeMobilePasswordInput(nicInput);
+    if (!cleanUser || !cleanPass) {
       setLoginError('Please enter both your Username and Password.');
       return;
     }
     setIsLoggingIn(true);
-    const res = await loginPublisher(emailInput, nicInput);
+    const res = await loginPublisher(cleanUser, cleanPass);
     setIsLoggingIn(false);
     if (!res.success) {
       setLoginError(res.error || 'Invalid login credentials.');
@@ -436,6 +439,7 @@ export const PublisherPortalPage: React.FC = () => {
                     autoComplete="username"
                     autoCapitalize="none"
                     autoCorrect="off"
+                    spellCheck={false}
                     value={emailInput}
                     onChange={(e) => setEmailInput(e.target.value)}
                     placeholder="Username"
@@ -458,6 +462,7 @@ export const PublisherPortalPage: React.FC = () => {
                     autoComplete="current-password"
                     autoCapitalize="none"
                     autoCorrect="off"
+                    spellCheck={false}
                     value={nicInput}
                     onChange={(e) => setNicInput(e.target.value)}
                     placeholder="Password"

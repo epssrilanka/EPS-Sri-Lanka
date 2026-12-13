@@ -44,7 +44,10 @@ export const onRequest = async (context: CfContext): Promise<Response> => {
     request.headers.get('x-forwarded-proto') === 'https' ||
     originHeader.startsWith('https://') ||
     refererHeader.startsWith('https://');
-  const result = await handleGatewayAction(body, env, claims, isHttps);
+  const secFetchDest = (request.headers.get('sec-fetch-dest') || '').toLowerCase();
+  const secFetchSite = (request.headers.get('sec-fetch-site') || '').toLowerCase();
+  const isCrossSiteIframe = secFetchDest === 'iframe' || secFetchSite === 'cross-site';
+  const result = await handleGatewayAction(body, env, claims, isHttps, isCrossSiteIframe);
 
   const headers = new Headers({
     'Content-Type': 'application/json',

@@ -38,24 +38,12 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
     [reviews]
   );
 
-  const [displayLiveCount, setDisplayLiveCount] = useState(liveMembersCount);
+  const displayLiveCount = liveMembersCount;
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [cardsPerView, setCardsPerView] = useState(3);
   const [isPaused, setIsPaused] = useState(false);
   const [showAllReviews, setShowAllReviews] = useState(false);
   const [selectedReview, setSelectedReview] = useState<StudentReview | null>(null);
-
-  useEffect(() => {
-    if (displayLiveCount === liveMembersCount) return;
-    const timer = window.setTimeout(() => {
-      setDisplayLiveCount((prev) => {
-        if (prev < liveMembersCount) return prev + 1;
-        if (prev > liveMembersCount) return prev - 1;
-        return prev;
-      });
-    }, 180);
-    return () => window.clearTimeout(timer);
-  }, [displayLiveCount, liveMembersCount]);
 
   // Responsive visible cards count for the 1-by-1 slider (1 mobile, 2 tablet, 3 desktop)
   useEffect(() => {

@@ -89,7 +89,10 @@ import {
   getPdfResourceLinks,
   openSafeExternalLink,
 } from '../utils/imageUtils';
-import { formatWhatsAppDirectUrl } from '../utils/chatAttachments';
+import {
+  formatWhatsAppDirectUrl,
+  openWhatsAppBusinessDirect,
+} from '../utils/chatAttachments';
 import {
   extractPayIdFromUrl,
   getCheckoutPackageDisplayName,
@@ -1732,6 +1735,13 @@ export const AdminPanel: React.FC = () => {
   const [dispatchBusyOrderId, setDispatchBusyOrderId] = useState<string | null>(null);
   const [dispatchBusyStudentId, setDispatchBusyStudentId] = useState<string | null>(null);
   const [activatingStudentId, setActivatingStudentId] = useState<string | null>(null);
+  const [justActivatedWhatsApp, setJustActivatedWhatsApp] = useState<{
+    kind: 'student' | 'order';
+    id: string;
+    name: string;
+    phone: string;
+    message: string;
+  } | null>(null);
   const [copiedAdminCred, setCopiedAdminCred] = useState<string | null>(null);
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
@@ -1873,7 +1883,17 @@ export const AdminPanel: React.FC = () => {
   const handleQuickActivateStudent = async (studentId: string, active: boolean) => {
     setActivatingStudentId(studentId);
     try {
+      const targetUser = users.find((u) => u.id === studentId);
       await toggleStudentActivation(studentId, active);
+      if (active && targetUser && targetUser.whatsapp) {
+        setJustActivatedWhatsApp({
+          kind: 'student',
+          id: targetUser.id,
+          name: targetUser.name,
+          phone: targetUser.whatsapp,
+          message: buildUnifiedStudentWhatsAppMessage({ ...targetUser, isActive: true }),
+        });
+      }
     } finally {
       setActivatingStudentId(null);
     }
@@ -2803,6 +2823,19 @@ export const AdminPanel: React.FC = () => {
                               setProcessingOrderId(ord.id);
                               await approvePaymentOrder(ord.id);
                               setProcessingOrderId(null);
+                              if (ord.whatsapp) {
+                                const msg = buildPayHereWhatsAppCredsMessage({
+                                  ...ord,
+                                  status: 'approved',
+                                });
+                                setJustActivatedWhatsApp({
+                                  kind: 'order',
+                                  id: ord.id,
+                                  name: ord.fullName,
+                                  phone: ord.whatsapp,
+                                  message: msg,
+                                });
+                              }
                             }}
                             className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 transition-colors flex items-center gap-1.5 shadow-2xs cursor-pointer"
                           >
@@ -2826,6 +2859,48 @@ export const AdminPanel: React.FC = () => {
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {justActivatedWhatsApp && justActivatedWhatsApp.kind === 'order' && (
+                <div className="p-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs sm:text-sm font-black text-emerald-950">
+                      ✅ {justActivatedWhatsApp.name} ගිණුම සක්‍රිය කරන ලදී!
+                    </div>
+                    <p className="text-[11px] text-emerald-900">
+                      දැන් පහත බොත්තම ඔබා Admin ගේ WhatsApp Business ඇප් එකෙන් සෘජුවම පණිවිඩය යවන්න.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a
+                      href={formatWhatsAppDirectUrl(
+                        justActivatedWhatsApp.phone,
+                        justActivatedWhatsApp.message
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        openWhatsAppBusinessDirect(
+                          justActivatedWhatsApp.phone,
+                          justActivatedWhatsApp.message,
+                          e
+                        );
+                        setJustActivatedWhatsApp(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      <span>WhatsApp Business වෙත යවන්න</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setJustActivatedWhatsApp(null)}
+                      className="px-3 py-2 rounded-xl bg-white border border-emerald-200 text-emerald-900 text-xs font-bold cursor-pointer"
+                    >
+                      වසන්න
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -3027,11 +3102,18 @@ export const AdminPanel: React.FC = () => {
                               href={waUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              onClick={() => void handleTogglePayHereCredentialsSent(ord.id, true)}
+                              onClick={(e) => {
+                                openWhatsAppBusinessDirect(
+                                  ord.whatsapp,
+                                  buildPayHereWhatsAppCredsMessage(ord),
+                                  e
+                                );
+                                void handleTogglePayHereCredentialsSent(ord.id, true);
+                              }}
                               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
                             >
                               <MessageSquare className="w-4 h-4" />
-                              <span>WhatsApp මගින් Username &amp; Password යවන්න</span>
+                              <span>WhatsApp Business මගින් Username &amp; Password යවන්න</span>
                             </a>
 
                             <button
@@ -3124,10 +3206,17 @@ export const AdminPanel: React.FC = () => {
                               href={waUrl}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={(e) =>
+                                openWhatsAppBusinessDirect(
+                                  ord.whatsapp,
+                                  buildPayHereWhatsAppCredsMessage(ord),
+                                  e
+                                )
+                              }
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 font-bold transition-colors"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
-                              <span>නැවත WhatsApp යවන්න</span>
+                              <span>නැවත WhatsApp Business යවන්න</span>
                             </a>
                             <button
                               type="button"
@@ -3219,22 +3308,26 @@ export const AdminPanel: React.FC = () => {
                           : 'Activated'}
                       </span>
 
-                      {/* Send Login details via WhatsApp */}
-                      <a
-                        href={formatWhatsAppDirectUrl(
-                          ord.whatsapp,
+                      {/* Send Login details via WhatsApp Business */}
+                      {(() => {
+                        const ordMsg =
                           ord.packageTier === 'video_course'
                             ? `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time) සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\n\nදැන්ම ඔබගේ Dashboard හි "පාඩම් 60 වීඩියෝ" වෙත පිවිස සියලුම වීඩියෝ නරඹන්න.\nස්තූතියි!`
-                            : `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka (${ord.packageTier.toUpperCase()} Plan) ගිණුම සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\nපැකේජය: ${ord.packageTier.toUpperCase()}\n\nදැන්ම වෙබ් අඩවියට පිවිස UBT Online Exams, 2000+ ප්‍රශ්න සහ ඩික්ෂනරිය භාවිතා කළ හැක.\nස්තූතියි!`
-                        )}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-bold transition-colors"
-                        title="WhatsApp හරහා Login තොරතුරු යවන්න"
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" />
-                        <span>WhatsApp යවන්න</span>
-                      </a>
+                            : `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka (${ord.packageTier.toUpperCase()} Plan) ගිණුම සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\nපැකේජය: ${ord.packageTier.toUpperCase()}\n\nදැන්ම වෙබ් අඩවියට පිවිස UBT Online Exams, 2000+ ප්‍රශ්න සහ ඩික්ෂනරිය භාවිතා කළ හැක.\nස්තූතියි!`;
+                        return (
+                          <a
+                            href={formatWhatsAppDirectUrl(ord.whatsapp, ordMsg)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => openWhatsAppBusinessDirect(ord.whatsapp, ordMsg, e)}
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-bold transition-colors"
+                            title="WhatsApp Business හරහා Login තොරතුරු යවන්න"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>WhatsApp Business</span>
+                          </a>
+                        );
+                      })()}
 
                       {/* Quick switch to student view */}
                       <button
@@ -4323,6 +4416,49 @@ export const AdminPanel: React.FC = () => {
                   })}
                 </div>
               )}
+
+              {justActivatedWhatsApp && justActivatedWhatsApp.kind === 'student' && (
+                <div className="p-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="text-xs sm:text-sm font-black text-emerald-950">
+                      ✅ {justActivatedWhatsApp.name} සිසුවාගේ ගිණුම සක්‍රිය කරන ලදී!
+                    </div>
+                    <p className="text-[11px] text-emerald-900">
+                      පහත බොත්තම ඔබා Admin ගේ WhatsApp Business ඇප් එකෙන් සෘජුවම පණිවිඩය යවන්න.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a
+                      href={formatWhatsAppDirectUrl(
+                        justActivatedWhatsApp.phone,
+                        justActivatedWhatsApp.message
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        openWhatsAppBusinessDirect(
+                          justActivatedWhatsApp.phone,
+                          justActivatedWhatsApp.message,
+                          e
+                        );
+                        void handleToggleStudentWhatsAppSent(justActivatedWhatsApp.id, true);
+                        setJustActivatedWhatsApp(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
+                    >
+                      <MessageSquare className="w-4 h-4" />
+                      <span>WhatsApp Business වෙත යවන්න</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setJustActivatedWhatsApp(null)}
+                      className="px-3 py-2 rounded-xl bg-white border border-emerald-200 text-emerald-900 text-xs font-bold cursor-pointer"
+                    >
+                      වසන්න
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 2. Unified All-Account WhatsApp Credentials Dispatch (Free, Bank, QR & PayHere) */}
@@ -4466,11 +4602,18 @@ export const AdminPanel: React.FC = () => {
                               href={waUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              onClick={() => void handleToggleStudentWhatsAppSent(u.id, true)}
+                              onClick={(e) => {
+                                openWhatsAppBusinessDirect(
+                                  u.whatsapp,
+                                  buildUnifiedStudentWhatsAppMessage(u),
+                                  e
+                                );
+                                void handleToggleStudentWhatsAppSent(u.id, true);
+                              }}
                               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
                             >
                               <MessageSquare className="w-4 h-4" />
-                              <span>WhatsApp වෙත යවන්න</span>
+                              <span>WhatsApp Business වෙත යවන්න</span>
                             </a>
                             <button
                               type="button"
@@ -4551,10 +4694,17 @@ export const AdminPanel: React.FC = () => {
                               href={waUrl}
                               target="_blank"
                               rel="noopener noreferrer"
+                              onClick={(e) =>
+                                openWhatsAppBusinessDirect(
+                                  u.whatsapp,
+                                  buildUnifiedStudentWhatsAppMessage(u),
+                                  e
+                                )
+                              }
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-100 hover:bg-emerald-200 text-emerald-900 border border-emerald-300 font-bold transition-colors"
                             >
                               <MessageSquare className="w-3.5 h-3.5" />
-                              <span>නැවත WhatsApp යවන්න</span>
+                              <span>නැවත WhatsApp Business යවන්න</span>
                             </a>
                             <button
                               type="button"

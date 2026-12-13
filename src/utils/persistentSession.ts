@@ -393,6 +393,31 @@ export function clearPersistedPublisherChat(): void {
   clearEnvelope(PUB_CHAT_SESSION_KEY);
 }
 
+// ---------- Lecturer 72h Session Helpers ----------
+const LECTURER_SESSION_KEY = 'eps_lecturer_session_72h';
+
+export interface PersistedLecturerSession {
+  lecturerId: string;
+  email?: string;
+}
+
+export function readPersistedLecturerSync(): PersistedLecturerSession | null {
+  return readSyncEnvelope<PersistedLecturerSession>(LECTURER_SESSION_KEY);
+}
+
+export async function readPersistedLecturerAsync(): Promise<PersistedLecturerSession | null> {
+  return readAsyncEnvelope<PersistedLecturerSession>(LECTURER_SESSION_KEY);
+}
+
+export function savePersistedLecturer(session: PersistedLecturerSession): void {
+  if (!session?.lecturerId) return;
+  writeEnvelope<PersistedLecturerSession>(LECTURER_SESSION_KEY, session, SESSION_TTL_MS);
+}
+
+export function clearPersistedLecturer(): void {
+  clearEnvelope(LECTURER_SESSION_KEY);
+}
+
 // ---------- Signed Gateway Token 72h Helpers (LocalStorage + SessionStorage + Cookie + IndexedDB) ----------
 const GATEWAY_TOKEN_SESSION_KEY = 'eps_gateway_token_72h';
 
@@ -416,9 +441,22 @@ export function clearPersistedGatewayToken(): void {
   clearEnvelope(GATEWAY_TOKEN_SESSION_KEY);
 }
 
-// ---------- Mobile Keyboard Input Sanitization Helper ----------
+// ---------- Mobile Keyboard & Copy-Paste Input Sanitization Helpers ----------
+const INVISIBLE_AUTH_CHARS_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u061C\u180E]/g;
+const EXOTIC_SPACE_CHARS_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
 export function sanitizeMobileAuthInput(val: string): string {
   return String(val || '')
-    .replace(/[\u200B-\u200D\uFEFF\u00A0]/g, ' ')
+    .normalize('NFKC')
+    .replace(INVISIBLE_AUTH_CHARS_RE, '')
+    .replace(EXOTIC_SPACE_CHARS_RE, ' ')
+    .trim();
+}
+
+export function sanitizeMobilePasswordInput(val: string): string {
+  return String(val || '')
+    .normalize('NFKC')
+    .replace(INVISIBLE_AUTH_CHARS_RE, '')
+    .replace(EXOTIC_SPACE_CHARS_RE, ' ')
     .trim();
 }

@@ -40,7 +40,10 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { formatWhatsAppDirectUrl } from '../utils/chatAttachments';
+import {
+  formatWhatsAppDirectUrl,
+  openWhatsAppBusinessDirect,
+} from '../utils/chatAttachments';
 import { PaymentSlipPreviewModal } from './PaymentSlipPreviewModal';
 
 const NEXT_WITHDRAWAL_ACTION: Record<
@@ -452,10 +455,17 @@ export const AdminLecturerSection: React.FC = () => {
             )}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) =>
+              openWhatsAppBusinessDirect(
+                '',
+                `EPS Sri Lanka Lecturer Registration Form: ${lecturerInviteUrl}`,
+                e
+              )
+            }
             className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 transition-colors"
           >
             <Send className="w-3.5 h-3.5" />
-            <span>Share on WhatsApp</span>
+            <span>Share on WhatsApp Business</span>
           </a>
         </div>
       </div>

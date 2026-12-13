@@ -126,8 +126,10 @@ async function performBootstrapFetch<T = Record<string, unknown>>(): Promise<T> 
   throw lastErr instanceof Error ? lastErr : new TypeError('Failed to fetch');
 }
 
-export async function fetchBootstrapState<T = Record<string, unknown>>(): Promise<T> {
-  if (inflightBootstrap) {
+export async function fetchBootstrapState<T = Record<string, unknown>>(
+  options: { force?: boolean } = {}
+): Promise<T> {
+  if (inflightBootstrap && !options.force) {
     return inflightBootstrap as Promise<T>;
   }
   const job = performBootstrapFetch<T>().finally(() => {
@@ -142,30 +144,78 @@ export async function fetchBootstrapState<T = Record<string, unknown>>(): Promis
 export interface GatewayResponse<T = Record<string, unknown>> {
   ok: boolean;
   error?: string;
-  gatewayToken?: string;
+  gatewayToken?: string | null;
   [key: string]: unknown;
   data?: T;
 }
+
+const RETRYABLE_GATEWAY_ACTIONS = new Set([
+  'login',
+  'login_publisher',
+  'login_lecturer',
+  'fetch_publisher_dashboard',
+  'logout',
+  'logout_publisher',
+  'logout_lecturer',
+  'validate_promo_code',
+]);
 
 export async function callGateway<T = Record<string, unknown>>(
   action: string,
   payload: Record<string, unknown> = {}
 ): Promise<GatewayResponse<T> & T> {
   await hydrateGatewayTokenAsync();
-  const res = await fetch('/api/gateway', {
-    method: 'POST',
-    credentials: 'include',
-    cache: 'no-store',
-    headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ action, payload }),
-  });
+  const maxAttempts = RETRYABLE_GATEWAY_ACTIONS.has(action) ? 2 : 1;
+  let res: Response | null = null;
+  let lastErr: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId =
+      controller && typeof window !== 'undefined'
+        ? window.setTimeout(() => controller.abort(), 25000)
+        : null;
+    try {
+      res = await fetch('/api/gateway', {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ action, payload }),
+        signal: controller?.signal,
+      });
+      if (res.status >= 502 && res.status <= 504 && attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientNetworkError(err)) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        continue;
+      }
+      throw lastErr;
+    } finally {
+      if (timeoutId !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timeoutId);
+      }
+    }
+  }
+
+  if (!res) {
+    throw lastErr instanceof Error ? lastErr : new TypeError('Failed to fetch');
+  }
 
   const json = (await res.json().catch(() => ({}))) as GatewayResponse<T> & T;
 
   if (typeof json?.gatewayToken === 'string' && json.gatewayToken.trim()) {
     setGatewayToken(json.gatewayToken);
-  }
-  if (action === 'logout' && json?.ok) {
+  } else if (
+    (action === 'logout' || action === 'logout_publisher' || action === 'logout_lecturer') &&
+    json?.ok &&
+    json.gatewayToken === null
+  ) {
     clearGatewayToken();
   }
 

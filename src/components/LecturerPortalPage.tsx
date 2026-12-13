@@ -9,6 +9,7 @@ import {
 } from '../utils/lecturerUtils';
 import { parsePayHereLinkOrCode } from '../utils/payhereUtils';
 import { getLegalPolicyDocument, type LegalPolicyKey } from '../data/legalPoliciesData';
+import { sanitizeMobileAuthInput, sanitizeMobilePasswordInput } from '../utils/persistentSession';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -119,12 +120,14 @@ export const LecturerPortalPage: React.FC = () => {
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    if (!loginEmail.trim() || !loginNic.trim()) {
+    const cleanUser = sanitizeMobileAuthInput(loginEmail);
+    const cleanPass = sanitizeMobilePasswordInput(loginNic);
+    if (!cleanUser || !cleanPass) {
       setAuthError('Please enter both your Username and Password.');
       return;
     }
     setIsLoggingIn(true);
-    const res = await loginLecturer(loginEmail, loginNic);
+    const res = await loginLecturer(cleanUser, cleanPass);
     setIsLoggingIn(false);
     if (!res.success) {
       setAuthError(res.error || 'Sign-in failed. Please check your credentials.');
@@ -301,6 +304,7 @@ export const LecturerPortalPage: React.FC = () => {
                       autoComplete="username"
                       autoCapitalize="none"
                       autoCorrect="off"
+                      spellCheck={false}
                       required
                       value={loginEmail}
                       onChange={(e) => setLoginEmail(e.target.value)}
@@ -321,6 +325,9 @@ export const LecturerPortalPage: React.FC = () => {
                       name="password"
                       type={showNic ? 'text' : 'password'}
                       autoComplete="current-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       required
                       value={loginNic}
                       onChange={(e) => setLoginNic(e.target.value)}

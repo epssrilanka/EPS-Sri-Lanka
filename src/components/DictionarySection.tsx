@@ -642,12 +642,18 @@ export const DictionarySection: React.FC = () => {
       if ('speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();
-          const utterance = new SpeechSynthesisUtterance(clean);
-          utterance.lang = 'ko-KR';
-          utterance.rate = 0.85;
-          utterance.onend = () => setPlayingAudioKey((cur) => (cur === keyId ? null : cur));
-          utterance.onerror = () => setPlayingAudioKey((cur) => (cur === keyId ? null : cur));
-          window.speechSynthesis.speak(utterance);
+          window.setTimeout(() => {
+            try {
+              const utterance = new SpeechSynthesisUtterance(clean);
+              utterance.lang = 'ko-KR';
+              utterance.rate = 0.9;
+              utterance.onend = () => setPlayingAudioKey((cur) => (cur === keyId ? null : cur));
+              utterance.onerror = () => setPlayingAudioKey((cur) => (cur === keyId ? null : cur));
+              window.speechSynthesis.speak(utterance);
+            } catch {
+              setPlayingAudioKey(null);
+            }
+          }, 60);
           return;
         } catch {
           // Ignore speechSynthesis failure

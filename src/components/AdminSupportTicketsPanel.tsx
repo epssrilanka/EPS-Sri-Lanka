@@ -17,7 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { formatWhatsAppDirectUrl, getAttachmentDownloadHref } from '../utils/chatAttachments';
+import {
+  formatWhatsAppDirectUrl,
+  getAttachmentDownloadHref,
+  openWhatsAppBusinessDirect,
+} from '../utils/chatAttachments';
 
 const formatTicketDate = (iso?: string) => {
   if (!iso) return '—';
@@ -263,10 +267,17 @@ export const AdminSupportTicketsPanel: React.FC = () => {
                       href={whatsappHref}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={(e) =>
+                        openWhatsAppBusinessDirect(
+                          ticket.whatsapp,
+                          `ආයුබෝවන් ${ticket.fullName},\nEPS Sri Lanka Support කණ්ඩායමෙනි.\nඔබ යොමු කළ "${ticket.title}" පැමිණිල්ල සම්බන්ධයෙන් සම්බන්ධ වෙමු.`,
+                          e
+                        )
+                      }
                       className="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-xs transition-colors whitespace-nowrap"
                     >
                       <MessageCircle className="w-4 h-4 shrink-0" />
-                      <span>Direct WhatsApp පණිවිඩයක්</span>
+                      <span>WhatsApp Business පණිවිඩයක්</span>
                       <ExternalLink className="w-3.5 h-3.5 opacity-80 shrink-0" />
                     </a>
 
