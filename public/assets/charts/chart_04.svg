@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <rect width="640" height="360" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <rect x="0" y="0" width="640" height="58" rx="16" fill="#1e3a8a"/>
+  <rect x="0" y="42" width="640" height="16" fill="#1e3a8a"/>
+  <text x="320" y="36" text-anchor="middle" fill="#ffffff" font-size="20" font-weight="700" font-family="Noto Sans KR, Malgun Gothic, sans-serif">기숙사 월별 전기 사용량 변화 (단위: 킬로와트시)</text>
+  <g font-family="Noto Sans KR, Malgun Gothic, sans-serif" fill="#1e293b">
+    <line x1="75" y1="280" x2="600" y2="280" stroke="#64748b" stroke-width="2"/>
+    <line x1="75" y1="230" x2="600" y2="230" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <line x1="75" y1="180" x2="600" y2="180" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <line x1="75" y1="130" x2="600" y2="130" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <text x="65" y="284" text-anchor="end" font-size="12" fill="#64748b">100</text>
+    <text x="65" y="234" text-anchor="end" font-size="12" fill="#64748b">200</text>
+    <text x="65" y="184" text-anchor="end" font-size="12" fill="#64748b">300</text>
+    <text x="65" y="134" text-anchor="end" font-size="12" fill="#64748b">400</text>
+    <!-- Points (val: 100->280, 200->230, 300->180, 400->130 => y = 330 - val*0.5) -->
+    <!-- 1월:340->160, 2월:310->175, 3월:230->215, 4월:190->235, 5월:180->240, 6월:250->205, 7월:380->140, 8월:410->125 -->
+    <polyline fill="none" stroke="#2563eb" stroke-width="4" points="105,160 170,175 235,215 300,235 365,240 430,205 495,140 560,125"/>
+    <g fill="#1d4ed8" font-size="13" font-weight="700" text-anchor="middle">
+      <circle cx="105" cy="160" r="6"/><text x="105" y="148">340</text><text x="105" y="305" fill="#334155">1월</text>
+      <circle cx="170" cy="175" r="6"/><text x="170" y="163">310</text><text x="170" y="305" fill="#334155">2월</text>
+      <circle cx="235" cy="215" r="6"/><text x="235" y="203">230</text><text x="235" y="305" fill="#334155">3월</text>
+      <circle cx="300" cy="235" r="6"/><text x="300" y="223">190</text><text x="300" y="305" fill="#334155">4월</text>
+      <circle cx="365" cy="240" r="6"/><text x="365" y="228">180</text><text x="365" y="305" fill="#334155">5월</text>
+      <circle cx="430" cy="205" r="6"/><text x="430" y="193">250</text><text x="430" y="305" fill="#334155">6월</text>
+      <circle cx="495" cy="140" r="6"/><text x="495" y="128">380</text><text x="495" y="305" fill="#334155">7월</text>
+      <circle cx="560" cy="125" r="7" fill="#dc2626"/><text x="560" y="112" fill="#dc2626">410</text><text x="560" y="305" fill="#dc2626">8월</text>
+    </g>
+  </g>
+</svg>

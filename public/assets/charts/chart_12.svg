@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <rect width="640" height="360" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <rect x="0" y="0" width="640" height="58" rx="16" fill="#0f766e"/>
+  <rect x="0" y="42" width="640" height="16" fill="#0f766e"/>
+  <text x="320" y="36" text-anchor="middle" fill="#ffffff" font-size="20" font-weight="700" font-family="Noto Sans KR, Malgun Gothic, sans-serif">한국 생활에서 가장 어려운 점 (%)</text>
+  <g transform="translate(185, 205)">
+    <!-- 46% 언어 소통, 24% 음식 차이, 20% 가족 그리움, 10% 날씨 적응 -->
+    <path d="M0,0 L0,-102 A102,102 0 0,1 25.4,98.8 Z" fill="#1d4ed8"/>
+    <path d="M0,0 L25.4,98.8 A102,102 0 0,1 -97.0,31.5 Z" fill="#059669"/>
+    <path d="M0,0 L-97.0,31.5 A102,102 0 0,1 -60.0,-82.5 Z" fill="#f59e0b"/>
+    <path d="M0,0 L-60.0,-82.5 A102,102 0 0,1 0,-102 Z" fill="#64748b"/>
+    <circle r="44" fill="#ffffff"/>
+    <text x="0" y="6" text-anchor="middle" font-size="14" font-weight="700" fill="#0f172a" font-family="Noto Sans KR, Malgun Gothic, sans-serif">생활 설문</text>
+  </g>
+  <g font-family="Noto Sans KR, Malgun Gothic, sans-serif" font-size="16" fill="#1e293b">
+    <rect x="355" y="108" width="22" height="22" rx="4" fill="#1d4ed8"/>
+    <text x="388" y="125" font-weight="700">언어 소통 문제 (46%)</text>
+    <rect x="355" y="156" width="22" height="22" rx="4" fill="#059669"/>
+    <text x="388" y="173" font-weight="700">음식 문화 차이 (24%)</text>
+    <rect x="355" y="204" width="22" height="22" rx="4" fill="#f59e0b"/>
+    <text x="388" y="221" font-weight="700">고향 가족 그리움 (20%)</text>
+    <rect x="355" y="252" width="22" height="22" rx="4" fill="#64748b"/>
+    <text x="388" y="269" font-weight="700">기후 · 날씨 적응 (10%)</text>
+  </g>
+</svg>

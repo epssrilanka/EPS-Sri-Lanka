@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <rect width="640" height="360" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <rect x="0" y="0" width="640" height="58" rx="16" fill="#7c3aed"/>
+  <rect x="0" y="42" width="640" height="16" fill="#7c3aed"/>
+  <text x="320" y="36" text-anchor="middle" fill="#ffffff" font-size="20" font-weight="700" font-family="Noto Sans KR, Malgun Gothic, sans-serif">고향 가족에게 가장 보내고 싶은 선물 (%)</text>
+  <g font-family="Noto Sans KR, Malgun Gothic, sans-serif" font-size="16" fill="#1e293b">
+    <line x1="180" y1="85" x2="180" y2="305" stroke="#94a3b8" stroke-width="1.5"/>
+    <line x1="280" y1="85" x2="280" y2="305" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <line x1="380" y1="85" x2="380" y2="305" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <line x1="480" y1="85" x2="480" y2="305" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <text x="180" y="328" text-anchor="middle" font-size="13" fill="#64748b">0%</text>
+    <text x="280" y="328" text-anchor="middle" font-size="13" fill="#64748b">15%</text>
+    <text x="380" y="328" text-anchor="middle" font-size="13" fill="#64748b">30%</text>
+    <text x="480" y="328" text-anchor="middle" font-size="13" fill="#64748b">45%</text>
+
+    <text x="166" y="118" text-anchor="end" font-weight="700">한국 화장품</text>
+    <rect x="180" y="96" width="253" height="32" rx="6" fill="#7c3aed"/>
+    <text x="445" y="118" font-weight="700" fill="#6d28d9">38%</text>
+
+    <text x="166" y="172" text-anchor="end" font-weight="700">건강기능식품</text>
+    <rect x="180" y="150" width="213" height="32" rx="6" fill="#2563eb"/>
+    <text x="405" y="172" font-weight="700" fill="#1d4ed8">32%</text>
+
+    <text x="166" y="226" text-anchor="end" font-weight="700">계절 의류</text>
+    <rect x="180" y="204" width="120" height="32" rx="6" fill="#0d9488"/>
+    <text x="312" y="226" font-weight="700" fill="#0f766e">18%</text>
+
+    <text x="166" y="280" text-anchor="end" font-weight="700">소형 전자제품</text>
+    <rect x="180" y="258" width="80" height="32" rx="6" fill="#64748b"/>
+    <text x="272" y="280" font-weight="700" fill="#475569">12%</text>
+  </g>
+</svg>

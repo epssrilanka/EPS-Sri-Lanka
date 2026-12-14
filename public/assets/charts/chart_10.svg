@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <rect width="640" height="360" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <rect x="0" y="0" width="640" height="58" rx="16" fill="#0284c7"/>
+  <rect x="0" y="42" width="640" height="16" fill="#0284c7"/>
+  <text x="320" y="36" text-anchor="middle" fill="#ffffff" font-size="20" font-weight="700" font-family="Noto Sans KR, Malgun Gothic, sans-serif">작업장 개인 보호구 착용률 조사 (%)</text>
+  <g font-family="Noto Sans KR, Malgun Gothic, sans-serif" fill="#1e293b">
+    <line x1="75" y1="275" x2="590" y2="275" stroke="#64748b" stroke-width="2"/>
+    <line x1="75" y1="225" x2="590" y2="225" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <line x1="75" y1="175" x2="590" y2="175" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <line x1="75" y1="125" x2="590" y2="125" stroke="#e2e8f0" stroke-dasharray="4 4"/>
+    <text x="64" y="279" text-anchor="end" font-size="13" fill="#64748b">0%</text>
+    <text x="64" y="229" text-anchor="end" font-size="13" fill="#64748b">33%</text>
+    <text x="64" y="179" text-anchor="end" font-size="13" fill="#64748b">66%</text>
+    <text x="64" y="129" text-anchor="end" font-size="13" fill="#64748b">100%</text>
+    <!-- 1.5px per 1% -->
+    <rect x="115" y="137" width="76" height="138" rx="6" fill="#1d4ed8"/>
+    <text x="153" y="127" text-anchor="middle" font-size="16" font-weight="700" fill="#1d4ed8">92%</text>
+    <text x="153" y="302" text-anchor="middle" font-size="15" font-weight="700">안전모</text>
+
+    <rect x="240" y="143" width="76" height="132" rx="6" fill="#0d9488"/>
+    <text x="278" y="133" text-anchor="middle" font-size="16" font-weight="700" fill="#0f766e">88%</text>
+    <text x="278" y="302" text-anchor="middle" font-size="15" font-weight="700">안전화</text>
+
+    <rect x="365" y="164" width="76" height="111" rx="6" fill="#d97706"/>
+    <text x="403" y="154" text-anchor="middle" font-size="16" font-weight="700" fill="#b45309">74%</text>
+    <text x="403" y="302" text-anchor="middle" font-size="15" font-weight="700">보안경</text>
+
+    <rect x="490" y="203" width="76" height="72" rx="6" fill="#dc2626"/>
+    <text x="528" y="193" text-anchor="middle" font-size="16" font-weight="700" fill="#b91c1c">48%</text>
+    <text x="528" y="302" text-anchor="middle" font-size="15" font-weight="700">귀마개</text>
+  </g>
+</svg>

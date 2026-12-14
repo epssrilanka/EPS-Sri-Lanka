@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <rect width="640" height="360" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <rect x="0" y="0" width="640" height="58" rx="16" fill="#092b63"/>
+  <rect x="0" y="42" width="640" height="16" fill="#092b63"/>
+  <text x="320" y="36" text-anchor="middle" fill="#ffffff" font-size="20" font-weight="700" font-family="Noto Sans KR, Malgun Gothic, sans-serif">서울 출발 고속열차 소요 시간 및 요금 안내</text>
+  <g font-family="Noto Sans KR, Malgun Gothic, sans-serif" font-size="16" fill="#1e293b">
+    <rect x="40" y="78" width="560" height="44" fill="#eff6ff" stroke="#bfdbfe"/>
+    <text x="145" y="106" text-anchor="middle" font-weight="700" fill="#1e3a8a">도착 도시</text>
+    <text x="330" y="106" text-anchor="middle" font-weight="700" fill="#1e3a8a">소요 시간</text>
+    <text x="505" y="106" text-anchor="middle" font-weight="700" fill="#1e3a8a">어른 요금</text>
+
+    <rect x="40" y="122" width="560" height="48" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="145" y="152" text-anchor="middle" font-weight="700">대전</text>
+    <text x="330" y="152" text-anchor="middle">약 50분</text>
+    <text x="505" y="152" text-anchor="middle">23,700원</text>
+
+    <rect x="40" y="170" width="560" height="48" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="145" y="200" text-anchor="middle" font-weight="700">동대구</text>
+    <text x="330" y="200" text-anchor="middle">약 1시간 40분</text>
+    <text x="505" y="200" text-anchor="middle">43,500원</text>
+
+    <rect x="40" y="218" width="560" height="48" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="145" y="248" text-anchor="middle" font-weight="700">광주</text>
+    <text x="330" y="248" text-anchor="middle">약 1시간 50분</text>
+    <text x="505" y="248" text-anchor="middle">47,100원</text>
+
+    <rect x="40" y="266" width="560" height="48" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="145" y="296" text-anchor="middle" font-weight="700">부산</text>
+    <text x="330" y="296" text-anchor="middle">약 2시간 30분</text>
+    <text x="505" y="296" text-anchor="middle">59,800원</text>
+
+    <line x1="235" y1="78" x2="235" y2="314" stroke="#cbd5e1" stroke-width="1.5"/>
+    <line x1="425" y1="78" x2="425" y2="314" stroke="#cbd5e1" stroke-width="1.5"/>
+  </g>
+</svg>
