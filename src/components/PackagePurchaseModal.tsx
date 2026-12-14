@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { CheckoutPackageSelection, PromoCodeValidation, VIDEO_COURSE_PRICES } from '../types';
 import {
+  AlertTriangle,
   ArrowRight,
   Building,
   CheckCircle2,
@@ -25,11 +26,8 @@ import {
   X,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { openSafeExternalLink } from '../utils/imageUtils';
 import { sanitizeMobileAuthInput, sanitizeMobilePasswordInput } from '../utils/persistentSession';
 import {
-  extractPayIdFromUrl,
-  matchPayHereLinksForCheckout,
   PENDING_PAYHERE_SESSION_KEY,
   PendingPayHereCheckoutContext,
   setPendingPayHereIntentCookie,
@@ -44,12 +42,10 @@ export const PackagePurchaseModal: React.FC = () => {
     bankSettings,
     bankAccounts,
     paymentQrMethods,
-    payherePaymentLinks,
     packages,
     currentUser,
     login,
     submitPaymentOrder,
-    registerPayHereCheckoutIntent,
     validatePromoCode,
     setNotification,
   } = useApp();
@@ -91,6 +87,13 @@ export const PackagePurchaseModal: React.FC = () => {
   const [isPdfSlip, setIsPdfSlip] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isPreparingPayHere, setIsPreparingPayHere] = useState(false);
+  const [payhereCheckoutError, setPayhereCheckoutError] = useState('');
+  const [payhereDomainWarning, setPayhereDomainWarning] = useState<{
+    currentHost: string;
+    registeredDomain: string;
+    liveSiteUrl: string;
+    isWwwMismatch: boolean;
+  } | null>(null);
   const [showManualPayHereForm, setShowManualPayHereForm] = useState(false);
   const [copiedBankId, setCopiedBankId] = useState<string | null>(null);
 
@@ -104,6 +107,8 @@ export const PackagePurchaseModal: React.FC = () => {
       setLoginError('');
       setShowManualPayHereForm(false);
       setIsPreparingPayHere(false);
+      setPayhereCheckoutError('');
+      setPayhereDomainWarning(null);
       try {
         const qp = new URLSearchParams(window.location.search).get('promo');
         const cleanedCode = qp ? qp.trim().toUpperCase() : '';
@@ -234,6 +239,8 @@ export const PackagePurchaseModal: React.FC = () => {
 
   const handlePackageSwitch = (tier: CheckoutPackageSelection) => {
     setSelectedCheckoutPackage(tier);
+    setPayhereDomainWarning(null);
+    setPayhereCheckoutError('');
     if (appliedPromo?.valid && appliedPromo.promoCode) {
       void handleApplyPromoCode(appliedPromo.promoCode, tier);
     }
@@ -279,171 +286,157 @@ export const PackagePurchaseModal: React.FC = () => {
     }));
   const displayQrMethods = activeStandaloneQrs.length > 0 ? activeStandaloneQrs : legacyQrItems;
 
-  const matchedBasePayHereLinks = matchPayHereLinksForCheckout(
-    payherePaymentLinks,
-    selectedCheckoutPackage,
-    isLoggedInStudent ? studentCurrentTier : 'free',
-    finalPayablePrice
-  );
-
-  // If a Promo Discount is applied, filter PayHere links to only those matching the discounted amount
-  const activePayHereLinks =
-    discountAmount > 0
-      ? matchedBasePayHereLinks.filter((l) => Math.abs(Number(l.amount) - finalPayablePrice) < 1)
-      : matchedBasePayHereLinks;
-
-  const handleOpenPayHereLink = async (linkId: string, linkTitle: string, linkUrl: string, linkAmount: number) => {
+  const handleStartPayHereIntegrationsCheckout = async (forceSubmit = false) => {
     if (isPreparingPayHere) return;
+    setPayhereCheckoutError('');
+    if (forceSubmit) {
+      setPayhereDomainWarning(null);
+    }
+
     const effectiveName = isLoggedInStudent ? currentUser.name : fullName.trim();
     const effectiveWhatsapp = isLoggedInStudent ? currentUser.whatsapp : whatsapp.trim();
+    if (!effectiveName || !effectiveWhatsapp) {
+      setPayhereCheckoutError('කරුණාකර ඔබගේ සම්පූර්ණ නම සහ WhatsApp අංකය ඇතුළත් කර නැවත උත්සාහ කරන්න.');
+      return;
+    }
+
     const effectiveEmail = isLoggedInStudent
       ? currentUser.email || `${currentUser.whatsapp.replace(/\D/g, '')}@epssrilanka.lk`
       : email.trim() || `${whatsapp.replace(/\D/g, '')}@epssrilanka.lk`;
     const effectiveNic = isLoggedInStudent ? currentUser.username || '' : nic.trim();
-    const extractedPayId = extractPayIdFromUrl(linkUrl) || undefined;
     const intentToken = `phi_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
     setIsPreparingPayHere(true);
 
-    // When promo discount is active, attempt server-signed dynamic PayHere Checkout session first
-    if (discountAmount > 0 && hasActivePromo && effectiveWhatsapp) {
-      try {
-        const sessionRes = await fetch('/api/payhere/create-checkout-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            intentToken,
-            packageTier: selectedCheckoutPackage,
-            baseAmount: originalPrice,
-            promoCode: appliedPromo?.promoCode,
-            fullName: effectiveName || 'EPS Student',
-            whatsapp: effectiveWhatsapp,
-            email: effectiveEmail,
-            nic: effectiveNic || undefined,
-            city: isLoggedInStudent ? undefined : city.trim() || 'Colombo',
-            origin: window.location.origin,
-          }),
-        });
-        const sessionData = (await sessionRes.json().catch(() => ({}))) as {
-          ok?: boolean;
-          mode?: string;
-          checkoutUrl?: string;
-          fields?: Record<string, string>;
-        };
-        if (sessionRes.ok && sessionData.mode === 'checkout_form' && sessionData.checkoutUrl && sessionData.fields) {
-          try {
-            const pendingContext: PendingPayHereCheckoutContext = {
-              intentToken,
-              packageTier: selectedCheckoutPackage,
-              packageName: currentPkgInfo.name,
-              amount: finalPayablePrice,
-              originalAmount: originalPrice,
-              discountAmount,
-              promoCode: appliedPromo?.promoCode,
-              linkId: 'dynamic_checkout',
-              linkTitle: `PayHere Checkout (${appliedPromo?.promoCode})`,
-              fullName: effectiveName,
-              whatsapp: effectiveWhatsapp,
-              email: effectiveEmail,
-              nic: effectiveNic || undefined,
-              city: isLoggedInStudent ? undefined : city.trim() || undefined,
-              startedAt: new Date().toISOString(),
-            };
-            window.sessionStorage.setItem(PENDING_PAYHERE_SESSION_KEY, JSON.stringify(pendingContext));
-            setPendingPayHereIntentCookie(intentToken);
-          } catch {}
-
-          setIsPreparingPayHere(false);
-          const form = document.createElement('form');
-          form.method = 'POST';
-          form.action = sessionData.checkoutUrl;
-          Object.entries(sessionData.fields).forEach(([k, v]) => {
-            const input = document.createElement('input');
-            input.type = 'hidden';
-            input.name = k;
-            input.value = String(v);
-            form.appendChild(input);
-          });
-          document.body.appendChild(form);
-          form.submit();
-          return;
-        }
-      } catch {
-        // Fall through to linkUrl if link matches finalPayablePrice
-      }
-    }
-
-    if (!linkUrl) {
-      setIsPreparingPayHere(false);
-      setNotification('මෙම වට්ටම් මුදල සඳහා Bank Transfer හෝ LankaQR තෝරා ගෙවීම් සිදු කරන්න.');
-      return;
-    }
-
     try {
-      const pendingContext: PendingPayHereCheckoutContext = {
-        intentToken,
-        packageTier: selectedCheckoutPackage,
-        packageName: currentPkgInfo.name,
-        amount: discountAmount > 0 ? finalPayablePrice : linkAmount || currentPkgInfo.price,
-        originalAmount: hasActivePromo ? originalPrice : undefined,
-        discountAmount: hasActivePromo ? discountAmount : undefined,
-        promoCode: hasActivePromo ? appliedPromo?.promoCode : undefined,
-        linkId,
-        linkTitle,
-        payId: extractedPayId,
-        fullName: effectiveName,
-        whatsapp: effectiveWhatsapp,
-        email: effectiveEmail,
-        nic: effectiveNic || undefined,
-        city: isLoggedInStudent ? undefined : city.trim() || undefined,
-        startedAt: new Date().toISOString(),
+      const sessionRes = await fetch('/api/payhere/create-checkout-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          intentToken,
+          packageTier: selectedCheckoutPackage,
+          studentUserId: isLoggedInStudent ? currentUser.id : undefined,
+          promoCode: hasActivePromo ? appliedPromo?.promoCode : undefined,
+          fullName: effectiveName,
+          whatsapp: effectiveWhatsapp,
+          email: effectiveEmail,
+          nic: effectiveNic || undefined,
+          city: isLoggedInStudent ? undefined : city.trim() || 'Colombo',
+          origin: window.location.origin,
+        }),
+      });
+
+      const sessionData = (await sessionRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        mode?: string;
+        configured?: boolean;
+        environment?: string;
+        currentHost?: string;
+        registeredDomain?: string;
+        domainAuthorized?: boolean;
+        isWwwMismatch?: boolean;
+        liveSiteUrl?: string;
+        checkoutUrl?: string;
+        orderId?: string;
+        finalAmount?: number;
+        originalAmount?: number;
+        discountAmount?: number;
+        promoCode?: string;
+        fields?: Record<string, string>;
+        error?: string;
       };
-      window.sessionStorage.setItem(PENDING_PAYHERE_SESSION_KEY, JSON.stringify(pendingContext));
-      setPendingPayHereIntentCookie(intentToken);
-    } catch {
-      // Ignore storage restrictions
-    }
 
-    if (effectiveWhatsapp) {
-      try {
-        await Promise.race([
-          registerPayHereCheckoutIntent({
-            intentToken,
-            fullName: effectiveName || 'EPS Student',
-            whatsapp: effectiveWhatsapp,
-            email: effectiveEmail,
-            nic: effectiveNic || undefined,
-            city: isLoggedInStudent ? undefined : city.trim() || undefined,
-            packageTier: selectedCheckoutPackage,
-            amount: discountAmount > 0 ? finalPayablePrice : linkAmount || currentPkgInfo.price,
-            linkId,
-            linkTitle,
-            payId: extractedPayId,
-            promoCode: hasActivePromo ? appliedPromo?.promoCode : undefined,
-            publisherId: hasActivePromo ? appliedPromo?.publisherId : undefined,
-            originalAmount: hasActivePromo ? originalPrice : undefined,
-            discountAmount: hasActivePromo ? discountAmount : undefined,
-          }),
-          new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 1500)),
-        ]);
-      } catch {
-        // Best-effort intent persistence before redirect
+      if (!sessionRes.ok || !sessionData.ok) {
+        setIsPreparingPayHere(false);
+        setPayhereCheckoutError(
+          sessionData.error || 'PayHere Checkout ආරම්භ කිරීමට නොහැකි විය. කරුණාකර නැවත උත්සාහ කරන්න.'
+        );
+        return;
       }
-    }
 
-    setIsPreparingPayHere(false);
+      if (
+        sessionData.mode !== 'checkout_form' ||
+        !sessionData.checkoutUrl ||
+        !sessionData.fields
+      ) {
+        setIsPreparingPayHere(false);
+        setPayhereCheckoutError(
+          'PayHere Integrations (Merchant ID & Merchant Secret) සේවාදායකයේ (Server Secrets) තවම සකසා නොමැත. එතෙක් Bank Transfer හෝ LankaQR මගින් ගෙවීම් සිදු කළ හැක.'
+        );
+        return;
+      }
 
-    let inIframe = false;
-    try {
-      inIframe = window.self !== window.top;
+      if (sessionData.domainAuthorized === false && !forceSubmit) {
+        setIsPreparingPayHere(false);
+        const regDomain = sessionData.registeredDomain || 'epssrilanka.lk';
+        setPayhereDomainWarning({
+          currentHost: sessionData.currentHost || window.location.hostname,
+          registeredDomain: regDomain,
+          liveSiteUrl:
+            sessionData.liveSiteUrl ||
+            `https://${regDomain}/?checkout=${encodeURIComponent(selectedCheckoutPackage)}`,
+          isWwwMismatch: Boolean(sessionData.isWwwMismatch),
+        });
+        return;
+      }
+
+      const verifiedAmount = Number(sessionData.finalAmount ?? finalPayablePrice);
+
+      try {
+        const pendingContext: PendingPayHereCheckoutContext = {
+          intentToken,
+          packageTier: selectedCheckoutPackage,
+          packageName: currentPkgInfo.name,
+          amount: verifiedAmount,
+          originalAmount: hasActivePromo ? Number(sessionData.originalAmount ?? originalPrice) : undefined,
+          discountAmount: hasActivePromo ? Number(sessionData.discountAmount ?? discountAmount) : undefined,
+          promoCode: sessionData.promoCode || (hasActivePromo ? appliedPromo?.promoCode : undefined),
+          linkId: 'payhere_integrations_api',
+          linkTitle: `PayHere Checkout (${currentPkgInfo.name})`,
+          fullName: effectiveName,
+          whatsapp: effectiveWhatsapp,
+          email: effectiveEmail,
+          nic: effectiveNic || undefined,
+          city: isLoggedInStudent ? undefined : city.trim() || undefined,
+          startedAt: new Date().toISOString(),
+        };
+        window.sessionStorage.setItem(PENDING_PAYHERE_SESSION_KEY, JSON.stringify(pendingContext));
+        setPendingPayHereIntentCookie(intentToken);
+      } catch {
+        // Ignore storage restrictions
+      }
+
+      let inIframe = false;
+      try {
+        inIframe = window.self !== window.top;
+      } catch {
+        inIframe = true;
+      }
+
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = sessionData.checkoutUrl;
+      form.target = inIframe ? '_blank' : '_self';
+      form.style.display = 'none';
+      Object.entries(sessionData.fields).forEach(([k, v]) => {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = k;
+        input.value = String(v);
+        form.appendChild(input);
+      });
+      document.body.appendChild(form);
+      form.submit();
+      window.setTimeout(() => {
+        try {
+          document.body.removeChild(form);
+        } catch {}
+      }, 1500);
+
+      setIsPreparingPayHere(false);
     } catch {
-      inIframe = true;
-    }
-
-    if (!inIframe) {
-      window.location.assign(linkUrl);
-    } else {
-      openSafeExternalLink(linkUrl);
+      setIsPreparingPayHere(false);
+      setPayhereCheckoutError('PayHere ද්වාරයට සම්බන්ධ වීමේ ජාල දෝෂයකි. කරුණාකර නැවත උත්සාහ කරන්න.');
     }
   };
 
@@ -891,131 +884,170 @@ export const PackagePurchaseModal: React.FC = () => {
         </div>
       )}
 
-      {/* PayHere Online Payment Link Display */}
+      {/* PayHere Integrations Direct Card/Wallet Checkout */}
       {paymentMethod === 'payhere' && (
         <div className="space-y-3 text-xs">
-          {discountAmount > 0 && activePayHereLinks.length === 0 ? (
-            <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3 text-amber-950">
-              <div className="space-y-1">
-                <p className="font-extrabold text-sm">
-                  Promo වට්ටම ({appliedPromo?.promoCode}) සහිත මුදල: රු. {finalPayablePrice.toLocaleString()}
-                </p>
-                <p className="text-xs leading-relaxed">
-                  මෙම වට්ටම් මුදලට ගැළපෙන ස්ථිර PayHere Link එකක් නොමැති බැවින්, කරුණාකර{' '}
-                  <strong>Bank Transfer</strong> හෝ <strong>LankaQR</strong> හරහා රු.{' '}
-                  {finalPayablePrice.toLocaleString()} ගෙවා Slip පත Upload කරන්න.
+          <div className="bg-gradient-to-br from-indigo-50/90 via-blue-50/60 to-white border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700 flex flex-wrap items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-indigo-700" />
+                  <span>PayHere Integrations · Secure Gateway</span>
+                </div>
+                <h5 className="font-black text-sm sm:text-base text-slate-900">
+                  {currentPkgInfo.name}
+                </h5>
+                <p className="text-[11px] text-slate-600">
+                  වලංගු කාලය: <strong>{currentPkgInfo.duration}</strong> · කාඩ්පත් සහ Digital Wallets
                 </p>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('bank')}
-                  className="px-3.5 py-2 rounded-lg bg-[#092B63] text-white font-bold text-xs cursor-pointer"
-                >
-                  Bank Transfer වෙත යන්න
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('qr')}
-                  className="px-3.5 py-2 rounded-lg bg-emerald-700 text-white font-bold text-xs cursor-pointer"
-                >
-                  LankaQR වෙත යන්න
-                </button>
-                <button
-                  type="button"
-                  disabled={isPreparingPayHere}
-                  onClick={() =>
-                    void handleOpenPayHereLink(
-                      'dynamic_checkout',
-                      `PayHere (${appliedPromo?.promoCode})`,
-                      '',
-                      finalPayablePrice
-                    )
-                  }
-                  className="px-3.5 py-2 rounded-lg bg-indigo-700 text-white font-bold text-xs cursor-pointer"
-                >
-                  {isPreparingPayHere ? 'පරීක්ෂා වෙමින්...' : 'PayHere Dynamic Checkout උත්සාහ කරන්න'}
-                </button>
-              </div>
-            </div>
-          ) : activePayHereLinks.length === 0 ? (
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-slate-600 space-y-1">
-              <p className="font-bold">
-                මෙම පැකේජය ({currentPkgInfo.name}) සඳහා තවම PayHere Payment Link එකක් එක් කර නොමැත.
-              </p>
-              <p className="text-[11px] text-slate-500">
-                කරුණාකර Bank Transfer හෝ LankaQR ක්‍රමය තෝරා ගෙවීම් සිදු කරන්න.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {activePayHereLinks.map((link) => (
-                <div
-                  key={link.id}
-                  className="bg-gradient-to-br from-indigo-50/80 via-blue-50/50 to-white border-2 border-indigo-200 rounded-2xl p-4 space-y-3"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700 flex flex-wrap items-center gap-1.5">
-                        <span>PayHere Secure Checkout · Visa / Master / Frimi / eZ Cash</span>
-                        {(link.payId || extractPayIdFromUrl(link.payhereUrl)) && (
-                          <span className="px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-900 font-mono">
-                            ID: {link.payId || extractPayIdFromUrl(link.payhereUrl)}
-                          </span>
-                        )}
-                      </div>
-                      <h5 className="font-black text-sm text-slate-900">{link.title}</h5>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-base font-black text-indigo-900 tabular-nums">
-                        රු. {Number(link.amount || currentPkgInfo.price).toLocaleString()}
-                      </div>
-                    </div>
+              <div className="text-right">
+                {hasActivePromo && (
+                  <div className="text-[11px] text-slate-400 line-through tabular-nums">
+                    රු. {originalPrice.toLocaleString()}
                   </div>
+                )}
+                <div className="text-xl font-black text-indigo-900 tabular-nums">
+                  රු. {finalPayablePrice.toLocaleString()}
+                </div>
+                <div className="text-[10px] font-bold text-indigo-700">
+                  ස්වයංක්‍රීයව ගණනය කළ නිවැරදි මුදල
+                </div>
+              </div>
+            </div>
 
-                  {link.description && (
-                    <p className="text-[11px] text-slate-600 leading-relaxed">{link.description}</p>
-                  )}
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-600 bg-white/80 border border-indigo-100 rounded-xl px-3 py-2">
+              <span>සහය දක්වන ගෙවීම් ක්‍රම:</span>
+              <span className="text-indigo-900">Visa</span>
+              <span>·</span>
+              <span className="text-indigo-900">MasterCard</span>
+              <span>·</span>
+              <span className="text-indigo-900">Amex</span>
+              <span>·</span>
+              <span className="text-indigo-900">FriMi</span>
+              <span>·</span>
+              <span className="text-indigo-900">Genie</span>
+              <span>·</span>
+              <span className="text-indigo-900">iPay</span>
+              <span>·</span>
+              <span className="text-indigo-900">ComBank Q+</span>
+              <span>·</span>
+              <span className="text-indigo-900">Google Pay</span>
+            </div>
 
+            {payhereDomainWarning && (
+              <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3.5 text-[11px] text-amber-950 space-y-2.5">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-xs text-amber-950">
+                      PayHere Live Gateway ආරක්ෂක දැනුම්දීම (PH-0013 වැළැක්වීම)
+                    </p>
+                    <p className="leading-relaxed">
+                      {payhereDomainWarning.isWwwMismatch ? (
+                        <>
+                          PayHere Portal හි ලියාපදිංචි කර ඇත්තේ{' '}
+                          <code className="font-mono font-bold bg-white/80 px-1 rounded">
+                            {payhereDomainWarning.registeredDomain}
+                          </code>{' '}
+                          නමුත් ඔබ දැනට සිටින්නේ{' '}
+                          <code className="font-mono font-bold bg-white/80 px-1 rounded">
+                            {payhereDomainWarning.currentHost}
+                          </code>{' '}
+                          මතය. PayHere මගින් <strong>PH-0013 (Unauthorized payment request)</strong> දෝෂය ලැබීම වැළැක්වීමට ප්‍රධාන Domain එක වෙත යන්න.
+                        </>
+                      ) : (
+                        <>
+                          PayHere Live Mode අනුමත කර ඇත්තේ{' '}
+                          <code className="font-mono font-bold bg-white/80 px-1 rounded">
+                            {payhereDomainWarning.registeredDomain}
+                          </code>{' '}
+                          Domain එක සඳහා පමණි. ඔබ දැනට සිටින Preview / Staging Domain එක (
+                          <code className="font-mono font-bold bg-white/80 px-1 rounded break-all">
+                            {payhereDomainWarning.currentHost}
+                          </code>
+                          ) PayHere මගින් <strong>Unauthorized payment request / PH-0013</strong> ලෙස ප්‍රතික්ෂේප කෙරේ.
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <a
+                    href={payhereDomainWarning.liveSiteUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-extrabold text-[11px] shadow-xs"
+                  >
+                    <span>{payhereDomainWarning.registeredDomain} වෙතින් ගෙවන්න</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                   <button
                     type="button"
-                    disabled={isPreparingPayHere}
-                    onClick={() =>
-                      void handleOpenPayHereLink(
-                        link.id,
-                        link.title,
-                        link.payhereUrl,
-                        Number(link.amount || currentPkgInfo.price)
-                      )
-                    }
-                    className="w-full py-3.5 px-4 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:opacity-65 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+                    onClick={() => void handleStartPayHereIntegrationsCheckout(true)}
+                    className="px-3 py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-bold text-[11px] cursor-pointer"
                   >
-                    <CreditCard className="w-4 h-4 text-amber-300" />
-                      <span>
-                        {isPreparingPayHere
-                          ? 'PayHere වෙත සම්බන්ධ වෙමින්...'
-                          : 'PayHere හරහා දැන් ගෙවන්න (Pay Now)'}
-                      </span>
-                      <ExternalLink className="w-3.5 h-3.5 opacity-85" />
-                    </button>
-                  </div>
-                ))}
-
-              <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 text-[11px] text-slate-800 leading-relaxed space-y-1">
-                <p className="font-extrabold flex items-center gap-1.5 text-[#092B63]">
-                  <ShieldCheck className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
-                  <span>PayHere ආරක්ෂිත ගෙවීම් සහ Admin අනුමැතිය:</span>
-                </p>
-                <p>
-                  ඉහත <strong>&ldquo;PayHere හරහා දැන් ගෙවන්න&rdquo;</strong> ක්ලික් කර ගෙවීම සම්පූර්ණ කළ පසු PayHere පද්ධතියෙන් ලැබෙන නිල ගෙවීම් තහවුරු කිරීම (Webhook Signature) Admin වෙත යොමු කෙරේ. Admin විසින් එය පරීක්ෂා කර අනුමත කළ වහාම ඔබගේ පැකේජය සක්‍රිය වනු ඇත.
-                </p>
+                    Force Submit (දැනටමත් Add කර ඇත්නම්)
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+
+            {payhereCheckoutError && (
+              <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-[11px] text-amber-950 space-y-2">
+                <p className="font-bold leading-relaxed">{payhereCheckoutError}</p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('bank')}
+                    className="px-3 py-1.5 rounded-lg bg-[#092B63] text-white font-bold cursor-pointer"
+                  >
+                    Bank Transfer තෝරන්න
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('qr')}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer"
+                  >
+                    LankaQR තෝරන්න
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={isPreparingPayHere}
+              onClick={() => void handleStartPayHereIntegrationsCheckout(false)}
+              className="w-full py-3.5 px-4 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:opacity-65 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+            >
+              {isPreparingPayHere ? (
+                <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+              ) : (
+                <CreditCard className="w-4 h-4 text-amber-300" />
+              )}
+              <span>
+                {isPreparingPayHere
+                  ? 'PayHere ආරක්ෂිත පද්ධතියට සම්බන්ධ වෙමින්...'
+                  : `PayHere හරහා දැන් ගෙවන්න (රු. ${finalPayablePrice.toLocaleString()})`}
+              </span>
+              <ExternalLink className="w-3.5 h-3.5 opacity-85" />
+            </button>
+          </div>
+
+          <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 text-[11px] text-slate-800 leading-relaxed space-y-1">
+            <p className="font-extrabold flex items-center gap-1.5 text-[#092B63]">
+              <ShieldCheck className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
+              <span>Webhook Signature මගින් ක්ෂණික පැකේජ සක්‍රිය කිරීම:</span>
+            </p>
+            <p>
+              ඔබ තෝරාගත් <strong>{currentPkgInfo.name}</strong> සඳහා නිවැරදි මුදල වන <strong>රු. {finalPayablePrice.toLocaleString()}</strong> පමණක් PayHere හරහා අය කෙරේ. ගෙවීම සාර්ථක වූ සැණින් Webhook Signature එක Admin වෙත යොමු වන අතර Admin එය Accept කළ ක්ෂණිකව ඔබගේ පැකේජය ස්වයංක්‍රීයව සක්‍රිය වේ.
+            </p>
+          </div>
         </div>
       )}
 
-      {paymentMethod === 'payhere' && activePayHereLinks.length > 0 && !showManualPayHereForm ? (
+      {paymentMethod === 'payhere' && !showManualPayHereForm ? (
         <div className={`pt-2 flex flex-wrap items-center ${showBackToStep2 ? 'justify-between' : 'justify-end'} gap-2.5 text-xs`}>
           {showBackToStep2 && (
             <button

@@ -1,7 +1,11 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { memo, useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { StudentReview } from '../types';
-import { AnimatePresence, motion } from 'motion/react';
+import {
+  computeDeterministicLiveOnlineCount,
+  stepOrganicLiveOnlineCount,
+} from '../utils/deviceId';
+import { motion } from 'motion/react';
 import {
   Award,
   CheckCircle2,
@@ -27,6 +31,41 @@ const BG_GRADIENTS = [
   'from-rose-600 to-red-700',
 ];
 
+const LiveOnlineCounter: React.FC<{ initialCount: number }> = memo(({ initialCount }) => {
+  const [count, setCount] = useState<number>(() =>
+    initialCount > 0 ? initialCount : computeDeterministicLiveOnlineCount()
+  );
+
+  useEffect(() => {
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const scheduleNextTick = () => {
+      const delayMs = 2600 + Math.floor(Math.random() * 5200);
+      timerId = window.setTimeout(() => {
+        if (cancelled) return;
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          setCount((prev) => stepOrganicLiveOnlineCount(prev));
+        }
+        scheduleNextTick();
+      }, delayMs);
+    };
+
+    scheduleNextTick();
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, []);
+
+  return (
+    <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-300 tabular-nums flex items-baseline gap-1">
+      <span>{count}</span>
+      <span className="text-lg font-bold text-emerald-300">+</span>
+    </div>
+  );
+});
+
 export const LiveStatsAndReviewsSection: React.FC = () => {
   const { liveMembersCount, reviews } = useApp();
 
@@ -38,7 +77,6 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
     [reviews]
   );
 
-  const displayLiveCount = liveMembersCount;
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [cardsPerView, setCardsPerView] = useState(3);
   const [isPaused, setIsPaused] = useState(false);
@@ -201,10 +239,7 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
         <div>
           <div className="text-center max-w-3xl mx-auto space-y-3 mb-10">
             <div className="inline-flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-800 px-3.5 sm:px-4 py-1.5 rounded-full text-xs font-bold shadow-2xs max-w-full">
-              <span className="relative flex h-2.5 w-2.5 shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-              </span>
+              <span className="inline-flex rounded-full h-2 w-2 bg-emerald-600 shrink-0" />
               <span>සජීවීව සම්බන්ධ වී සිටින සිසුන් (Live Active Counter)</span>
             </div>
             <h2 className="text-2xl sm:text-4xl font-black text-[#092B63] tracking-tight">
@@ -222,17 +257,14 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
               <div className="absolute -right-6 -bottom-6 w-32 h-32 bg-emerald-500/20 rounded-full blur-2xl pointer-events-none" />
               <div className="flex items-center justify-between mb-4">
                 <span className="inline-flex items-center gap-2 text-emerald-200 text-[11px] font-black uppercase tracking-wider">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="w-2 h-2 rounded-full bg-emerald-400" />
                   Live Online
                 </span>
                 <Clock className="w-5 h-5 text-emerald-300" />
               </div>
 
               <div className="space-y-1">
-                <div className="text-4xl sm:text-5xl font-black tracking-tight text-emerald-300 tabular-nums flex items-baseline gap-1">
-                  <span>{displayLiveCount}</span>
-                  <span className="text-lg font-bold text-emerald-300">+</span>
-                </div>
+                <LiveOnlineCounter initialCount={liveMembersCount} />
                 <div className="text-sm font-bold text-white">දැනට සක්‍රීය සිසුන්</div>
               </div>
             </div>
@@ -404,23 +436,19 @@ export const LiveStatsAndReviewsSection: React.FC = () => {
             >
               <div className="overflow-hidden py-1">
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  <AnimatePresence initial={false} mode="popLayout">
-                    {windowedSliderReviews.map(({ review: rev, originalIndex }) => (
-                      <motion.button
-                        key={rev.id}
-                        type="button"
-                        layout="position"
-                        initial={{ opacity: 0, x: 48 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        exit={{ opacity: 0, x: -48 }}
-                        transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-                        onClick={() => setSelectedReview(rev)}
-                        className="text-left bg-white rounded-2xl border border-slate-200/90 hover:border-[#092B63]/40 shadow-sm hover:shadow-md p-5 sm:p-6 space-y-4 flex flex-col justify-between group cursor-pointer h-full"
-                      >
-                        {renderReviewCardContent(rev, originalIndex, true)}
-                      </motion.button>
-                    ))}
-                  </AnimatePresence>
+                  {windowedSliderReviews.map(({ review: rev, originalIndex }) => (
+                    <motion.button
+                      key={`${rev.id}-${activeSlideIndex}`}
+                      type="button"
+                      initial={{ opacity: 0.4, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+                      onClick={() => setSelectedReview(rev)}
+                      className="text-left bg-white rounded-2xl border border-slate-200/90 hover:border-[#092B63]/40 shadow-sm hover:shadow-md p-5 sm:p-6 space-y-4 flex flex-col justify-between group cursor-pointer h-full"
+                    >
+                      {renderReviewCardContent(rev, originalIndex, true)}
+                    </motion.button>
+                  ))}
                 </div>
               </div>
 

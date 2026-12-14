@@ -125,6 +125,12 @@ export interface QuestionOption {
   id: number;
   text: string;
   imageUrl?: string;
+  audioScriptKorean?: string;
+}
+
+export interface QuestionVocabGloss {
+  ko: string;
+  si: string;
 }
 
 export interface Question {
@@ -133,6 +139,8 @@ export interface Question {
   chapter: number;
   questionKorean: string;
   questionSinhala?: string;
+  optionMeaningsSinhala?: string[];
+  vocabGlossarySinhala?: QuestionVocabGloss[];
   audioScriptKorean?: string; // Spoken TTS transcript used when prompt text hides transcript
   audioUrl?: string; // for listening
   imageUrl?: string;
@@ -156,6 +164,7 @@ export interface UBTExam {
   questions: Question[];
   category: 'Full Mock' | 'Reading Special' | 'Listening Special' | 'Past Paper Model' | 'OMR Paper';
   examMode?: 'ubt' | 'omr';
+  sortOrder?: number;
   omrPdfUrl?: string;
   omrTotalQuestions?: number;
   omrAnswerKey?: Record<number, number>; // Question number (1-N) -> Correct option (1-4)

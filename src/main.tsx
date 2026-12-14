@@ -2,13 +2,20 @@ import './utils/polyfills';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
-import { triggerGuardedChunkReload } from './utils/lazyWithRetry';
 import './index.css';
 
 window.addEventListener('vite:preloadError', (event) => {
   event.preventDefault();
-  triggerGuardedChunkReload('preload');
 });
+
+try {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has('_eps_r')) {
+    url.searchParams.delete('_eps_r');
+    const cleanUrl = `${url.pathname}${url.search}${url.hash}`;
+    window.history.replaceState(null, '', cleanUrl || '/');
+  }
+} catch {}
 
 const rootEl = document.getElementById('root');
 

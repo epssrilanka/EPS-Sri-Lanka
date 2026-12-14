@@ -4,23 +4,31 @@
 
 import {
   clearPersistedGatewayToken,
+  clearPersistedGatewayTokenAsync,
   readPersistedGatewayTokenAsync,
   readPersistedGatewayTokenSync,
   savePersistedGatewayToken,
 } from './persistentSession';
 
 let memoryGatewayToken: string | null = readPersistedGatewayTokenSync();
+let authEpoch = 0;
+let activeBootstrapController: AbortController | null = null;
+let inflightBootstrap: Promise<unknown> | null = null;
 
 export function getGatewayToken(): string | null {
   return memoryGatewayToken;
 }
 
 export async function hydrateGatewayTokenAsync(): Promise<string | null> {
+  const startEpoch = authEpoch;
   if (!memoryGatewayToken) {
     memoryGatewayToken = readPersistedGatewayTokenSync();
   }
   if (memoryGatewayToken) return memoryGatewayToken;
   const restored = await readPersistedGatewayTokenAsync();
+  if (authEpoch !== startEpoch) {
+    return memoryGatewayToken;
+  }
   if (restored) {
     memoryGatewayToken = restored;
   }
@@ -42,6 +50,24 @@ export function clearGatewayToken(): void {
   clearPersistedGatewayToken();
 }
 
+export function invalidateGatewayAuthState(): void {
+  authEpoch += 1;
+  memoryGatewayToken = null;
+  inflightBootstrap = null;
+  if (activeBootstrapController) {
+    try {
+      activeBootstrapController.abort();
+    } catch {}
+    activeBootstrapController = null;
+  }
+  clearPersistedGatewayToken();
+}
+
+export async function clearGatewayTokenCompletelyAsync(): Promise<void> {
+  invalidateGatewayAuthState();
+  await clearPersistedGatewayTokenAsync();
+}
+
 function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
   const activeToken = memoryGatewayToken || readPersistedGatewayTokenSync();
   if (activeToken && !memoryGatewayToken) {
@@ -57,8 +83,6 @@ function buildAuthHeaders(extra?: Record<string, string>): Record<string, string
   }
   return headers;
 }
-
-let inflightBootstrap: Promise<unknown> | null = null;
 
 export function isTransientNetworkError(err: unknown): boolean {
   if (!err) return false;
@@ -77,16 +101,24 @@ export function isTransientNetworkError(err: unknown): boolean {
 }
 
 async function performBootstrapFetch<T = Record<string, unknown>>(): Promise<T> {
+  const epochAtStart = authEpoch;
   await hydrateGatewayTokenAsync();
+  if (authEpoch !== epochAtStart) {
+    throw new DOMException('Aborted due to auth state change', 'AbortError');
+  }
   const maxAttempts = 3;
   let lastErr: unknown = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (authEpoch !== epochAtStart) {
+      throw new DOMException('Aborted due to auth state change', 'AbortError');
+    }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       throw new TypeError('Failed to fetch');
     }
 
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeBootstrapController = controller;
     const timeoutId =
       controller && typeof window !== 'undefined'
         ? window.setTimeout(() => controller.abort(), 25000)
@@ -100,6 +132,9 @@ async function performBootstrapFetch<T = Record<string, unknown>>(): Promise<T> 
         headers: buildAuthHeaders(),
         signal: controller?.signal,
       });
+      if (authEpoch !== epochAtStart) {
+        throw new DOMException('Aborted due to auth state change', 'AbortError');
+      }
       const data = (await res.json().catch(() => ({}))) as T & { ok?: boolean; error?: string };
       if (!res.ok) {
         throw new Error(data?.error || `Bootstrap failed (${res.status})`);
@@ -108,6 +143,7 @@ async function performBootstrapFetch<T = Record<string, unknown>>(): Promise<T> 
     } catch (err) {
       lastErr = err;
       const shouldRetry =
+        authEpoch === epochAtStart &&
         attempt < maxAttempts &&
         isTransientNetworkError(err) &&
         (typeof navigator === 'undefined' || navigator.onLine !== false);
@@ -117,6 +153,9 @@ async function performBootstrapFetch<T = Record<string, unknown>>(): Promise<T> 
       const delayMs = attempt === 1 ? 350 : 950;
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     } finally {
+      if (activeBootstrapController === controller) {
+        activeBootstrapController = null;
+      }
       if (timeoutId !== null && typeof window !== 'undefined') {
         window.clearTimeout(timeoutId);
       }
@@ -164,7 +203,12 @@ export async function callGateway<T = Record<string, unknown>>(
   action: string,
   payload: Record<string, unknown> = {}
 ): Promise<GatewayResponse<T> & T> {
-  await hydrateGatewayTokenAsync();
+  const isLogoutAction =
+    action === 'logout' || action === 'logout_publisher' || action === 'logout_lecturer';
+  if (!isLogoutAction) {
+    await hydrateGatewayTokenAsync();
+  }
+  const epochAtCall = authEpoch;
   const maxAttempts = RETRYABLE_GATEWAY_ACTIONS.has(action) ? 2 : 1;
   let res: Response | null = null;
   let lastErr: unknown = null;
@@ -209,13 +253,12 @@ export async function callGateway<T = Record<string, unknown>>(
 
   const json = (await res.json().catch(() => ({}))) as GatewayResponse<T> & T;
 
+  const isAuthMutatingAction = action === 'login' || action === 'register_student';
   if (typeof json?.gatewayToken === 'string' && json.gatewayToken.trim()) {
-    setGatewayToken(json.gatewayToken);
-  } else if (
-    (action === 'logout' || action === 'logout_publisher' || action === 'logout_lecturer') &&
-    json?.ok &&
-    json.gatewayToken === null
-  ) {
+    if (isAuthMutatingAction || authEpoch === epochAtCall) {
+      setGatewayToken(json.gatewayToken);
+    }
+  } else if (isLogoutAction && json?.ok && json.gatewayToken === null) {
     clearGatewayToken();
   }
 

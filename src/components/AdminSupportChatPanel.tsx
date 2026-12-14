@@ -723,9 +723,9 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
       ? sessions
       : sessions.filter(
           (s) =>
-            s.studentName.toLowerCase().includes(q) ||
-            s.studentUsername.toLowerCase().includes(q) ||
-            s.studentPackageTier.toLowerCase().includes(q)
+            String(s.studentName || '').toLowerCase().includes(q) ||
+            String(s.studentUsername || '').toLowerCase().includes(q) ||
+            String(s.studentPackageTier || '').toLowerCase().includes(q)
         );
     return [...list].sort((a, b) => {
       const aPrem = a.studentPackageTier === 'premium' ? 1 : 0;
@@ -759,7 +759,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
         (u) =>
           u.username &&
           selectedSession.studentUsername &&
-          u.username.toLowerCase() === selectedSession.studentUsername.toLowerCase()
+          String(u.username).toLowerCase() === String(selectedSession.studentUsername).toLowerCase()
       ) ||
       null
     );
@@ -772,11 +772,11 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
 
   const selectedStudentOrders = useMemo(() => {
     if (!selectedSession) return [];
-    const tail = (selectedSession.studentWhatsapp || selectedStudentProfile?.whatsapp || '')
+    const tail = String(selectedSession.studentWhatsapp || selectedStudentProfile?.whatsapp || '')
       .replace(/\D/g, '')
       .slice(-9);
     return orders.filter(
-      (o) => tail && o.whatsapp.replace(/\D/g, '').slice(-9) === tail
+      (o) => tail && String(o.whatsapp || '').replace(/\D/g, '').slice(-9) === tail
     );
   }, [selectedSession, selectedStudentProfile, orders]);
 
@@ -1447,7 +1447,7 @@ export const AdminSupportChatPanel: React.FC<AdminSupportChatPanelProps> = ({ ch
                 <div className="space-y-4 text-xs">
                   <div className="flex items-center gap-3">
                     <div className="w-11 h-11 rounded-xl bg-[#092B63] text-white flex items-center justify-center font-black text-base shrink-0">
-                      {selectedSession.studentName.slice(0, 1)}
+                      {String(selectedSession.studentName || selectedSession.studentUsername || 'S').slice(0, 1)}
                     </div>
                     <div className="min-w-0">
                       <div className="font-extrabold text-slate-900 truncate">

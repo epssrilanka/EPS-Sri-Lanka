@@ -1,4 +1,5 @@
 import type { Question, UBTExam } from '../types';
+import { STARTER_EXAMS_SINHALA_META } from './starterExamsSinhalaMeta';
 
 function makeChapter5Question(
   examId: string,
@@ -13,11 +14,17 @@ function makeChapter5Question(
     correct: number;
   }
 ): Question {
+  const id = `${examId}_q${String(idx + 1).padStart(2, '0')}`;
+  const meta = STARTER_EXAMS_SINHALA_META[id];
   return {
-    id: `${examId}_q${String(idx + 1).padStart(2, '0')}`,
+    id,
     type: spec.type,
     chapter: 5,
     questionKorean: spec.prompt,
+    questionSinhala: meta?.questionSinhala,
+    vocabGlossarySinhala: meta?.vocabGlossarySinhala,
+    optionMeaningsSinhala: meta?.optionMeaningsSinhala,
+    explanationSinhala: meta?.explanationSinhala,
     audioScriptKorean: spec.audioScriptKorean,
     imageUrl: spec.imageUrl,
     options: spec.opts.map((opt, optIdx) => {

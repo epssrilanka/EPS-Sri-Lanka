@@ -22,6 +22,12 @@ export async function onRequest(context: PayHereCfContext): Promise<Response> {
   }
 
   const rawBody = await parseRequestBodyToRecord(request);
-  const result = await createPayHereCheckoutSession(rawBody, env || {});
+  const result = await createPayHereCheckoutSession(rawBody, env || {}, {
+    originHeader: request.headers.get('origin') || undefined,
+    refererHeader: request.headers.get('referer') || undefined,
+    hostHeader:
+      request.headers.get('x-forwarded-host') || request.headers.get('host') || undefined,
+    protoHeader: request.headers.get('x-forwarded-proto') || undefined,
+  });
   return payhereJsonResponse(result.body, result.status);
 }

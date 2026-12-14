@@ -10,9 +10,73 @@ export function isDynamicImportError(error: unknown): boolean {
       : typeof error === 'string'
       ? error
       : '';
-  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError|Loading chunk/i.test(
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Unable to preload CSS|ChunkLoadError|Loading chunk|Unexpected token\s*['"`]?<|Load failed|dynamically imported module/i.test(
     message
   );
+}
+
+async function clearRuntimeCachesBestEffort(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const tasks: Promise<unknown>[] = [];
+
+  try {
+    if ('caches' in window && window.caches?.keys) {
+      tasks.push(
+        window.caches
+          .keys()
+          .then((keys) => Promise.all(keys.map((k) => window.caches.delete(k))))
+          .catch(() => {})
+      );
+    }
+  } catch {}
+
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker?.getRegistrations) {
+      tasks.push(
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => {})
+      );
+    }
+  } catch {}
+
+  if (tasks.length > 0) {
+    await Promise.race([
+      Promise.allSettled(tasks),
+      new Promise<void>((resolve) => window.setTimeout(resolve, 500)),
+    ]);
+  }
+}
+
+export async function clearAppCachesAndReload(options?: {
+  clearStorageKeys?: string[];
+  clearSessionStorage?: boolean;
+}): Promise<void> {
+  if (typeof window === 'undefined') return;
+
+  if (Array.isArray(options?.clearStorageKeys)) {
+    for (const k of options.clearStorageKeys) {
+      try {
+        window.localStorage.removeItem(k);
+      } catch {}
+    }
+  }
+  if (options?.clearSessionStorage) {
+    try {
+      window.sessionStorage.clear();
+    } catch {}
+  }
+
+  await clearRuntimeCachesBestEffort();
+
+  try {
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('_eps_r', String(Date.now()));
+    window.location.replace(nextUrl.toString());
+  } catch {
+    window.location.reload();
+  }
 }
 
 export function triggerGuardedChunkReload(chunkKey: string): boolean {
@@ -23,7 +87,7 @@ export function triggerGuardedChunkReload(chunkKey: string): boolean {
     const now = Date.now();
     if (!Number.isFinite(prev) || now - prev > RELOAD_COOLDOWN_MS) {
       window.sessionStorage.setItem(key, String(now));
-      window.location.reload();
+      void clearAppCachesAndReload();
       return true;
     }
   } catch {}
@@ -31,8 +95,8 @@ export function triggerGuardedChunkReload(chunkKey: string): boolean {
 }
 
 /**
- * Wraps React.lazy with automatic transient retries and a single guarded reload
- * if a dynamic module chunk becomes stale after a rebuild or dev server restart.
+ * Wraps React.lazy with automatic transient retries and a single guarded
+ * cache-busted reload if a dynamic module chunk becomes stale on mobile/Safari.
  */
 export function lazyWithRetry<T extends ComponentType<any>>(
   importer: () => Promise<{ default: T }>,

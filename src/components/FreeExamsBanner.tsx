@@ -1,11 +1,14 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
+import { sortUbtExamsSimpleToComplex } from '../utils/ubtExamSanitizer';
 import { Clock, GraduationCap, Play, Sparkles } from 'lucide-react';
 
 export const FreeExamsBanner: React.FC = () => {
   const { exams, setActiveExamId, setActiveView } = useApp();
 
-  const freeExams = exams.filter((e) => e.isFreeOnHomepage || e.packageTier === 'free');
+  const freeExams = sortUbtExamsSimpleToComplex(
+    exams.filter((e) => e.isFreeOnHomepage)
+  ).slice(0, 6);
 
   return (
     <section className="py-16 bg-gradient-to-b from-white via-blue-50/40 to-white border-b border-slate-200" id="free-exams">

@@ -83,7 +83,7 @@ export const NotificationAdBanner: React.FC = () => {
               className="w-5 h-5 rounded object-cover shrink-0"
             />
           ) : (
-            <Bell className="w-4 h-4 text-amber-300 shrink-0 animate-bounce" />
+            <Bell className="w-4 h-4 text-amber-300 shrink-0" />
           )}
 
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0 flex-1">

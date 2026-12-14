@@ -4,11 +4,22 @@ export interface PayHereEnv {
   PAYHERE_APP_ID?: string;
   PAYHERE_APP_SECRET?: string;
   PAYHERE_ENV?: string;
+  PAYHERE_REGISTERED_DOMAIN?: string;
+  PAYHERE_ALLOWED_DOMAINS?: string;
   VITE_SUPABASE_URL?: string;
   SUPABASE_URL?: string;
+  PUBLIC_SUPABASE_URL?: string;
+  NEXT_PUBLIC_SUPABASE_URL?: string;
+  SUPABASE_PROJECT_URL?: string;
   VITE_SUPABASE_ANON_KEY?: string;
   SUPABASE_ANON_KEY?: string;
+  PUBLIC_SUPABASE_ANON_KEY?: string;
+  NEXT_PUBLIC_SUPABASE_ANON_KEY?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
+  VITE_SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SERVICE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
 }
 
 export interface PayHereCfContext {
@@ -16,30 +27,59 @@ export interface PayHereCfContext {
   env?: PayHereEnv;
 }
 
+export interface PayHereRequestMeta {
+  originHeader?: string;
+  refererHeader?: string;
+  hostHeader?: string;
+  protoHeader?: string;
+}
+
+function cleanEnvString(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function readRuntimeEnv(key: string): string {
   if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
-    return process.env[key]!.trim();
+    return cleanEnvString(process.env[key]);
   }
   return '';
 }
 
 function getPayHereEnvValue(env: PayHereEnv = {}, key: keyof PayHereEnv): string {
-  const direct = env[key];
-  if (typeof direct === 'string' && direct.trim()) {
-    return direct.trim();
-  }
+  const direct = cleanEnvString(env[key]);
+  if (direct) return direct;
   return readRuntimeEnv(String(key));
 }
 
 function getSupabaseConfig(env: PayHereEnv = {}) {
-  const sbUrl = (
+  let sbUrl = (
     getPayHereEnvValue(env, 'SUPABASE_URL') ||
-    getPayHereEnvValue(env, 'VITE_SUPABASE_URL')
+    getPayHereEnvValue(env, 'VITE_SUPABASE_URL') ||
+    getPayHereEnvValue(env, 'PUBLIC_SUPABASE_URL') ||
+    getPayHereEnvValue(env, 'NEXT_PUBLIC_SUPABASE_URL') ||
+    getPayHereEnvValue(env, 'SUPABASE_PROJECT_URL')
   ).replace(/\/+$/, '');
+  if (sbUrl && !/^https?:\/\//i.test(sbUrl)) {
+    sbUrl = `https://${sbUrl}`;
+  }
   const sbKey = (
     getPayHereEnvValue(env, 'SUPABASE_SERVICE_ROLE_KEY') ||
+    getPayHereEnvValue(env, 'SUPABASE_SERVICE_KEY') ||
+    getPayHereEnvValue(env, 'SUPABASE_SECRET_KEY') ||
     getPayHereEnvValue(env, 'SUPABASE_ANON_KEY') ||
-    getPayHereEnvValue(env, 'VITE_SUPABASE_ANON_KEY')
+    getPayHereEnvValue(env, 'VITE_SUPABASE_ANON_KEY') ||
+    getPayHereEnvValue(env, 'PUBLIC_SUPABASE_ANON_KEY') ||
+    getPayHereEnvValue(env, 'NEXT_PUBLIC_SUPABASE_ANON_KEY') ||
+    getPayHereEnvValue(env, 'SUPABASE_PUBLISHABLE_KEY') ||
+    getPayHereEnvValue(env, 'VITE_SUPABASE_PUBLISHABLE_KEY')
   ).trim();
   return { sbUrl, sbKey };
 }
@@ -322,31 +362,71 @@ async function recordPendingPayHereOrderInDb(
     };
   }
 
+  // Enrich customer/package info from payhere_checkout_intents if intentToken was passed in custom_1
+  let hydratedFullName = params.fullName || null;
+  let hydratedWhatsapp = params.whatsapp || null;
+  let hydratedEmail = params.email || null;
+  let hydratedNic = params.nic || null;
+  let hydratedCity = params.city || null;
+  let hydratedTier = params.packageTier || null;
+  let hydratedPromoCode: string | null = null;
+  let hydratedPublisherId: string | null = null;
+  let hydratedOriginalAmount: number | null = null;
+  let hydratedDiscountAmount: number | null = null;
+
+  if (params.intentToken) {
+    const intentRes = await supabaseRestFetch(
+      env,
+      `payhere_checkout_intents?intent_token=eq.${encodeURIComponent(params.intentToken)}&limit=1`
+    );
+    const intentRow = Array.isArray(intentRes.data)
+      ? (intentRes.data[0] as Record<string, unknown> | undefined)
+      : undefined;
+    if (intentRow) {
+      if (!hydratedFullName && typeof intentRow.full_name === 'string') hydratedFullName = intentRow.full_name;
+      if (!hydratedWhatsapp && typeof intentRow.whatsapp === 'string') hydratedWhatsapp = intentRow.whatsapp;
+      if (!hydratedEmail && typeof intentRow.email === 'string') hydratedEmail = intentRow.email;
+      if (!hydratedNic && typeof intentRow.nic === 'string') hydratedNic = intentRow.nic;
+      if (!hydratedCity && typeof intentRow.city === 'string') hydratedCity = intentRow.city;
+      if (!hydratedTier && typeof intentRow.package_tier === 'string') hydratedTier = intentRow.package_tier;
+      if (typeof intentRow.promo_code === 'string') hydratedPromoCode = intentRow.promo_code;
+      if (typeof intentRow.publisher_id === 'string') hydratedPublisherId = intentRow.publisher_id;
+      if (typeof intentRow.original_amount === 'number') hydratedOriginalAmount = intentRow.original_amount;
+      if (typeof intentRow.discount_amount === 'number') hydratedDiscountAmount = intentRow.discount_amount;
+    }
+  }
+
   // Create new PENDING order ONLY if we have whatsapp/student info (or intent)
   const resolvedTier =
-    params.packageTier && ['silver', 'gold', 'premium', 'video_course'].includes(params.packageTier)
-      ? params.packageTier
+    hydratedTier && ['silver', 'gold', 'premium', 'video_course'].includes(hydratedTier)
+      ? hydratedTier
       : 'silver';
   const newOrderId = params.orderId.startsWith('ord_') ? params.orderId : `ord_ph_${params.orderId}`;
+  const insertBody: Record<string, unknown> = {
+    id: newOrderId,
+    full_name: hydratedFullName || 'EPS Student',
+    whatsapp: hydratedWhatsapp || 'N/A',
+    email: hydratedEmail || 'student@epssrilanka.lk',
+    nic: hydratedNic || null,
+    city: hydratedCity || null,
+    package_tier: resolvedTier,
+    amount: params.amount ?? 0,
+    payment_method: 'payhere',
+    transaction_id: txnRef,
+    status: 'pending',
+    auto_activated: false,
+    submitted_at: new Date().toISOString(),
+    admin_notes: `${metaTags} PayHere payment verified — awaiting manual Admin approval`,
+  };
+  if (hydratedPromoCode) insertBody.promo_code = hydratedPromoCode;
+  if (hydratedPublisherId) insertBody.publisher_id = hydratedPublisherId;
+  if (hydratedOriginalAmount !== null) insertBody.original_amount = hydratedOriginalAmount;
+  if (hydratedDiscountAmount !== null) insertBody.discount_amount = hydratedDiscountAmount;
+
   const insertRes = await supabaseRestFetch(env, 'payment_orders', {
     method: 'POST',
     headers: { Prefer: 'return=representation' },
-    body: JSON.stringify({
-      id: newOrderId,
-      full_name: params.fullName || 'EPS Student',
-      whatsapp: params.whatsapp || 'N/A',
-      email: params.email || 'student@epssrilanka.lk',
-      nic: params.nic || null,
-      city: params.city || null,
-      package_tier: resolvedTier,
-      amount: params.amount ?? 0,
-      payment_method: 'payhere',
-      transaction_id: txnRef,
-      status: 'pending',
-      auto_activated: false,
-      submitted_at: new Date().toISOString(),
-      admin_notes: `${metaTags} PayHere payment verified — awaiting manual Admin approval`,
-    }),
+    body: JSON.stringify(insertBody),
   });
 
   return {
@@ -354,9 +434,9 @@ async function recordPendingPayHereOrderInDb(
     alreadyApproved: false,
     orderId: newOrderId,
     transactionId: txnRef,
-    studentName: params.fullName || null,
-    whatsapp: params.whatsapp || null,
-    email: params.email || null,
+    studentName: hydratedFullName,
+    whatsapp: hydratedWhatsapp,
+    email: hydratedEmail,
     packageTier: resolvedTier,
     amount: params.amount ?? null,
   };
@@ -547,6 +627,14 @@ export async function processPayHereNotification(
     };
   }
 
+  const configuredMerchantId = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID');
+  if (configuredMerchantId && payload.merchant_id && payload.merchant_id !== configuredMerchantId) {
+    return {
+      status: 400,
+      body: { ok: false, verified: false, error: 'Invalid PayHere merchant_id' },
+    };
+  }
+
   const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET');
   let md5sigVerified = false;
 
@@ -590,6 +678,7 @@ export async function processPayHereNotification(
     subscription_id: payload.subscription_id || null,
   };
 
+  let loggedOk = false;
   const rpcLogRes = await callSupabaseRpc(env, 'record_payhere_notification', {
     p_merchant_id: payload.merchant_id || null,
     p_order_id: orderId,
@@ -604,8 +693,33 @@ export async function processPayHereNotification(
     p_custom_2: payload.custom_2 || null,
     p_raw_payload: safeRawPayload,
   });
+  loggedOk = rpcLogRes.ok;
 
-  // Never auto-activate student accounts; record a PENDING order with md5sig for Admin manual verification & approval.
+  if (!loggedOk) {
+    const restLogRes = await supabaseRestFetch(env, 'payhere_notifications', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: `phn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        merchant_id: payload.merchant_id || null,
+        order_id: orderId,
+        payment_id: payload.payment_id || null,
+        payhere_amount: Number.isFinite(parsedAmount) ? parsedAmount : null,
+        payhere_currency: payload.payhere_currency || null,
+        status_code: Number.isFinite(parsedStatus) ? parsedStatus : null,
+        status_message: payload.status_message || null,
+        method: payload.method || null,
+        md5sig: payload.md5sig || null,
+        md5sig_verified: md5sigVerified,
+        custom_1: payload.custom_1 || null,
+        custom_2: payload.custom_2 || null,
+        raw_payload: safeRawPayload,
+        received_at: new Date().toISOString(),
+      }),
+    });
+    loggedOk = restLogRes.ok;
+  }
+
+  // Never auto-activate student accounts; record a PENDING order with md5sig for Admin signature acceptance & approval.
   let pendingRecorded = false;
   if (parsedStatus === 2 && md5sigVerified) {
     const rec = await recordPendingPayHereOrderInDb(env, {
@@ -636,7 +750,7 @@ export async function processPayHereNotification(
       status_code: Number.isFinite(parsedStatus) ? parsedStatus : null,
       md5sig: payload.md5sig || null,
       verified: md5sigVerified,
-      logged: rpcLogRes.ok,
+      logged: loggedOk,
       auto_activated: false,
       pending_admin_approval: pendingRecorded,
     },
@@ -964,17 +1078,135 @@ export async function verifyPayHerePaymentAndActivate(
   };
 }
 
+const CANONICAL_PACKAGE_PRICES: Record<string, number> = {
+  silver: 1500,
+  gold: 4500,
+  premium: 6000,
+};
+
+const CANONICAL_VIDEO_COURSE_PRICES: Record<string, number> = {
+  free: 5500,
+  silver: 5000,
+  gold: 4000,
+  premium: 3000,
+};
+
+function digitsOnly(val: string): string {
+  return String(val || '').replace(/\D/g, '');
+}
+
+async function resolveAuthoritativePackagePrice(
+  env: PayHereEnv,
+  packageTier: string,
+  whatsapp: string,
+  studentUserId: string
+): Promise<number> {
+  if (packageTier === 'video_course') {
+    let activeTier = 'free';
+    if (studentUserId) {
+      const stuById = await supabaseRestFetch(
+        env,
+        `students?id=eq.${encodeURIComponent(studentUserId)}&select=package_tier,is_active&limit=1`
+      );
+      const row = Array.isArray(stuById.data)
+        ? (stuById.data[0] as Record<string, unknown> | undefined)
+        : undefined;
+      if (row && typeof row.package_tier === 'string') {
+        activeTier = row.package_tier.toLowerCase();
+      }
+    } else if (whatsapp) {
+      const waDigits = digitsOnly(whatsapp);
+      if (waDigits.length >= 9) {
+        const tail = waDigits.slice(-9);
+        const stuByWa = await supabaseRestFetch(
+          env,
+          `students?whatsapp=ilike.*${encodeURIComponent(tail)}*&select=package_tier,whatsapp&limit=5`
+        );
+        const rows = Array.isArray(stuByWa.data)
+          ? (stuByWa.data as Array<Record<string, unknown>>)
+          : [];
+        const matched = rows.find((r) => digitsOnly(String(r.whatsapp || '')).endsWith(tail));
+        if (matched && typeof matched.package_tier === 'string') {
+          activeTier = matched.package_tier.toLowerCase();
+        }
+      }
+    }
+    return CANONICAL_VIDEO_COURSE_PRICES[activeTier] ?? CANONICAL_VIDEO_COURSE_PRICES.free;
+  }
+
+  const pkgRes = await supabaseRestFetch(
+    env,
+    `packages?tier=eq.${encodeURIComponent(packageTier)}&select=discounted_price&limit=1`
+  );
+  const pkgRow = Array.isArray(pkgRes.data)
+    ? (pkgRes.data[0] as Record<string, unknown> | undefined)
+    : undefined;
+  const dbPrice = Number(pkgRow?.discounted_price ?? 0);
+  if (Number.isFinite(dbPrice) && dbPrice > 0) {
+    return dbPrice;
+  }
+  return CANONICAL_PACKAGE_PRICES[packageTier] ?? 0;
+}
+
+function normalizeHostToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '');
+}
+
+function normalizeHttpOrigin(raw: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeCheckoutField(value: string, fallback: string, maxLen = 80): string {
+  const cleaned = (value || '')
+    .replace(/[\u0000-\u001F\u007F<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.slice(0, maxLen).trim() || fallback;
+}
+
+function sanitizeCheckoutPhone(rawPhone: string): string {
+  const cleaned = (rawPhone || '').replace(/[^\d+]/g, '').trim();
+  if (cleaned.length >= 7) {
+    return cleaned.slice(0, 20);
+  }
+  const digits = digitsOnly(rawPhone);
+  return digits.length >= 7 ? digits.slice(0, 20) : '0770000000';
+}
+
+function sanitizeCheckoutEmail(rawEmail: string, whatsapp: string): string {
+  const candidate = (rawEmail || '').trim();
+  if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(candidate)) {
+    return candidate.slice(0, 120);
+  }
+  return `${digitsOnly(whatsapp) || 'student'}@epssrilanka.lk`;
+}
+
 /**
  * Generates a signed PayHere Checkout API session (with server-computed MD5 hash)
  * when PAYHERE_MERCHANT_ID and PAYHERE_MERCHANT_SECRET are configured.
- * Supports Promo Code server-side price validation so students pay the exact discounted amount.
+ * Resolves exact authoritative package prices server-side + applies Promo Code discounts.
  */
 export async function createPayHereCheckoutSession(
   rawBody: Record<string, unknown>,
-  env: PayHereEnv = {}
+  env: PayHereEnv = {},
+  requestMeta: PayHereRequestMeta = {}
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const merchantId = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID');
-  const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET');
+  const merchantId = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID').replace(/\s+/g, '');
+  const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET').replace(/\s+/g, '');
 
   if (!merchantId || !merchantSecret) {
     return {
@@ -987,13 +1219,41 @@ export async function createPayHereCheckoutSession(
   const packageTier = str('packageTier') || str('package_tier');
   const fullName = str('fullName') || str('full_name') || 'EPS Student';
   const whatsapp = str('whatsapp');
-  const email = str('email') || 'student@epssrilanka.lk';
+  const studentUserId = str('studentUserId') || str('student_id');
+  const email = sanitizeCheckoutEmail(str('email'), whatsapp);
   const nic = str('nic');
-  const city = str('city') || 'Colombo';
+  const city = sanitizeCheckoutField(str('city'), 'Colombo', 50);
   const promoCode = str('promoCode') || str('promo_code');
-  const origin = str('origin').replace(/\/+$/, '');
   const intentToken = str('intentToken') || str('intent_token') || `PHINT-${Date.now()}`;
-  const rawBaseAmount = Number(rawBody.baseAmount ?? rawBody.amount ?? 0);
+
+  const registeredDomain =
+    normalizeHostToken(getPayHereEnvValue(env, 'PAYHERE_REGISTERED_DOMAIN')) || 'epssrilanka.lk';
+  const extraDomains = getPayHereEnvValue(env, 'PAYHERE_ALLOWED_DOMAINS')
+    .split(',')
+    .map(normalizeHostToken)
+    .filter(Boolean);
+  const allowedHosts = new Set<string>([registeredDomain, ...extraDomains]);
+
+  const headerProto = (requestMeta.protoHeader || 'https').split(',')[0].trim() || 'https';
+  const headerHost = (requestMeta.hostHeader || '').split(',')[0].trim();
+  const hostDerivedOrigin = headerHost ? normalizeHttpOrigin(`${headerProto}://${headerHost}`) : '';
+
+  const resolvedOrigin =
+    normalizeHttpOrigin(str('origin')) ||
+    normalizeHttpOrigin(requestMeta.originHeader || '') ||
+    normalizeHttpOrigin(requestMeta.refererHeader || '') ||
+    hostDerivedOrigin ||
+    `https://${registeredDomain}`;
+
+  let currentHost = registeredDomain;
+  try {
+    currentHost = new URL(resolvedOrigin).hostname.toLowerCase();
+  } catch {}
+
+  const envMode =
+    getPayHereEnvValue(env, 'PAYHERE_ENV').toLowerCase() === 'sandbox' ? 'sandbox' : 'live';
+  const domainAuthorized = envMode === 'sandbox' || allowedHosts.has(currentHost);
+  const isWwwMismatch = envMode === 'live' && currentHost === `www.${registeredDomain}`;
 
   if (!['silver', 'gold', 'premium', 'video_course'].includes(packageTier) || !whatsapp) {
     return {
@@ -1002,8 +1262,15 @@ export async function createPayHereCheckoutSession(
     };
   }
 
-  let finalAmount = Number.isFinite(rawBaseAmount) && rawBaseAmount > 0 ? rawBaseAmount : 0;
-  let originalAmount = finalAmount;
+  const authoritativeBaseAmount = await resolveAuthoritativePackagePrice(
+    env,
+    packageTier,
+    whatsapp,
+    studentUserId
+  );
+
+  let finalAmount = authoritativeBaseAmount;
+  let originalAmount = authoritativeBaseAmount;
   let discountAmount = 0;
   let publisherId: string | null = null;
   let verifiedPromoCode: string | null = null;
@@ -1012,7 +1279,7 @@ export async function createPayHereCheckoutSession(
     const promoRes = await callSupabaseRpc(env, 'validate_promo_code_for_checkout', {
       p_promo_code: promoCode,
       p_package_tier: packageTier,
-      p_base_price: finalAmount > 0 ? finalAmount : null,
+      p_base_price: authoritativeBaseAmount > 0 ? authoritativeBaseAmount : null,
     });
     const pData = (promoRes.data && typeof promoRes.data === 'object' ? promoRes.data : {}) as Record<
       string,
@@ -1047,8 +1314,8 @@ export async function createPayHereCheckoutSession(
   const secretHash = md5Hex(merchantSecret).toUpperCase();
   const hash = md5Hex(merchantId + orderId + amountFormatted + currency + secretHash).toUpperCase();
 
-  // Register intent on Supabase before redirecting student
-  await callSupabaseRpc(env, 'register_payhere_checkout_intent', {
+  // Register intent on Supabase before redirecting student (with REST fallback)
+  const intentRpc = await callSupabaseRpc(env, 'register_payhere_checkout_intent', {
     p_intent_token: intentToken,
     p_full_name: fullName,
     p_whatsapp: whatsapp,
@@ -1057,8 +1324,8 @@ export async function createPayHereCheckoutSession(
     p_city: city || null,
     p_package_tier: packageTier,
     p_amount: finalAmount,
-    p_link_id: null,
-    p_link_title: `PayHere Checkout (${packageTier.toUpperCase()})`,
+    p_link_id: 'payhere_integrations_api',
+    p_link_title: `PayHere Integrations (${packageTier.toUpperCase()})`,
     p_pay_id: null,
     p_promo_code: verifiedPromoCode,
     p_publisher_id: publisherId,
@@ -1066,25 +1333,59 @@ export async function createPayHereCheckoutSession(
     p_discount_amount: discountAmount,
   });
 
-  const nameParts = fullName.split(/\s+/).filter(Boolean);
-  const firstName = nameParts[0] || 'EPS';
-  const lastName = nameParts.slice(1).join(' ') || 'Student';
+  if (!intentRpc.ok) {
+    await supabaseRestFetch(env, 'payhere_checkout_intents', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates' },
+      body: JSON.stringify({
+        intent_token: intentToken,
+        full_name: fullName,
+        whatsapp,
+        email: email || null,
+        nic: nic || null,
+        city: city || null,
+        package_tier: packageTier,
+        amount: finalAmount,
+        link_id: 'payhere_integrations_api',
+        link_title: `PayHere Integrations (${packageTier.toUpperCase()})`,
+        promo_code: verifiedPromoCode,
+        publisher_id: publisherId,
+        original_amount: originalAmount,
+        discount_amount: discountAmount,
+        created_at: new Date().toISOString(),
+      }),
+    }).catch(() => {});
+  }
+
+  const sanitizedFullName = sanitizeCheckoutField(fullName, 'EPS Student', 90);
+  const nameParts = sanitizedFullName.split(/\s+/).filter(Boolean);
+  const firstName = sanitizeCheckoutField(nameParts[0] || '', 'EPS', 45);
+  const lastName = sanitizeCheckoutField(nameParts.slice(1).join(' '), 'Student', 45);
+  const sanitizedPhone = sanitizeCheckoutPhone(whatsapp);
   const itemLabelMap: Record<string, string> = {
     silver: 'EPS Sri Lanka - Silver Package',
     gold: 'EPS Sri Lanka - Gold Package',
     premium: 'EPS Sri Lanka - Premium Package',
     video_course: 'EPS Sri Lanka - 60-Lesson Video Package',
   };
+  const itemsDescription = sanitizeCheckoutField(
+    verifiedPromoCode
+      ? `${itemLabelMap[packageTier] || packageTier} (Promo: ${verifiedPromoCode})`
+      : itemLabelMap[packageTier] || packageTier,
+    'EPS Sri Lanka Package',
+    120
+  );
 
-  const baseReturnUrl = origin ? `${origin}/thankyou` : '/thankyou';
+  const baseReturnUrl = `${resolvedOrigin}/thankyou`;
   const returnParams = new URLSearchParams({
     intent: intentToken,
     order_id: orderId,
     tier: packageTier,
     amount: amountFormatted,
   });
-  const notifyUrl = origin ? `${origin}/api/payhere/notify` : '/api/payhere/notify';
+  const notifyUrl = `${resolvedOrigin}/api/payhere/notify`;
   const baseUrl = getPayHereApiBaseUrl(env);
+  const liveSiteUrl = `https://${registeredDomain}/?checkout=${encodeURIComponent(packageTier)}`;
 
   return {
     status: 200,
@@ -1092,6 +1393,12 @@ export async function createPayHereCheckoutSession(
       ok: true,
       mode: 'checkout_form',
       configured: true,
+      environment: envMode,
+      currentHost,
+      registeredDomain,
+      domainAuthorized,
+      isWwwMismatch,
+      liveSiteUrl,
       checkoutUrl: `${baseUrl}/pay/checkout`,
       intentToken,
       orderId,
@@ -1105,15 +1412,13 @@ export async function createPayHereCheckoutSession(
         cancel_url: `${baseReturnUrl}?intent=${encodeURIComponent(intentToken)}&status_code=-1`,
         notify_url: notifyUrl,
         order_id: orderId,
-        items: verifiedPromoCode
-          ? `${itemLabelMap[packageTier] || packageTier} (Promo: ${verifiedPromoCode})`
-          : itemLabelMap[packageTier] || packageTier,
+        items: itemsDescription,
         currency,
         amount: amountFormatted,
         first_name: firstName,
         last_name: lastName,
         email,
-        phone: whatsapp,
+        phone: sanitizedPhone,
         address: city || 'Sri Lanka',
         city: city || 'Colombo',
         country: 'Sri Lanka',
@@ -1161,18 +1466,30 @@ export async function handleAdminPayHereMerchantApi(
   const action = typeof rawBody.action === 'string' ? rawBody.action.trim() : 'status';
 
   if (action === 'status') {
+    const merchantIdVal = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID').replace(/\s+/g, '');
+    const merchantSecretVal = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET').replace(/\s+/g, '');
+    const registeredDomain =
+      normalizeHostToken(getPayHereEnvValue(env, 'PAYHERE_REGISTERED_DOMAIN')) || 'epssrilanka.lk';
     return {
       status: 200,
       body: {
         ok: true,
         admin: verifyAdminData.admin_username || 'admin',
         environment: (getPayHereEnvValue(env, 'PAYHERE_ENV') || 'live').toLowerCase() === 'sandbox' ? 'sandbox' : 'live',
+        registeredDomain,
         configured: {
-          merchantId: Boolean(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID')),
-          merchantSecret: Boolean(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET')),
+          merchantId: Boolean(merchantIdVal),
+          merchantSecret: Boolean(merchantSecretVal),
           appId: Boolean(getPayHereEnvValue(env, 'PAYHERE_APP_ID')),
           appSecret: Boolean(getPayHereEnvValue(env, 'PAYHERE_APP_SECRET')),
           serviceRoleKey: Boolean(getPayHereEnvValue(env, 'SUPABASE_SERVICE_ROLE_KEY')),
+        },
+        diagnostics: {
+          merchantIdValue: merchantIdVal || null,
+          merchantIdValid: /^\d{5,12}$/.test(merchantIdVal),
+          merchantSecretLength: merchantSecretVal.length,
+          merchantSecretFormatOk:
+            merchantSecretVal.length >= 24 && /^[A-Za-z0-9+/=_-]+$/.test(merchantSecretVal),
         },
         permissions: [
           'Payment Retrieval API',

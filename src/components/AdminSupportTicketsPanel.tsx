@@ -52,12 +52,12 @@ export const AdminSupportTicketsPanel: React.FC = () => {
       ? supportTickets
       : supportTickets.filter(
           (t) =>
-            t.fullName.toLowerCase().includes(q) ||
-            t.nic.toLowerCase().includes(q) ||
-            t.whatsapp.toLowerCase().includes(q) ||
-            t.email.toLowerCase().includes(q) ||
-            t.title.toLowerCase().includes(q) ||
-            t.description.toLowerCase().includes(q)
+            String(t.fullName || '').toLowerCase().includes(q) ||
+            String(t.nic || '').toLowerCase().includes(q) ||
+            String(t.whatsapp || '').toLowerCase().includes(q) ||
+            String(t.email || '').toLowerCase().includes(q) ||
+            String(t.title || '').toLowerCase().includes(q) ||
+            String(t.description || '').toLowerCase().includes(q)
         );
     return [...list].sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

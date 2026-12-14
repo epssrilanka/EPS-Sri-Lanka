@@ -5,46 +5,48 @@ import { PDF5_READING_SIGNS_COMPREHENSION_QUESTIONS } from './pdf5ReadingSignsCo
 import { CHAPTER1_UBT_EXAMS } from './chapter1UbtExams';
 import { CHAPTER2_UBT_EXAMS, CHAPTER3_UBT_EXAMS, CHAPTER4_UBT_EXAMS } from './chapter2To4UbtExams';
 import { CHAPTER5_UBT_EXAMS } from './chapter5UbtExams';
+import { buildThirtyNewUbtExams } from './ubt30PapersData';
+import { sanitizeUbtExam, sortUbtExamsSimpleToComplex, stripSinglishAndGlosses } from '../utils/ubtExamSanitizer';
 
 const HAS_KOREAN_REGEX = /[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/;
 const HAS_SINHALA_REGEX = /[\u0D80-\u0DFF]/;
-
-function stripOptionTranslations(rawText: string): string {
-  const cleaned = (rawText || '')
-    // Strip trailing "(Sinhala / English gloss)" keeping any pure Korean content intact
-    .replace(/\s*\([^)]*[\u0D80-\u0DFF][^)]*\)\s*$/u, '')
-    .replace(/\s*\([^)]*[a-zA-Z]{3,}[^)]*\)\s*$/u, '')
-    .trim();
-  return cleaned || (rawText || '').trim();
-}
+const HAS_LATIN_REGEX = /[A-Za-z]/;
 
 function toPureKoreanQuestion(q: Question, examId: string, examTitle: string, index: number): Question | null {
   if (!q || !Array.isArray(q.options) || q.options.length !== 4) return null;
 
   const cleanedOptions = q.options.map((opt) => ({
     ...opt,
-    text: stripOptionTranslations(opt.text || ''),
+    text: stripSinglishAndGlosses(opt.text || ''),
   }));
 
-  // Guarantee pure Korean exam items (every option without imageUrl must contain Hangul and zero Sinhala)
   const allOptionsPureKorean = cleanedOptions.every(
-    (opt) => (Boolean(opt.imageUrl) || HAS_KOREAN_REGEX.test(opt.text)) && !HAS_SINHALA_REGEX.test(opt.text)
+    (opt) =>
+      (Boolean(opt.imageUrl) || (HAS_KOREAN_REGEX.test(opt.text) && !HAS_LATIN_REGEX.test(opt.text))) &&
+      !HAS_SINHALA_REGEX.test(opt.text)
   );
   if (!allOptionsPureKorean) return null;
 
   let promptKo = (q.questionKorean || '').trim();
-  let audioScriptKorean = q.audioScriptKorean;
+  let audioScriptKorean = q.audioScriptKorean ? stripSinglishAndGlosses(q.audioScriptKorean) : undefined;
 
   // Extract inline listening script "[음성: ...]" into audioScriptKorean so prompt stays clean Korean instruction
   const audioBracketMatch = promptKo.match(/\[음성:\s*([\s\S]+?)\]/);
   if (audioBracketMatch && audioBracketMatch[1]) {
-    audioScriptKorean = audioBracketMatch[1].replace(/\s*남\s*：\s*/g, ' ').replace(/\s*여\s*：\s*/g, ' ').trim();
+    audioScriptKorean = stripSinglishAndGlosses(
+      audioBracketMatch[1].replace(/\s*남\s*：\s*/g, ' ').replace(/\s*여\s*：\s*/g, ' ').trim()
+    );
     promptKo = promptKo.replace(/\s*\[음성:[\s\S]+?\]\s*/g, '').trim();
   } else if (q.type === 'listening' && !audioScriptKorean) {
-    audioScriptKorean = promptKo;
+    audioScriptKorean = stripSinglishAndGlosses(promptKo);
   }
 
-  if (!promptKo || HAS_SINHALA_REGEX.test(promptKo)) {
+  promptKo = stripSinglishAndGlosses(promptKo);
+
+  if (!promptKo || HAS_SINHALA_REGEX.test(promptKo) || HAS_LATIN_REGEX.test(promptKo)) {
+    return null;
+  }
+  if (audioScriptKorean && (HAS_SINHALA_REGEX.test(audioScriptKorean) || HAS_LATIN_REGEX.test(audioScriptKorean))) {
     return null;
   }
 
@@ -107,7 +109,7 @@ const ADVANCED_LISTENING_POOL: Question[] = [
   ...PDF3_WORKPLACE_ADVANCED_QUESTIONS.filter((q) => q.type === 'listening'),
 ];
 
-export const COMPLEX_UBT_EXAMS: UBTExam[] = [
+const CORE_COMPLEX_EXAMS: UBTExam[] = [
   {
     id: 'exam_complex_ubt_01',
     title: 'EPS-TOPIK Complex UBT Exam 01 (Pure Korean · 20 Questions)',
@@ -119,6 +121,7 @@ export const COMPLEX_UBT_EXAMS: UBTExam[] = [
     packageTier: 'free',
     isFreeOnHomepage: true,
     category: 'Full Mock',
+    sortOrder: 41,
     questions: build20QuestionSet(
       'exam_complex_ubt_01',
       'EPS-TOPIK Complex UBT Exam 01 (Pure Korean · 20 Questions)',
@@ -141,6 +144,7 @@ export const COMPLEX_UBT_EXAMS: UBTExam[] = [
     packageTier: 'free',
     isFreeOnHomepage: true,
     category: 'Full Mock',
+    sortOrder: 42,
     questions: build20QuestionSet(
       'exam_complex_ubt_02',
       'EPS-TOPIK Complex UBT Exam 02 (Pure Korean · 20 Questions)',
@@ -161,8 +165,9 @@ export const COMPLEX_UBT_EXAMS: UBTExam[] = [
     durationMinutes: 40,
     totalMarks: 200,
     packageTier: 'free',
-    isFreeOnHomepage: true,
+    isFreeOnHomepage: false,
     category: 'Reading Special',
+    sortOrder: 43,
     questions: build20QuestionSet(
       'exam_complex_ubt_03',
       'EPS-TOPIK Complex Reading UBT 03 (Pure Korean · 20 Questions)',
@@ -185,6 +190,7 @@ export const COMPLEX_UBT_EXAMS: UBTExam[] = [
     packageTier: 'silver',
     isFreeOnHomepage: false,
     category: 'Full Mock',
+    sortOrder: 44,
     questions: build20QuestionSet(
       'exam_complex_ubt_04',
       'EPS-TOPIK Complex Master UBT 04 (Pure Korean · 20 Questions)',
@@ -196,9 +202,29 @@ export const COMPLEX_UBT_EXAMS: UBTExam[] = [
       35
     ),
   },
+];
+
+const SANITIZED_CHAPTER_EXAMS: UBTExam[] = [
   ...CHAPTER1_UBT_EXAMS,
   ...CHAPTER2_UBT_EXAMS,
   ...CHAPTER3_UBT_EXAMS,
   ...CHAPTER4_UBT_EXAMS,
   ...CHAPTER5_UBT_EXAMS,
-];
+].map(sanitizeUbtExam);
+
+const SANITIZED_CORE_COMPLEX_EXAMS: UBTExam[] = CORE_COMPLEX_EXAMS.map(sanitizeUbtExam);
+
+const ALREADY_USED_QUESTIONS: Question[] = [
+  ...SANITIZED_CHAPTER_EXAMS,
+  ...SANITIZED_CORE_COMPLEX_EXAMS,
+].flatMap((ex) => ex.questions);
+
+export const THIRTY_NEW_UBT_EXAMS: UBTExam[] = buildThirtyNewUbtExams(ALREADY_USED_QUESTIONS).map(
+  sanitizeUbtExam
+);
+
+export const COMPLEX_UBT_EXAMS: UBTExam[] = sortUbtExamsSimpleToComplex([
+  ...SANITIZED_CHAPTER_EXAMS,
+  ...THIRTY_NEW_UBT_EXAMS,
+  ...SANITIZED_CORE_COMPLEX_EXAMS,
+]);

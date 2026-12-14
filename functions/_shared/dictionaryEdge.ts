@@ -9,9 +9,18 @@ import type { DictionaryWord } from '../../src/types';
 export interface DictionaryEdgeEnv {
   SUPABASE_URL?: string;
   VITE_SUPABASE_URL?: string;
+  PUBLIC_SUPABASE_URL?: string;
+  NEXT_PUBLIC_SUPABASE_URL?: string;
+  SUPABASE_PROJECT_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SERVICE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
   SUPABASE_ANON_KEY?: string;
   VITE_SUPABASE_ANON_KEY?: string;
+  PUBLIC_SUPABASE_ANON_KEY?: string;
+  NEXT_PUBLIC_SUPABASE_ANON_KEY?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
+  VITE_SUPABASE_PUBLISHABLE_KEY?: string;
 }
 
 export interface PopularDictionaryWord {
@@ -40,13 +49,39 @@ export function getColomboDateKey(date: Date = new Date()): string {
   }
 }
 
+function cleanEnvString(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 export function getSupabaseCreds(env: DictionaryEdgeEnv = {}) {
-  const sbUrl = (env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+  let sbUrl = (
+    cleanEnvString(env.SUPABASE_URL) ||
+    cleanEnvString(env.VITE_SUPABASE_URL) ||
+    cleanEnvString(env.PUBLIC_SUPABASE_URL) ||
+    cleanEnvString(env.NEXT_PUBLIC_SUPABASE_URL) ||
+    cleanEnvString(env.SUPABASE_PROJECT_URL)
+  ).replace(/\/+$/, '');
+  if (sbUrl && !/^https?:\/\//i.test(sbUrl)) {
+    sbUrl = `https://${sbUrl}`;
+  }
   const sbKey = (
-    env.SUPABASE_SERVICE_ROLE_KEY ||
-    env.SUPABASE_ANON_KEY ||
-    env.VITE_SUPABASE_ANON_KEY ||
-    ''
+    cleanEnvString(env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnvString(env.SUPABASE_SERVICE_KEY) ||
+    cleanEnvString(env.SUPABASE_SECRET_KEY) ||
+    cleanEnvString(env.SUPABASE_ANON_KEY) ||
+    cleanEnvString(env.VITE_SUPABASE_ANON_KEY) ||
+    cleanEnvString(env.PUBLIC_SUPABASE_ANON_KEY) ||
+    cleanEnvString(env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    cleanEnvString(env.SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnvString(env.VITE_SUPABASE_PUBLISHABLE_KEY)
   ).trim();
   return { sbUrl, sbKey };
 }

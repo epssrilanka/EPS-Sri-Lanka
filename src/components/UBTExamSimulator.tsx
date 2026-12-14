@@ -7,6 +7,8 @@ import {
   Award,
   CheckCircle2,
   Clock,
+  Eye,
+  EyeOff,
   FileText,
   Flag,
   Headphones,
@@ -20,6 +22,10 @@ import { PackageTier, Question, UBTExam } from '../types';
 import confetti from 'canvas-confetti';
 import { ProtectedQuestionImage } from './ProtectedQuestionImage';
 import { preloadQuestionImageUrls } from '../utils/imageUtils';
+import {
+  isBasicStarterUbtExam,
+  sortUbtExamsSimpleToComplex,
+} from '../utils/ubtExamSanitizer';
 import {
   ColorBlindnessResult,
   ColorBlindnessResultCard,
@@ -120,9 +126,15 @@ export const UBTExamSimulator: React.FC = () => {
   );
   const [submittedByTimeout, setSubmittedByTimeout] = useState(false);
   const [audioPlayCount, setAudioPlayCount] = useState<Record<string, number>>({});
+  const [showSinhalaMeaning, setShowSinhalaMeaning] = useState(false);
   const [fontSize, setFontSize] = useState<'normal' | 'large' | 'xlarge'>('normal');
   const [showSubmitConfirm, setShowSubmitConfirm] = useState(false);
+  const [hasReachedEnd, setHasReachedEnd] = useState(false);
+  const [colorTestAttemptSeed, setColorTestAttemptSeed] = useState(1);
   const [omrMobileView, setOmrMobileView] = useState<'pdf' | 'sheet'>('pdf');
+  const ttsBlobUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const ttsInflightRef = useRef<Map<string, Promise<string | null>>>(new Map());
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const [lastScore, setLastScore] = useState<{
     reading: number;
     listening: number;
@@ -196,7 +208,94 @@ export const UBTExamSimulator: React.FC = () => {
   const newExamIdSet = new Set(studentStudyProgress?.ubtNewExamIds || []);
   const completedExamIdSet = new Set(studentStudyProgress?.ubtCompletedExamIds || []);
 
-  // Eagerly preload question & option images around the active question index for instant transitions
+  const normalizeTtsText = (raw?: string | null): string =>
+    String(raw || '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 220);
+
+  const preloadKoreanAudioUrl = (rawText?: string | null): Promise<string | null> => {
+    const clean = normalizeTtsText(rawText);
+    if (!clean) return Promise.resolve(null);
+    const cached = ttsBlobUrlCacheRef.current.get(clean);
+    if (cached) return Promise.resolve(cached);
+    const pending = ttsInflightRef.current.get(clean);
+    if (pending) return pending;
+
+    const job = (async () => {
+      try {
+        const res = await fetch(`/api/dictionary/tts?lang=ko&text=${encodeURIComponent(clean)}`, {
+          cache: 'force-cache',
+        });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        if (!blob || blob.size < 64) return null;
+        const blobUrl = URL.createObjectURL(blob);
+        ttsBlobUrlCacheRef.current.set(clean, blobUrl);
+        return blobUrl;
+      } catch {
+        return null;
+      } finally {
+        ttsInflightRef.current.delete(clean);
+      }
+    })();
+
+    ttsInflightRef.current.set(clean, job);
+    return job;
+  };
+
+  const extractExamAudioSnippets = (qs: Question[]): string[] => {
+    const snippets: string[] = [];
+    const seen = new Set<string>();
+    const addSnippet = (raw?: string | null) => {
+      const clean = normalizeTtsText(raw);
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        snippets.push(clean);
+      }
+    };
+    for (const q of qs) {
+      if (q.audioScriptKorean) addSnippet(q.audioScriptKorean);
+      else if (q.type === 'listening' && q.questionKorean) addSnippet(q.questionKorean);
+      if (Array.isArray(q.options)) {
+        for (const opt of q.options) {
+          if (opt.audioScriptKorean) addSnippet(opt.audioScriptKorean);
+        }
+      }
+    }
+    return snippets;
+  };
+
+  const preloadExamAudioWindow = (ex: UBTExam, centerIdx = 0, aheadCount = 4) => {
+    if (!ex || ex.examMode === 'omr' || ex.questions.length === 0) return;
+    const startIdx = Math.max(0, centerIdx - 1);
+    const endIdx = Math.min(ex.questions.length - 1, centerIdx + aheadCount);
+    const windowQs = ex.questions.slice(startIdx, endIdx + 1);
+    const snippets = extractExamAudioSnippets(windowQs);
+    snippets.forEach((txt) => {
+      void preloadKoreanAudioUrl(txt);
+    });
+  };
+
+  useEffect(() => {
+    const cacheMap = ttsBlobUrlCacheRef.current;
+    return () => {
+      if (activeAudioRef.current) {
+        try {
+          activeAudioRef.current.pause();
+        } catch {}
+        activeAudioRef.current = null;
+      }
+      cacheMap.forEach((blobUrl) => {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {}
+      });
+      cacheMap.clear();
+    };
+  }, []);
+
+  // Eagerly preload question & option images + audio around the active question index for instant transitions & 0ms audio playback
   useEffect(() => {
     if (!exam || exam.examMode === 'omr' || exam.questions.length === 0) return;
     const urlsToPreload: (string | undefined)[] = [];
@@ -213,7 +312,30 @@ export const UBTExamSimulator: React.FC = () => {
     if (urlsToPreload.length > 0) {
       preloadQuestionImageUrls(urlsToPreload);
     }
+    preloadExamAudioWindow(exam, currentQuestionIndex, 5);
   }, [exam, currentQuestionIndex]);
+
+  // Background-warm all listening tracks in the active exam in gentle batches so later listening questions are already cached on click
+  useEffect(() => {
+    if (!exam || exam.examMode === 'omr' || examPhase !== 'taking') return;
+    let cancelled = false;
+    const allAudioSnippets = extractExamAudioSnippets(exam.questions);
+    if (allAudioSnippets.length === 0) return;
+
+    void (async () => {
+      for (let i = 0; i < allAudioSnippets.length; i += 3) {
+        if (cancelled) break;
+        const batch = allAudioSnippets.slice(i, i + 3);
+        await Promise.allSettled(batch.map((snippet) => preloadKoreanAudioUrl(snippet)));
+        if (cancelled) break;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [exam?.id, examPhase]);
 
   const hasExamAccess = (ex: UBTExam) => {
     if (currentUser?.role === 'admin') return true;
@@ -238,8 +360,15 @@ export const UBTExamSimulator: React.FC = () => {
 
   // Reset exam on new exam select
   useEffect(() => {
+    if (activeAudioRef.current) {
+      try {
+        activeAudioRef.current.pause();
+      } catch {}
+      activeAudioRef.current = null;
+    }
     if (exam) {
       setCurrentQuestionIndex(0);
+      setHasReachedEnd(exam.questions.length <= 1);
       setUserAnswers({});
       userAnswersRef.current = {};
       setFlaggedQuestions([]);
@@ -251,8 +380,17 @@ export const UBTExamSimulator: React.FC = () => {
       setOmrMobileView('pdf');
       setLastScore(null);
       setAudioPlayCount({});
+      setShowSinhalaMeaning(false);
     }
   }, [activeExamId]);
+
+  useEffect(() => {
+    if (exam && exam.examMode !== 'omr' && exam.questions.length > 0) {
+      if (currentQuestionIndex >= exam.questions.length - 1) {
+        setHasReachedEnd(true);
+      }
+    }
+  }, [exam?.id, exam?.examMode, exam?.questions.length, currentQuestionIndex]);
 
   const handleFinishExam = (autoByTimeout = false) => {
     if (!exam || examPhase !== 'taking') return;
@@ -323,6 +461,7 @@ export const UBTExamSimulator: React.FC = () => {
       }
 
       setColorBlindnessResult(null);
+      setColorTestAttemptSeed((s) => s + 1);
       setExamPhase('color_blindness');
       setNotification(
         autoByTimeout
@@ -383,6 +522,7 @@ export const UBTExamSimulator: React.FC = () => {
     }
 
     setColorBlindnessResult(null);
+    setColorTestAttemptSeed((s) => s + 1);
     setExamPhase('color_blindness');
     setNotification(
       autoByTimeout
@@ -476,24 +616,43 @@ export const UBTExamSimulator: React.FC = () => {
     }
     setAudioPlayCount((prev) => ({ ...prev, [qId]: currentPlays + 1 }));
 
+    if (activeAudioRef.current) {
+      try {
+        activeAudioRef.current.pause();
+        activeAudioRef.current.currentTime = 0;
+      } catch {}
+      activeAudioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+
+    const clean = normalizeTtsText(text);
     const fallbackSpeech = () => {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();
-          window.setTimeout(() => {
-            try {
-              const utterance = new SpeechSynthesisUtterance(text);
-              utterance.lang = 'ko-KR';
-              utterance.rate = 0.85;
-              window.speechSynthesis.speak(utterance);
-            } catch {}
-          }, 60);
+          const utterance = new SpeechSynthesisUtterance(clean || text);
+          utterance.lang = 'ko-KR';
+          utterance.rate = 0.85;
+          window.speechSynthesis.speak(utterance);
         } catch {}
       }
     };
 
     try {
-      const audio = new Audio(`/api/dictionary/tts?lang=ko&text=${encodeURIComponent(text.slice(0, 220))}`);
+      const cachedBlobUrl = ttsBlobUrlCacheRef.current.get(clean);
+      const srcUrl =
+        cachedBlobUrl ||
+        `/api/dictionary/tts?lang=ko&text=${encodeURIComponent(clean)}`;
+      if (!cachedBlobUrl) {
+        void preloadKoreanAudioUrl(clean);
+      }
+      const audio = new Audio(srcUrl);
+      audio.preload = 'auto';
+      activeAudioRef.current = audio;
       audio.onerror = () => fallbackSpeech();
       const playPromise = audio.play();
       if (playPromise) {
@@ -562,8 +721,10 @@ export const UBTExamSimulator: React.FC = () => {
   if (!exam) {
     const omrCount = exams.filter((e) => e.examMode === 'omr').length;
     const ubtCount = exams.filter((e) => e.examMode !== 'omr').length;
-    const filteredExams = exams.filter((ex) =>
-      lobbyFilter === 'all' ? true : lobbyFilter === 'omr' ? ex.examMode === 'omr' : ex.examMode !== 'omr'
+    const filteredExams = sortUbtExamsSimpleToComplex(
+      exams.filter((ex) =>
+        lobbyFilter === 'all' ? true : lobbyFilter === 'omr' ? ex.examMode === 'omr' : ex.examMode !== 'omr'
+      )
     );
 
     const isStudentWithDailyBatch =
@@ -573,15 +734,19 @@ export const UBTExamSimulator: React.FC = () => {
 
     const examById = new Map(filteredExams.map((e) => [e.id, e]));
     const newExams = isStudentWithDailyBatch
-      ? (studentStudyProgress!.ubtNewExamIds
-          .map((id) => examById.get(id))
-          .filter(Boolean) as UBTExam[])
+      ? sortUbtExamsSimpleToComplex(
+          studentStudyProgress!.ubtNewExamIds
+            .map((id) => examById.get(id))
+            .filter(Boolean) as UBTExam[]
+        )
       : filteredExams;
 
     const completedExams = isStudentWithDailyBatch
-      ? (studentStudyProgress!.ubtCompletedExamIds
-          .map((id) => examById.get(id))
-          .filter(Boolean) as UBTExam[])
+      ? sortUbtExamsSimpleToComplex(
+          studentStudyProgress!.ubtCompletedExamIds
+            .map((id) => examById.get(id))
+            .filter(Boolean) as UBTExam[]
+        )
       : [];
 
     const latestAttemptMap = new Map<string, (typeof examAttempts)[number]>();
@@ -676,9 +841,24 @@ export const UBTExamSimulator: React.FC = () => {
             </span>
             <button
               type="button"
-              onMouseEnter={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
-              onFocus={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
-              onTouchStart={() => isOmr && allowed && ex.omrPdfUrl && triggerExamPdfPrefetch(ex.omrPdfUrl)}
+              onMouseEnter={() => {
+                if (allowed) {
+                  if (isOmr && ex.omrPdfUrl) triggerExamPdfPrefetch(ex.omrPdfUrl);
+                  else preloadExamAudioWindow(ex, 0, 5);
+                }
+              }}
+              onFocus={() => {
+                if (allowed) {
+                  if (isOmr && ex.omrPdfUrl) triggerExamPdfPrefetch(ex.omrPdfUrl);
+                  else preloadExamAudioWindow(ex, 0, 5);
+                }
+              }}
+              onTouchStart={() => {
+                if (allowed) {
+                  if (isOmr && ex.omrPdfUrl) triggerExamPdfPrefetch(ex.omrPdfUrl);
+                  else preloadExamAudioWindow(ex, 0, 5);
+                }
+              }}
               onClick={() => handleStartExamClick(ex)}
               className={`w-full sm:w-auto justify-center px-4 py-2 rounded-xl text-xs font-bold text-white transition-colors shadow-2xs flex items-center gap-1.5 cursor-pointer ${
                 !allowed
@@ -861,6 +1041,7 @@ export const UBTExamSimulator: React.FC = () => {
     return (
       <ColorBlindnessTest
         examTitle={exam.title}
+        attemptSeed={`${exam.id}_${colorTestAttemptSeed}`}
         durationSeconds={300}
         onComplete={handleCompleteColorBlindness}
       />
@@ -1342,6 +1523,13 @@ export const UBTExamSimulator: React.FC = () => {
   // ==================== STANDARD UBT QUESTION-BY-QUESTION EXAM VIEW ====================
   const currentQ: Question = exam.questions[currentQuestionIndex] || exam.questions[0];
   const isQuestionAnswered = (qId: string) => userAnswers[qId] !== undefined;
+  const isStarterMeaningExam = isBasicStarterUbtExam(exam);
+  const hasStarterSinhalaContent = Boolean(
+    isStarterMeaningExam &&
+      (currentQ.questionSinhala ||
+        (currentQ.vocabGlossarySinhala && currentQ.vocabGlossarySinhala.length > 0) ||
+        (currentQ.optionMeaningsSinhala && currentQ.optionMeaningsSinhala.length > 0))
+  );
 
   const fontSizes = {
     normal: { title: 'text-lg sm:text-xl', text: 'text-xs sm:text-sm' },
@@ -1557,6 +1745,21 @@ export const UBTExamSimulator: React.FC = () => {
                               </span>
                             </div>
                             <p className="font-semibold text-slate-800 whitespace-pre-line">{q.questionKorean}</p>
+                            {q.audioScriptKorean && (
+                              <p className="text-[11px] text-indigo-800 bg-indigo-50/70 px-2.5 py-1.5 rounded-lg border border-indigo-200/70">
+                                🎧 음성 대본: {q.audioScriptKorean}
+                              </p>
+                            )}
+                            {q.options.some((o) => Boolean(o.audioScriptKorean)) && (
+                              <div className="bg-white/80 p-2.5 rounded-lg border border-slate-200/80 space-y-1 text-[11px] text-slate-700">
+                                <div className="font-bold text-slate-800">음성 보기 내용:</div>
+                                {q.options.map((o) => (
+                                  <div key={o.id}>
+                                    <strong>{o.id}.</strong> {o.audioScriptKorean || o.text}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                             {q.questionSinhala && (
                               <p className="text-slate-600 whitespace-pre-line bg-white/80 p-2.5 rounded-lg border border-slate-200/80">
                                 {q.questionSinhala}
@@ -1611,17 +1814,41 @@ export const UBTExamSimulator: React.FC = () => {
                   </span>
                 </div>
 
-                <button
-                  onClick={() => toggleFlag(currentQ.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors ${
-                    flaggedQuestions.includes(currentQ.id)
-                      ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
-                >
-                  <Flag className="w-3.5 h-3.5" />
-                  <span>{flaggedQuestions.includes(currentQ.id) ? 'Flagged (සලකුණු කළා)' : 'Review Later'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasStarterSinhalaContent && (
+                    <button
+                      type="button"
+                      onClick={() => setShowSinhalaMeaning((prev) => !prev)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer border ${
+                        showSinhalaMeaning
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-blue-50 text-[#092B63] border-blue-200 hover:bg-blue-100'
+                      }`}
+                    >
+                      {showSinhalaMeaning ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {showSinhalaMeaning ? 'සිංහල තේරුම සඟවන්න' : 'සිංහල තේරුම බලන්න'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => toggleFlag(currentQ.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      flaggedQuestions.includes(currentQ.id)
+                        ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
+                  >
+                    <Flag className="w-3.5 h-3.5" />
+                    <span>{flaggedQuestions.includes(currentQ.id) ? 'Flagged (සලකුණු කළා)' : 'Review Later'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-4">
@@ -1629,11 +1856,37 @@ export const UBTExamSimulator: React.FC = () => {
                   {currentQ.questionKorean}
                 </h3>
 
-                {currentQ.questionSinhala && (
+                {hasStarterSinhalaContent && showSinhalaMeaning && (
                   <div
-                    className={`p-4 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 leading-relaxed whitespace-pre-line font-medium ${fontSizes[fontSize].text}`}
+                    className={`p-4 rounded-xl bg-emerald-50/60 border border-emerald-200 text-slate-800 leading-relaxed space-y-3 ${fontSizes[fontSize].text}`}
                   >
-                    {currentQ.questionSinhala}
+                    {currentQ.questionSinhala && (
+                      <div className="whitespace-pre-line font-semibold text-slate-900">
+                        <span className="block text-[11px] font-black uppercase tracking-wider text-emerald-800 mb-1">
+                          සිංහල අර්ථය (ප්‍රශ්නය)
+                        </span>
+                        {currentQ.questionSinhala}
+                      </div>
+                    )}
+
+                    {currentQ.vocabGlossarySinhala && currentQ.vocabGlossarySinhala.length > 0 && (
+                      <div className="pt-2 border-t border-emerald-200/80 space-y-1.5">
+                        <div className="text-[11px] font-black uppercase tracking-wider text-emerald-800">
+                          වචනවල සිංහල තේරුම (Korean → Sinhala)
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {currentQ.vocabGlossarySinhala.map((entry, gIdx) => (
+                            <div
+                              key={`${entry.ko}_${gIdx}`}
+                              className="bg-white/90 px-2.5 py-1.5 rounded-lg border border-emerald-200/70 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <span className="font-bold text-[#092B63] shrink-0">{entry.ko}</span>
+                              <span className="text-slate-700 text-right">{entry.si}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1644,19 +1897,24 @@ export const UBTExamSimulator: React.FC = () => {
                         <Headphones className="w-5 h-5" />
                       </div>
                       <div>
-                        <div className="text-xs font-bold text-indigo-900">ශ්‍රවණ ප්‍රශ්නය (Audio Question)</div>
+                        <div className="text-xs font-bold text-indigo-900">
+                          {currentQ.options.some((o) => Boolean(o.audioScriptKorean))
+                            ? 'ශ්‍රවණ ප්‍රශ්නය සහ ශ්‍රවණ පිළිතුරු (Listening Question + Audio Options)'
+                            : 'ශ්‍රවණ ප්‍රශ්නය (Audio Question)'}
+                        </div>
                         <div className="text-[11px] text-indigo-700">
                           ශ්‍රවණය කළ වාර ගණන: {audioPlayCount[currentQ.id] || 0} / 2 (උපරිම 2 වතාවකි)
                         </div>
                       </div>
                     </div>
                     <button
+                      type="button"
                       onClick={() => handlePlayAudio(currentQ.id, currentQ.audioScriptKorean || currentQ.questionKorean)}
                       disabled={(audioPlayCount[currentQ.id] || 0) >= 2}
-                      className="px-4 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5"
+                      className="px-4 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Volume2 className="w-4 h-4" />
-                      <span>Play Track</span>
+                      <span>문제 듣기 (Play Track)</span>
                     </button>
                   </div>
                 )}
@@ -1673,27 +1931,67 @@ export const UBTExamSimulator: React.FC = () => {
                     : 'space-y-3 pt-2'
                 }
               >
-                {currentQ.options.map((opt) => {
+                {currentQ.options.map((opt, optIdx) => {
                   const isSelected = userAnswers[currentQ.id] === opt.id;
+                  const optAudioKey = `${currentQ.id}_opt_${opt.id}`;
+                  const optAudioPlays = audioPlayCount[optAudioKey] || 0;
+                  const optSinhalaMeaning =
+                    hasStarterSinhalaContent && showSinhalaMeaning
+                      ? currentQ.optionMeaningsSinhala?.[optIdx]
+                      : undefined;
+
                   return (
-                    <button
+                    <div
                       key={opt.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => handleSelectAnswer(currentQ.id, opt.id)}
-                      className={`w-full p-4 rounded-xl border text-left transition-all flex flex-col gap-2 cursor-pointer ${fontSizes[fontSize].text} ${
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleSelectAnswer(currentQ.id, opt.id);
+                        }
+                      }}
+                      className={`w-full p-4 rounded-xl border text-left transition-all flex flex-col gap-2 cursor-pointer select-none ${fontSizes[fontSize].text} ${
                         isSelected
                           ? 'border-[#092B63] bg-blue-50/70 font-bold text-[#092B63] ring-2 ring-[#092B63]/20 shadow-2xs'
                           : 'border-slate-200 bg-white hover:border-slate-300 text-slate-800'
                       }`}
                     >
-                      <div className="flex items-center gap-3 w-full">
-                        <span
-                          className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
-                            isSelected ? 'bg-[#092B63] text-white' : 'bg-slate-100 text-slate-700'
-                          }`}
-                        >
-                          {opt.id}
-                        </span>
-                        {opt.text && <span className="min-w-0 break-words">{opt.text}</span>}
+                      <div className="flex items-center justify-between gap-3 w-full">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0 ${
+                              isSelected ? 'bg-[#092B63] text-white' : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {opt.id}
+                          </span>
+                          <div className="min-w-0">
+                            {opt.text && <span className="block min-w-0 break-words">{opt.text}</span>}
+                            {optSinhalaMeaning && (
+                              <span className="block text-[11px] font-medium text-emerald-700 mt-0.5">
+                                {optSinhalaMeaning}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {opt.audioScriptKorean && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePlayAudio(optAudioKey, opt.audioScriptKorean!);
+                            }}
+                            disabled={optAudioPlays >= 2}
+                            className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                            title={`Option ${opt.id} audio`}
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>듣기 ({optAudioPlays}/2)</span>
+                          </button>
+                        )}
                       </div>
 
                       {opt.imageUrl && (
@@ -1706,7 +2004,7 @@ export const UBTExamSimulator: React.FC = () => {
                           />
                         </div>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1726,15 +2024,76 @@ export const UBTExamSimulator: React.FC = () => {
                   {currentQuestionIndex + 1} of {exam.questions.length}
                 </span>
 
-                <button
-                  type="button"
-                  onClick={() => goToQuestion(currentQuestionIndex + 1)}
-                  disabled={currentQuestionIndex === exam.questions.length - 1}
-                  className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  <span>ඊළඟ ප්‍රශ්නය (Next)</span>
-                  <ArrowRight className="w-4 h-4 shrink-0" />
-                </button>
+                {(() => {
+                  const totalQs = exam.questions.length;
+                  const lastIdx = Math.max(0, totalQs - 1);
+                  const isLastQuestion = currentQuestionIndex >= lastIdx;
+                  const unansweredIndices: number[] = [];
+                  exam.questions.forEach((q, idx) => {
+                    if (userAnswers[q.id] === undefined) {
+                      unansweredIndices.push(idx);
+                    }
+                  });
+                  const allQuestionsAnswered = totalQs > 0 && unansweredIndices.length === 0;
+                  const nextUnansweredIndex =
+                    unansweredIndices.find((idx) => idx > currentQuestionIndex) ??
+                    unansweredIndices.find((idx) => idx !== currentQuestionIndex) ??
+                    -1;
+
+                  // When all questions are answered and user reached the final question (or swept back to complete the last skipped question), change button to Submit
+                  if (allQuestionsAnswered && (isLastQuestion || hasReachedEnd)) {
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setShowSubmitConfirm(true)}
+                        className="flex-1 sm:flex-initial justify-center px-4 sm:px-5 py-2.5 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>විභාගය Submit කරන්න</span>
+                      </button>
+                    );
+                  }
+
+                  // When on last question (or sweeping unanswered questions after reaching end), jump directly to the next unanswered question
+                  if (isLastQuestion || hasReachedEnd) {
+                    const hasOtherUnanswered = nextUnansweredIndex !== -1;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (hasOtherUnanswered) {
+                            goToQuestion(nextUnansweredIndex);
+                          }
+                        }}
+                        disabled={!hasOtherUnanswered}
+                        className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-40 transition-colors flex items-center gap-1.5 cursor-pointer disabled:cursor-not-allowed"
+                        title={
+                          hasOtherUnanswered
+                            ? `පිළිතුරු නොදුන් ප්‍රශ්න ${nextUnansweredIndex + 1} වෙත යන්න`
+                            : 'මෙම ප්‍රශ්නයට පිළිතුරක් තෝරන්න'
+                        }
+                      >
+                        <span>
+                          {hasOtherUnanswered
+                            ? `ඊළඟ ප්‍රශ්නය (මගහැරුණු ${nextUnansweredIndex + 1})`
+                            : 'ඊළඟ ප්‍රශ්නය (Next)'}
+                        </span>
+                        <ArrowRight className="w-4 h-4 shrink-0" />
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => goToQuestion(currentQuestionIndex + 1)}
+                      className="flex-1 sm:flex-initial justify-center px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <span>ඊළඟ ප්‍රශ්නය (Next)</span>
+                      <ArrowRight className="w-4 h-4 shrink-0" />
+                    </button>
+                  );
+                })()}
               </div>
             </div>
 

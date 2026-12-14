@@ -16,7 +16,7 @@ export const Hero: React.FC = () => {
   const { setActiveModal, setSelectedCheckoutPackage, setActiveView, setActiveExamId } = useApp();
 
   const handleStartFreeExam = () => {
-    setActiveExamId('exam_free_01');
+    setActiveExamId('exam_ch01_self_intro_01');
     setActiveView('ubt_exam');
   };
 

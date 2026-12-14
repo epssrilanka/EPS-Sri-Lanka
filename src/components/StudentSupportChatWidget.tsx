@@ -168,12 +168,23 @@ export const StudentSupportChatWidget: React.FC = () => {
     }
   }, [isOpen, session, messages, sendReadReceipt]);
 
+  const chatFingerprintRef = useRef<string>('');
+
   const fetchStudentSnapshot = useCallback(async () => {
     if (!isEligiblePaidStudent || !currentUser?.id) return;
     try {
       const res = await fetch(`/api/chat/student/${encodeURIComponent(currentUser.id)}`);
       const data = res.ok ? await parseJsonResponseSafe(res) : null;
       if (data?.ok) {
+        const nextHash = JSON.stringify({
+          session: data.session || null,
+          messages: Array.isArray(data.messages) ? data.messages : [],
+          awaiting: data.awaitingFeedbackSession || null,
+          presence: data.adminPresence || null,
+        });
+        if (chatFingerprintRef.current === nextHash) return;
+        chatFingerprintRef.current = nextHash;
+
         setSession(data.session || null);
         setMessages(Array.isArray(data.messages) ? data.messages : []);
         if (data.awaitingFeedbackSession) {
@@ -190,6 +201,13 @@ export const StudentSupportChatWidget: React.FC = () => {
 
     try {
       const direct = await fetchStudentSnapshotDirect(currentUser.id);
+      const nextHash = JSON.stringify({
+        session: direct.session,
+        messages: direct.messages,
+      });
+      if (chatFingerprintRef.current === nextHash) return;
+      chatFingerprintRef.current = nextHash;
+
       setSession(direct.session);
       setMessages(direct.messages);
       if (direct.session) {
@@ -388,8 +406,8 @@ export const StudentSupportChatWidget: React.FC = () => {
           pingTimer = null;
         }
         setIsConnected(false);
-        if (!disposed) {
-          const delay = Math.min(10000, 1000 * Math.pow(1.6, retryAttempt));
+        if (!disposed && retryAttempt < 3) {
+          const delay = Math.min(10000, 1500 * Math.pow(1.8, retryAttempt));
           retryAttempt += 1;
           reconnectTimer = setTimeout(connect, delay);
         }

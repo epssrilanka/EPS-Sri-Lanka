@@ -1,13 +1,20 @@
 import 'dotenv/config';
+import dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
+try {
+  const localEnvPath = path.resolve(process.cwd(), '.env.local');
+  if (fs.existsSync(localEnvPath)) {
+    dotenv.config({ path: localEnvPath, override: false });
+  }
+} catch {}
 process.env.DISABLE_HMR = 'true';
 process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING = 'true';
 
 import express from 'express';
 import crypto from 'crypto';
-import fs from 'fs';
 import http from 'http';
 import os from 'os';
-import path from 'path';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 import { fileURLToPath } from 'url';
@@ -23,6 +30,7 @@ import {
   verifyPayHerePaymentAndActivate,
 } from './functions/_shared/payhere';
 import {
+  getSupabaseConfig,
   handleGatewayAction,
   handleGatewayBootstrap,
   resolveRequestClaims,
@@ -1480,7 +1488,7 @@ async function createApp() {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(self), usb=()');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('X-DNS-Prefetch-Control', 'on');
 
@@ -1490,7 +1498,7 @@ async function createApp() {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
       res.setHeader(
         'Content-Security-Policy',
-        "base-uri 'self'; object-src 'none'; form-action 'self'; upgrade-insecure-requests"
+        "base-uri 'self'; object-src 'none'; form-action 'self' https://www.payhere.lk https://sandbox.payhere.lk; upgrade-insecure-requests"
       );
     }
     next();
@@ -1515,7 +1523,8 @@ async function createApp() {
   );
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    const { sbUrl, sbKey } = getSupabaseConfig(buildGatewayEnv());
+    res.json({ ok: true, databaseConfigured: Boolean(sbUrl && sbKey) });
   });
 
   const resolveRuntimeFallbackSecret = (): string => {
@@ -1524,6 +1533,8 @@ async function createApp() {
       process.env.ADMIN_PAYMENT_SECRET ||
       process.env.PAYHERE_MERCHANT_SECRET ||
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_SERVICE_KEY ||
+      process.env.SUPABASE_SECRET_KEY ||
       process.env.SUPABASE_ANON_KEY ||
       process.env.VITE_SUPABASE_ANON_KEY ||
       ''
@@ -1547,9 +1558,18 @@ async function createApp() {
   const buildGatewayEnv = (): GatewayEnv => ({
     VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
     SUPABASE_URL: process.env.SUPABASE_URL,
+    PUBLIC_SUPABASE_URL: process.env.PUBLIC_SUPABASE_URL,
+    NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    SUPABASE_PROJECT_URL: process.env.SUPABASE_PROJECT_URL,
     VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
     SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+    PUBLIC_SUPABASE_ANON_KEY: process.env.PUBLIC_SUPABASE_ANON_KEY,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    SUPABASE_PUBLISHABLE_KEY: process.env.SUPABASE_PUBLISHABLE_KEY,
+    VITE_SUPABASE_PUBLISHABLE_KEY: process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
     SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SUPABASE_SERVICE_KEY: process.env.SUPABASE_SERVICE_KEY,
+    SUPABASE_SECRET_KEY: process.env.SUPABASE_SECRET_KEY,
     GATEWAY_SESSION_SECRET: process.env.GATEWAY_SESSION_SECRET || runtimeFallbackGwSecret || undefined,
     ADMIN_PAYMENT_SECRET: process.env.ADMIN_PAYMENT_SECRET,
     PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
@@ -1590,7 +1610,9 @@ async function createApp() {
 
       const result = await handleGatewayAction(body, env, claims, isHttps, isCrossSiteIframe);
       res.setHeader('Cache-Control', 'no-store');
-      if (result.setCookie) {
+      if (Array.isArray(result.setCookies) && result.setCookies.length > 0) {
+        res.setHeader('Set-Cookie', result.setCookies);
+      } else if (result.setCookie) {
         res.setHeader('Set-Cookie', result.setCookie);
       }
       res.status(result.status).json(result.body);
@@ -1694,6 +1716,8 @@ async function createApp() {
         PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
         PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
         PAYHERE_ENV: process.env.PAYHERE_ENV,
+        PAYHERE_REGISTERED_DOMAIN: process.env.PAYHERE_REGISTERED_DOMAIN,
+        PAYHERE_ALLOWED_DOMAINS: process.env.PAYHERE_ALLOWED_DOMAINS,
         VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
         SUPABASE_URL: process.env.SUPABASE_URL,
         VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
@@ -1714,18 +1738,35 @@ async function createApp() {
       try {
         const rawBody =
           req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-        const result = await createPayHereCheckoutSession(rawBody, {
-          PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
-          PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
-          PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
-          PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
-          PAYHERE_ENV: process.env.PAYHERE_ENV,
-          VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
-          SUPABASE_URL: process.env.SUPABASE_URL,
-          VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
-          SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
-          SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-        });
+        const result = await createPayHereCheckoutSession(
+          rawBody,
+          {
+            PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
+            PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+            PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
+            PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
+            PAYHERE_ENV: process.env.PAYHERE_ENV,
+            PAYHERE_REGISTERED_DOMAIN: process.env.PAYHERE_REGISTERED_DOMAIN,
+            PAYHERE_ALLOWED_DOMAINS: process.env.PAYHERE_ALLOWED_DOMAINS,
+            VITE_SUPABASE_URL: process.env.VITE_SUPABASE_URL,
+            SUPABASE_URL: process.env.SUPABASE_URL,
+            VITE_SUPABASE_ANON_KEY: process.env.VITE_SUPABASE_ANON_KEY,
+            SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+            SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+          },
+          {
+            originHeader: typeof req.headers.origin === 'string' ? req.headers.origin : undefined,
+            refererHeader: typeof req.headers.referer === 'string' ? req.headers.referer : undefined,
+            hostHeader:
+              (typeof req.headers['x-forwarded-host'] === 'string' &&
+                req.headers['x-forwarded-host']) ||
+              (typeof req.headers.host === 'string' ? req.headers.host : undefined),
+            protoHeader:
+              typeof req.headers['x-forwarded-proto'] === 'string'
+                ? req.headers['x-forwarded-proto']
+                : req.protocol,
+          }
+        );
         res.setHeader('Cache-Control', 'no-store');
         res.status(result.status).json(result.body);
       } catch {
@@ -3290,13 +3331,7 @@ async function createApp() {
     // Silently pre-warm Supabase study PDFs shortly after boot so even the first student click is instant (< 1s)
     setTimeout(async () => {
       try {
-        const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
-        const sbKey = (
-          process.env.SUPABASE_SERVICE_ROLE_KEY ||
-          process.env.SUPABASE_ANON_KEY ||
-          process.env.VITE_SUPABASE_ANON_KEY ||
-          ''
-        ).trim();
+        const { sbUrl, sbKey } = getSupabaseConfig(buildGatewayEnv());
         if (!sbUrl || !sbKey) return;
         const r = await fetch(
           `${sbUrl}/rest/v1/study_resources?select=pdf_url&is_active=eq.true`,
@@ -3322,13 +3357,7 @@ async function createApp() {
     // Server-side 3-day payment slip auto-deletion sweep (boot + every 5 minutes)
     const sweepExpiredPaymentSlips = async () => {
       try {
-        const sbUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
-        const sbKey = (
-          process.env.SUPABASE_SERVICE_ROLE_KEY ||
-          process.env.SUPABASE_ANON_KEY ||
-          process.env.VITE_SUPABASE_ANON_KEY ||
-          ''
-        ).trim();
+        const { sbUrl, sbKey } = getSupabaseConfig(buildGatewayEnv());
         if (!sbUrl || !sbKey) return;
         const headers = {
           apikey: sbKey,

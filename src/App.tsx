@@ -88,7 +88,7 @@ const MainContent: React.FC = () => {
       {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && !isLecturerView && <NotificationAdBanner />}
 
       <main className="flex-1 w-full min-w-0">
-        <ErrorBoundary>
+        <ErrorBoundary resetKey={`${activeView}-${currentUser?.id || 'guest'}`}>
           {isLegalView ? (
             <LegalPolicyPage policyKey={activeView} />
           ) : isThankYouView ? (
@@ -152,9 +152,11 @@ const MainContent: React.FC = () => {
 
               {activeView === 'admin' &&
                 (currentUser?.role === 'admin' ? (
-                  <Suspense fallback={<AdminLoadingFallback />}>
-                    <AdminPanel />
-                  </Suspense>
+                  <ErrorBoundary resetKey={`admin-${currentUser.id}`}>
+                    <Suspense fallback={<AdminLoadingFallback />}>
+                      <AdminPanel />
+                    </Suspense>
+                  </ErrorBoundary>
                 ) : (
                   <AuthRequiredGate mode="admin" />
                 ))}

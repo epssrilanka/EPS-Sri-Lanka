@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { Suspense, useMemo, useState } from 'react';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useApp } from '../context/AppContext';
 import {
   LecturerApprovalStatus,
@@ -44,7 +45,10 @@ import {
   formatWhatsAppDirectUrl,
   openWhatsAppBusinessDirect,
 } from '../utils/chatAttachments';
-import { PaymentSlipPreviewModal } from './PaymentSlipPreviewModal';
+const PaymentSlipPreviewModal = lazyWithRetry(
+  () => import('./PaymentSlipPreviewModal').then((m) => ({ default: m.PaymentSlipPreviewModal })),
+  'PaymentSlipPreviewModal'
+);
 
 const NEXT_WITHDRAWAL_ACTION: Record<
   LecturerWithdrawalStatus,
@@ -418,11 +422,14 @@ export const AdminLecturerSection: React.FC = () => {
   }/lecturer/register`;
 
   const handleCopyInviteLink = () => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      void navigator.clipboard.writeText(lecturerInviteUrl).then(() => {
-        setCopiedInviteLink(true);
-        setTimeout(() => setCopiedInviteLink(false), 2500);
-      });
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(lecturerInviteUrl)
+        .then(() => {
+          setCopiedInviteLink(true);
+          setTimeout(() => setCopiedInviteLink(false), 2500);
+        })
+        .catch(() => {});
     }
   };
 
@@ -1734,10 +1741,12 @@ export const AdminLecturerSection: React.FC = () => {
       )}
 
       {slipPreview && (
-        <PaymentSlipPreviewModal
-          slipUrl={slipPreview}
-          onClose={() => setSlipPreview(null)}
-        />
+        <Suspense fallback={null}>
+          <PaymentSlipPreviewModal
+            slipUrl={slipPreview}
+            onClose={() => setSlipPreview(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -359,7 +359,7 @@ export const Header: React.FC = () => {
             </a>
           )}
 
-          {/* Category 5: Support */}
+          {/* Category 6: Support */}
           <button
             type="button"
             data-active={activeView === 'support'}

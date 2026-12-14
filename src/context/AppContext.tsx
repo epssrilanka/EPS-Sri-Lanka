@@ -54,6 +54,7 @@ import {
   PDF_CURRICULUM_QUESTIONS,
 } from '../data/mockData';
 import { COMPLEX_UBT_EXAMS } from '../data/complexUbtExams';
+import { sanitizeUbtExam, sortUbtExamsSimpleToComplex } from '../utils/ubtExamSanitizer';
 import {
   PDF_DICTIONARY_CATEGORIES,
   PDF_DICTIONARY_WORDS,
@@ -61,8 +62,10 @@ import {
 import {
   callGateway,
   clearGatewayToken,
+  clearGatewayTokenCompletelyAsync,
   fetchBootstrapState,
   getGatewayToken,
+  invalidateGatewayAuthState,
   isTransientNetworkError,
 } from '../utils/gatewayClient';
 import {
@@ -108,6 +111,7 @@ import {
   clearPersistedLecturer,
   clearPersistedPublisher,
   clearPersistedUser,
+  clearPersistedUserAsync,
   readPersistedLecturerAsync,
   readPersistedLecturerSync,
   readPersistedPublisherAsync,
@@ -577,10 +581,13 @@ interface AppContextType {
   submitPaymentOrder: (order: SubmitOrderPayload) => Promise<SubmitOrderResult>;
   markPaymentSlipViewed: (orderId: string) => Promise<void>;
   approvePaymentOrder: (orderId: string, assignedUsername?: string) => Promise<void>;
+  acceptPayHereWebhookSignature: (
+    notif: PayHereNotificationRecord
+  ) => Promise<{ success: boolean; order?: PaymentOrder; student?: User; error?: string }>;
   rejectPaymentOrder: (orderId: string, reason?: string) => Promise<void>;
   markPayHereCredentialsSent: (orderId: string, sent?: boolean) => Promise<boolean>;
   markStudentWhatsAppSent: (studentId: string, sent?: boolean) => Promise<boolean>;
-  refreshData: () => Promise<void>;
+  refreshData: (options?: boolean | { force?: boolean; silent?: boolean }) => Promise<void>;
 
   addDictionaryWord: (word: Omit<DictionaryWord, 'id' | 'dateAdded'>) => void;
   mergeAutoSavedDictionaryWord: (word: DictionaryWord) => void;
@@ -915,10 +922,10 @@ const mapStudentFromDb = (row: any): User => {
     : 0;
 
   return {
-    id: row.id,
-    name: row.name,
-    email: row.email || '',
-    whatsapp: row.whatsapp || '',
+    id: String(row.id || ''),
+    name: String(row.name || ''),
+    email: String(row.email || ''),
+    whatsapp: String(row.whatsapp || ''),
     role: row.role === 'admin' ? 'admin' : 'student',
     packageTier: (row.package_tier as PackageTier) || 'free',
     packageValidUntil: pkgValid,
@@ -963,16 +970,16 @@ const mapPackageFromDb = (row: any): PackageConfig => {
 
   return {
     tier,
-    name: row.name,
-    badge: row.badge || '',
-    subtitle: row.subtitle,
+    name: String(row.name || ''),
+    badge: String(row.badge || ''),
+    subtitle: String(row.subtitle || ''),
     regularPrice: Number(row.regular_price ?? 0),
     discountedPrice: Number(row.discounted_price ?? 0),
     discountPercentage:
       row.discount_percentage !== null && row.discount_percentage !== undefined
         ? Number(row.discount_percentage)
         : undefined,
-    durationText: row.duration_text,
+    durationText: String(row.duration_text || ''),
     durationDays: Number(row.duration_days ?? 30),
     dailyQuestionsLimit: Number(row.daily_questions_limit ?? 5),
     dailyUbtExamsLimit: resolvedUbtLimit,
@@ -1104,22 +1111,23 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
   const noteScMatch =
     typeof rawNotes === 'string' ? rawNotes.match(/\[PH_SC:(-?\d+)\]/i) : null;
 
+  const resolvedAmount = Number(row.amount ?? 0);
   return {
-    id: row.id,
+    id: String(row.id || ''),
     studentId: row.student_id || undefined,
-    fullName: row.full_name,
-    whatsapp: row.whatsapp,
-    email: row.email || '',
+    fullName: String(row.full_name || ''),
+    whatsapp: String(row.whatsapp || ''),
+    email: String(row.email || ''),
     nic: row.nic || undefined,
     city: row.city || undefined,
-    packageTier: (isVideoTagged ? 'video_course' : row.package_tier) as CheckoutPackageSelection,
-    amount: Number(row.amount ?? 0),
+    packageTier: ((isVideoTagged ? 'video_course' : row.package_tier) || 'silver') as CheckoutPackageSelection,
+    amount: Number.isFinite(resolvedAmount) ? resolvedAmount : 0,
     paymentMethod: (isPayHereTagged ? 'payhere' : row.payment_method || 'bank') as PaymentOrder['paymentMethod'],
-    transactionId: row.transaction_id,
+    transactionId: String(row.transaction_id || row.id || ''),
     slipUrl: row.slip_url || undefined,
     slipStoragePath: row.slip_storage_path || undefined,
     status: (row.status as 'pending' | 'approved' | 'rejected') || 'pending',
-    submittedAt: row.submitted_at,
+    submittedAt: String(row.submitted_at || row.approved_at || row.created_at || new Date().toISOString()),
     approvedAt: row.approved_at || undefined,
     reviewedAt: row.reviewed_at || undefined,
     rejectedAt: row.rejected_at || undefined,
@@ -1202,10 +1210,10 @@ const mapBankToDb = (b: BankSettings) => ({
 });
 
 const mapQuestionFromDb = (row: any): Question => ({
-  id: row.id,
+  id: String(row.id || ''),
   type: (row.type as 'reading' | 'listening') || 'reading',
   chapter: Number(row.chapter ?? 1),
-  questionKorean: row.question_korean,
+  questionKorean: String(row.question_korean || ''),
   questionSinhala: row.question_sinhala || undefined,
   audioUrl: row.audio_url || undefined,
   imageUrl: row.image_url || undefined,
@@ -1251,8 +1259,8 @@ const mapExamFromDb = (row: any): UBTExam => {
       : [((row.package_tier as PackageTier) || 'silver')];
 
     return {
-      id: row.id,
-      title: row.title,
+      id: String(row.id || ''),
+      title: String(row.title || ''),
       sinhalaTitle: row.sinhala_title || undefined,
       description: row.description || undefined,
       durationMinutes: Number(row.duration_minutes ?? 50),
@@ -1270,8 +1278,8 @@ const mapExamFromDb = (row: any): UBTExam => {
   }
 
   return {
-    id: row.id,
-    title: row.title,
+    id: String(row.id || ''),
+    title: String(row.title || ''),
     sinhalaTitle: row.sinhala_title || undefined,
     description: row.description || undefined,
     durationMinutes: Number(row.duration_minutes ?? 50),
@@ -1343,15 +1351,15 @@ const mapAttemptToDb = (a: ExamAttempt) => ({
 });
 
 const mapDictFromDb = (row: any): DictionaryWord => ({
-  id: row.id,
-  korean: row.korean,
-  pronunciation: row.pronunciation,
-  sinhala: row.sinhala,
+  id: String(row.id || ''),
+  korean: String(row.korean || ''),
+  pronunciation: String(row.pronunciation || ''),
+  sinhala: String(row.sinhala || ''),
   english: row.english || undefined,
-  category: row.category,
+  category: String(row.category || ''),
   exampleSentenceKorean: row.example_sentence_korean || undefined,
   exampleSentenceSinhala: row.example_sentence_sinhala || undefined,
-  dateAdded: row.date_added,
+  dateAdded: String(row.date_added || new Date().toISOString()),
 });
 
 const mapDictToDb = (w: DictionaryWord) => ({
@@ -1721,7 +1729,7 @@ const mapVideoPackageFromTable = (row: any): VideoPackage => ({
 });
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [isDbSyncing, setIsDbSyncing] = useState(true);
+  const [isDbSyncing, setIsDbSyncing] = useState(false);
   const hasDedicatedVideoTableRef = useRef(false);
   const hasDedicatedResourceTableRef = useRef(false);
   const hasResourceCategoryColumnRef = useRef(false);
@@ -1740,14 +1748,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deletedExamIdsRef = useRef<Set<string>>(new Set());
 
   const mergeBuiltInComplexExams = useCallback((remoteList: UBTExam[]): UBTExam[] => {
-    const existingIds = new Set(remoteList.map((e) => e.id));
-    const additions = COMPLEX_UBT_EXAMS.filter(
-      (builtIn) => !existingIds.has(builtIn.id) && !deletedExamIdsRef.current.has(builtIn.id)
-    );
-    return additions.length > 0 ? [...remoteList, ...additions] : remoteList;
+    const builtInById = new Map<string, UBTExam>(COMPLEX_UBT_EXAMS.map((ex) => [ex.id, ex]));
+    const seenIds = new Set<string>();
+    const merged: UBTExam[] = [];
+
+    for (const remoteExam of remoteList) {
+      if (!remoteExam?.id || seenIds.has(remoteExam.id)) continue;
+      seenIds.add(remoteExam.id);
+      if (deletedExamIdsRef.current.has(remoteExam.id)) continue;
+      const builtIn = builtInById.get(remoteExam.id);
+      merged.push(builtIn ? builtIn : sanitizeUbtExam(remoteExam));
+    }
+
+    for (const builtIn of COMPLEX_UBT_EXAMS) {
+      if (!seenIds.has(builtIn.id) && !deletedExamIdsRef.current.has(builtIn.id)) {
+        merged.push(builtIn);
+        seenIds.add(builtIn.id);
+      }
+    }
+
+    return sortUbtExamsSimpleToComplex(merged);
   }, []);
 
-  const [exams, setExams] = useState<UBTExam[]>(() => [...COMPLEX_UBT_EXAMS]);
+  const [exams, setExams] = useState<UBTExam[]>(() => sortUbtExamsSimpleToComplex([...COMPLEX_UBT_EXAMS]));
   const [questions, setQuestions] = useState<Question[]>([]);
 
   const examsRef = useRef<UBTExam[]>(exams);
@@ -1763,6 +1786,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       Number(a.chapter) !== Number(b.chapter) ||
       (a.questionKorean || '') !== (b.questionKorean || '') ||
       (a.questionSinhala || '') !== (b.questionSinhala || '') ||
+      (a.audioScriptKorean || '') !== (b.audioScriptKorean || '') ||
       (a.audioUrl || '') !== (b.audioUrl || '') ||
       (a.imageUrl || '') !== (b.imageUrl || '') ||
       Number(a.correctAnswer) !== Number(b.correctAnswer) ||
@@ -1778,6 +1802,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (
         Number(optsA[i].id) !== Number(optsB[i].id) ||
         (optsA[i].text || '') !== (optsB[i].text || '') ||
+        (optsA[i].audioScriptKorean || '') !== (optsB[i].audioScriptKorean || '') ||
         (optsA[i].imageUrl || '') !== (optsB[i].imageUrl || '')
       ) {
         return false;
@@ -1958,29 +1983,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     | 'privacy'
     | 'refund';
 
-  const getSpecialRouteFromPathname = ():
-    | 'terms'
-    | 'privacy'
-    | 'refund'
-    | 'support'
-    | 'thankyou'
-    | 'videos'
-    | 'publisher'
-    | 'publisher_register'
-    | 'publisher_terms'
-    | 'publisher_privacy'
-    | 'lecturer'
-    | 'lecturer_register'
-    | 'lecturer_terms'
-    | 'lecturer_privacy'
-    | null => {
+  const getPathForView = (view: AppViewType): string => {
+    switch (view) {
+      case 'home':
+        return '/';
+      case 'ubt_exam':
+        return '/ubt-exam';
+      case 'publisher_register':
+        return '/publisher/register';
+      case 'publisher_terms':
+        return '/publisher/terms';
+      case 'publisher_privacy':
+        return '/publisher/privacy';
+      case 'lecturer_register':
+        return '/lecturer/register';
+      case 'lecturer_terms':
+        return '/lecturer/terms';
+      case 'lecturer_privacy':
+        return '/lecturer/privacy';
+      default:
+        return `/${view}`;
+    }
+  };
+
+  const getViewFromPathname = (): AppViewType | null => {
     try {
       const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+      if (normalized === '' || normalized === '/') return null;
+      if (normalized === '/beginner') return 'beginner';
+      if (normalized === '/ubt-exam' || normalized === '/ubt_exam') return 'ubt_exam';
+      if (normalized === '/questions') return 'questions';
+      if (normalized === '/dictionary') return 'dictionary';
+      if (normalized === '/books') return 'books';
+      if (normalized === '/audio') return 'audio';
+      if (normalized === '/videos') return 'videos';
+      if (normalized === '/dashboard') return 'dashboard';
+      if (normalized === '/admin') return 'admin';
       if (normalized === '/terms') return 'terms';
       if (normalized === '/privacy') return 'privacy';
       if (normalized === '/refund') return 'refund';
       if (normalized === '/support') return 'support';
-      if (normalized === '/videos') return 'videos';
       if (normalized === '/thankyou' || normalized === '/payhere-return') return 'thankyou';
       if (normalized === '/publisher/register') return 'publisher_register';
       if (normalized === '/publisher/terms') return 'publisher_terms';
@@ -1995,7 +2037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const [activeView, setActiveViewState] = useState<AppViewType>(() => {
-    const routeView = getSpecialRouteFromPathname();
+    const routeView = getViewFromPathname();
     if (routeView) return routeView;
     const saved = readPersistedUserSync<User>();
     if (saved?.role === 'admin') return 'admin';
@@ -2006,76 +2048,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const setActiveView = useCallback((nextView: AppViewType) => {
     setActiveViewState(nextView);
     try {
-      const currentSpecial = getSpecialRouteFromPathname();
-      if (
-        nextView === 'terms' ||
-        nextView === 'privacy' ||
-        nextView === 'refund' ||
-        nextView === 'support' ||
-        nextView === 'videos' ||
-        nextView === 'thankyou' ||
-        nextView === 'publisher' ||
-        nextView === 'publisher_register' ||
-        nextView === 'publisher_terms' ||
-        nextView === 'publisher_privacy' ||
-        nextView === 'lecturer' ||
-        nextView === 'lecturer_register' ||
-        nextView === 'lecturer_terms' ||
-        nextView === 'lecturer_privacy'
-      ) {
-        const targetPath =
-          nextView === 'publisher_register'
-            ? '/publisher/register'
-            : nextView === 'publisher_terms'
-            ? '/publisher/terms'
-            : nextView === 'publisher_privacy'
-            ? '/publisher/privacy'
-            : nextView === 'lecturer_register'
-            ? '/lecturer/register'
-            : nextView === 'lecturer_terms'
-            ? '/lecturer/terms'
-            : nextView === 'lecturer_privacy'
-            ? '/lecturer/privacy'
-            : `/${nextView}`;
-        if (window.location.pathname !== targetPath) {
-          window.history.pushState({}, '', targetPath);
-        }
-        window.scrollTo({ top: 0, behavior: 'auto' });
-      } else if (currentSpecial) {
-        window.history.pushState({}, '', '/');
-        window.scrollTo({ top: 0, behavior: 'auto' });
+      const targetPath = getPathForView(nextView);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
       }
+      window.scrollTo({ top: 0, behavior: 'auto' });
     } catch {}
   }, []);
 
   useEffect(() => {
     const handlePopState = () => {
-      const routeView = getSpecialRouteFromPathname();
+      const routeView = getViewFromPathname();
       if (routeView) {
         setActiveViewState(routeView);
       } else {
-        setActiveViewState((prev) => {
-          if (
-            prev === 'terms' ||
-            prev === 'privacy' ||
-            prev === 'refund' ||
-            prev === 'support' ||
-            prev === 'videos' ||
-            prev === 'thankyou' ||
-            prev === 'publisher' ||
-            prev === 'publisher_register' ||
-            prev === 'publisher_terms' ||
-            prev === 'publisher_privacy' ||
-            prev === 'lecturer' ||
-            prev === 'lecturer_register' ||
-            prev === 'lecturer_terms' ||
-            prev === 'lecturer_privacy'
-          ) {
-            if (currentUser?.role === 'admin') return 'admin';
-            if (currentUser?.role === 'student') return 'dashboard';
-            return 'home';
-          }
-          return prev;
+        setActiveViewState(() => {
+          if (currentUser?.role === 'admin') return 'admin';
+          if (currentUser?.role === 'student') return 'dashboard';
+          return 'home';
         });
       }
     };
@@ -2088,6 +2078,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedCheckoutPackage, setSelectedCheckoutPackage] = useState<CheckoutPackageSelection>('premium');
   const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const tierParam = (params.get('checkout') || '').trim().toLowerCase();
+      if (
+        tierParam === 'silver' ||
+        tierParam === 'gold' ||
+        tierParam === 'premium' ||
+        tierParam === 'video_course'
+      ) {
+        setSelectedCheckoutPackage(tierParam);
+        setActiveModal('checkout');
+        params.delete('checkout');
+        const nextQs = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    } catch {}
+  }, []);
 
   // ==================== CLEANUP EXPIRED PAYMENT SLIPS (3 DAYS) & REJECTED ORDERS (7 DAYS) ====================
   const runExpiredSlipCleanup = useCallback(async (_existingOrders?: any[]): Promise<string[]> => {
@@ -2116,20 +2126,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
   const refreshSeqRef = useRef(0);
+  const authEpochRef = useRef(0);
+  const isLoggingOutRef = useRef(false);
   const inflightRefreshRef = useRef<Promise<void> | null>(null);
   const realtimeDebounceRef = useRef<number | null>(null);
+  const lastSyncCompletedAtRef = useRef<number>(0);
+  const syncFingerprintsRef = useRef<Record<string, string>>({});
+
+  const commitIfChanged = useCallback(
+    <T,>(key: string, nextValue: T, setter: React.Dispatch<React.SetStateAction<T>>) => {
+      try {
+        const nextHash = JSON.stringify(nextValue);
+        if (syncFingerprintsRef.current[key] === nextHash) {
+          return false;
+        }
+        syncFingerprintsRef.current[key] = nextHash;
+      } catch {}
+      setter(nextValue);
+      return true;
+    },
+    []
+  );
 
   // ==================== FULL LIVE SYNC VIA SERVER GATEWAY (/api/bootstrap) ====================
-  const refreshData = useCallback(async (force = false) => {
+  const refreshData = useCallback(async (options?: boolean | { force?: boolean; silent?: boolean }) => {
+    const force = typeof options === 'boolean' ? options : Boolean(options?.force);
+    const silent = typeof options === 'object' && options !== null ? Boolean(options.silent) : false;
+
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+    if (isLoggingOutRef.current) {
       return;
     }
     if (inflightRefreshRef.current && !force) {
       return inflightRefreshRef.current;
     }
+    if (silent && !force && Date.now() - lastSyncCompletedAtRef.current < 45_000) {
+      return;
+    }
 
     const seq = ++refreshSeqRef.current;
-    setIsDbSyncing(true);
+    const authEpochAtStart = authEpochRef.current;
+    if (!silent) {
+      setIsDbSyncing(true);
+    }
 
     const job = (async () => {
       try {
@@ -2139,7 +2180,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         capabilities?: Record<string, any>;
         data?: Record<string, any>;
       }>({ force });
-      if (seq !== refreshSeqRef.current) return;
+      if (
+        seq !== refreshSeqRef.current ||
+        authEpochAtStart !== authEpochRef.current ||
+        isLoggingOutRef.current
+      ) {
+        return;
+      }
       if (!res?.ok || !res.data) return;
 
       const { session, capabilities: caps, data } = res;
@@ -2187,11 +2234,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (session?.role === 'student' && data.selfStudent) {
         const mappedSelf = mapStudentFromDb(data.selfStudent);
         const { user: checkedSelf } = checkPackageExpired(mappedSelf);
-        setCurrentUser(checkedSelf);
+        commitIfChanged<User | null>('currentUser', checkedSelf, setCurrentUser);
       } else if (session?.role === 'admin') {
-        setCurrentUser((prev) =>
-          prev?.role === 'admin'
-            ? prev
+        const nextAdmin: User =
+          currentUserRef.current?.role === 'admin'
+            ? currentUserRef.current
             : {
                 id: session.userId || 'admin',
                 name: 'Administrator',
@@ -2202,17 +2249,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 packageValidUntil: 'unlimited',
                 isActive: true,
                 approvalStatus: 'approved',
-                username: session.username || 'admin',
+                username: session.username || '',
                 dailyQuestionsSolvedToday: 0,
                 totalQuestionsSolved: 0,
                 lastActiveDate: new Date().toISOString().split('T')[0],
-              }
-        );
+              };
+        commitIfChanged<User | null>('currentUser', nextAdmin, setCurrentUser);
       } else if (session?.role === 'guest') {
         if (!session?.lecturerId && !session?.hasPublisherSession && !session?.hasAdminPaymentSession) {
           clearGatewayToken();
         }
+        clearPersistedUser();
         if (currentUserRef.current) {
+          syncFingerprintsRef.current['currentUser'] = 'null';
           setCurrentUser(null);
         }
       }
@@ -2222,31 +2271,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const mapped = data.packages
           .map(mapPackageFromDb)
           .sort((a: PackageConfig, b: PackageConfig) => (orderRank[a.tier] ?? 9) - (orderRank[b.tier] ?? 9));
-        setPackages(mapped);
+        commitIfChanged('packages', mapped, setPackages);
       }
 
       if (session?.role === 'admin' && Array.isArray(data.students)) {
         const mappedStudents = data.students.map((row: any) => checkPackageExpired(mapStudentFromDb(row)).user);
-        setUsers(mappedStudents);
+        commitIfChanged('users', mappedStudents, setUsers);
       } else if (session?.role === 'student' && data.selfStudent) {
-        setUsers([checkPackageExpired(mapStudentFromDb(data.selfStudent)).user]);
+        commitIfChanged('users', [checkPackageExpired(mapStudentFromDb(data.selfStudent)).user], setUsers);
       } else if (session?.role === 'guest') {
-        setUsers([]);
+        commitIfChanged<User[]>('users', [], setUsers);
       }
 
       if (Array.isArray(data.orders)) {
-        setOrders(data.orders.map(mapOrderFromDb));
-        if (session?.role === 'admin') {
+        const mappedOrders = data.orders.map(mapOrderFromDb);
+        const changed = commitIfChanged('orders', mappedOrders, setOrders);
+        if (session?.role === 'admin' && changed) {
           void runExpiredSlipCleanup();
         }
       }
 
       if (Array.isArray(data.payhereNotifications)) {
-        setPayhereNotifications(data.payhereNotifications.map(mapPayHereNotifFromDb));
+        commitIfChanged(
+          'payhereNotifications',
+          data.payhereNotifications.map(mapPayHereNotifFromDb),
+          setPayhereNotifications
+        );
       }
 
       if (Array.isArray(data.payherePaymentLinks) && data.payherePaymentLinks.length > 0) {
-        setPayherePaymentLinks(data.payherePaymentLinks.map(mapPayHereLinkFromDb));
+        commitIfChanged(
+          'payherePaymentLinks',
+          data.payherePaymentLinks.map(mapPayHereLinkFromDb),
+          setPayherePaymentLinks
+        );
       }
 
       const bankAccountList = Array.isArray(data.bankAccounts)
@@ -2257,31 +2315,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : [];
 
       if (bankAccountList.length > 0) {
-        setBankAccounts(bankAccountList);
+        commitIfChanged('bankAccounts', bankAccountList, setBankAccounts);
       }
       if (qrMethodList.length > 0) {
-        setPaymentQrMethods(qrMethodList);
+        commitIfChanged('paymentQrMethods', qrMethodList, setPaymentQrMethods);
       }
 
       const notifRows = Array.isArray(data.notificationAds) ? data.notificationAds : [];
 
       if (data.bankSettings) {
         const mappedBank = mapBankFromDb(data.bankSettings);
-        setBankSettings(mappedBank);
+        commitIfChanged('bankSettings', mappedBank, setBankSettings);
         const hasStoreRow = notifRows.some((r: any) => r.id === 'eps_bank_accounts_store');
         if (bankAccountList.length === 0 && !hasStoreRow && mappedBank.accountNumber) {
-          setBankAccounts([
-            {
-              id: 'bank_default',
-              bankName: mappedBank.bankName,
-              accountName: mappedBank.accountName,
-              accountNumber: mappedBank.accountNumber,
-              branch: mappedBank.branch,
-              logoUrl: '',
-              qrCodeUrl: mappedBank.qrCodeUrl,
-              isActive: true,
-            },
-          ]);
+          commitIfChanged(
+            'bankAccounts',
+            [
+              {
+                id: 'bank_default',
+                bankName: mappedBank.bankName,
+                accountName: mappedBank.accountName,
+                accountNumber: mappedBank.accountNumber,
+                branch: mappedBank.branch,
+                logoUrl: '',
+                qrCodeUrl: mappedBank.qrCodeUrl,
+                isActive: true,
+              },
+            ],
+            setBankAccounts
+          );
         }
       }
 
@@ -2351,21 +2413,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const rawExamRows = Array.isArray(data.exams) ? data.exams : [];
-      const resolvedExamsForMerge = mergeBuiltInComplexExams(
-        rawExamRows.length > 0 ? rawExamRows.map(mapExamFromDb) : examsRef.current
-      );
-      setExams(resolvedExamsForMerge);
+      const mappedRemoteExams = rawExamRows.length > 0 ? rawExamRows.map(mapExamFromDb) : examsRef.current;
+      const resolvedExamsForMerge = mergeBuiltInComplexExams(mappedRemoteExams);
+      commitIfChanged('exams', resolvedExamsForMerge, setExams);
 
       if (session?.role === 'admin') {
-        const remoteExamIdSet = new Set(rawExamRows.map((row: any) => row.id));
-        const missingComplexExams = COMPLEX_UBT_EXAMS.filter(
-          (ex) => !remoteExamIdSet.has(ex.id) && !deletedExamIdsRef.current.has(ex.id)
-        );
-        if (missingComplexExams.length > 0) {
-          void callGateway('admin_upsert_row', {
-            table: 'ubt_exams',
-            row: missingComplexExams.map(mapExamToDb),
-          }).catch(() => {});
+        const remoteExamById = new Map<string, UBTExam>(mappedRemoteExams.map((ex) => [ex.id, ex]));
+        const examsNeedingSync = COMPLEX_UBT_EXAMS.filter((ex) => {
+          if (deletedExamIdsRef.current.has(ex.id)) return false;
+          const dbEx = remoteExamById.get(ex.id);
+          if (!dbEx) return true;
+          if (
+            dbEx.title !== ex.title ||
+            (dbEx.sinhalaTitle || '') !== (ex.sinhalaTitle || '') ||
+            dbEx.packageTier !== ex.packageTier ||
+            Boolean(dbEx.isFreeOnHomepage) !== Boolean(ex.isFreeOnHomepage) ||
+            dbEx.questions.length !== ex.questions.length
+          ) {
+            return true;
+          }
+          try {
+            return JSON.stringify(dbEx.questions) !== JSON.stringify(ex.questions);
+          } catch {
+            return false;
+          }
+        });
+        if (examsNeedingSync.length > 0) {
+          void (async () => {
+            const CHUNK = 8;
+            for (let i = 0; i < examsNeedingSync.length; i += CHUNK) {
+              await callGateway('admin_upsert_row', {
+                table: 'ubt_exams',
+                row: examsNeedingSync.slice(i, i + CHUNK).map(mapExamToDb),
+              }).catch(() => {});
+            }
+          })();
         }
       }
 
@@ -2400,7 +2482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           dismissed
         );
         hasHydratedQuestionsFromDbRef.current = true;
-        setQuestions(mergedResult.merged);
+        commitIfChanged('questions', mergedResult.merged, setQuestions);
 
         if (session?.role === 'admin') {
           const dbById = new Map(dbQuestions.map((q) => [q.id, q]));
@@ -2415,7 +2497,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (Array.isArray(data.examAttempts)) {
-        setExamAttempts(data.examAttempts.map(mapAttemptFromDb));
+        commitIfChanged('examAttempts', data.examAttempts.map(mapAttemptFromDb), setExamAttempts);
       }
 
       const mergedDictByKorean = new Map<string, DictionaryWord>();
@@ -2431,12 +2513,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, pdfW);
       }
       const finalDictWords = Array.from(mergedDictByKorean.values());
-      setDictionaryWords(finalDictWords);
+      commitIfChanged('dictionaryWords', finalDictWords, setDictionaryWords);
 
       const dbCatNames = Array.isArray(data.dictionaryCategories)
         ? data.dictionaryCategories.map((c: any) => String(c.name || '').trim()).filter(Boolean)
         : [];
-      setDictionaryCategories(
+      commitIfChanged(
+        'dictionaryCategories',
         Array.from(
           new Set([
             ...DEFAULT_CATEGORIES,
@@ -2444,7 +2527,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...dbCatNames,
             ...finalDictWords.map((w) => w.category).filter(Boolean),
           ])
-        )
+        ),
+        setDictionaryCategories
       );
 
       let parsedReviewMetaFromDb: Record<string, StudentReviewMeta> = {
@@ -2462,20 +2546,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (Array.isArray(data.reviews) && data.reviews.length > 0) {
-        setReviews(
+        commitIfChanged(
+          'reviews',
           data.reviews
             .map(mapReviewFromDb)
-            .map((r: StudentReview) => applyReviewMeta(r, parsedReviewMetaFromDb))
+            .map((r: StudentReview) => applyReviewMeta(r, parsedReviewMetaFromDb)),
+          setReviews
         );
       } else if (Object.keys(parsedReviewMetaFromDb).length > 0) {
-        setReviews((prev) => prev.map((r) => applyReviewMeta(r, parsedReviewMetaFromDb)));
+        setReviews((prev) => {
+          const next = prev.map((r) => applyReviewMeta(r, parsedReviewMetaFromDb));
+          try {
+            if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+          } catch {}
+          return next;
+        });
       }
 
       if (Array.isArray(data.bannerAds) && data.bannerAds.length > 0) {
-        setBannerAds(data.bannerAds.map(mapBannerFromDb));
+        commitIfChanged('bannerAds', data.bannerAds.map(mapBannerFromDb), setBannerAds);
       }
       if (Array.isArray(data.popupAds) && data.popupAds.length > 0) {
-        setPopupAds(data.popupAds.map(mapPopupFromDb));
+        commitIfChanged('popupAds', data.popupAds.map(mapPopupFromDb), setPopupAds);
       }
 
       const legacyResRows = notifRows.filter((r: any) => typeof r.id === 'string' && r.id.startsWith('res_'));
@@ -2499,7 +2591,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           )
       );
       if (adRows.length > 0) {
-        setNotificationAds(adRows.map(mapNotifFromDb));
+        commitIfChanged('notificationAds', adRows.map(mapNotifFromDb), setNotificationAds);
       }
 
       if (Array.isArray(data.supportTickets)) {
@@ -2517,10 +2609,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ticketMap.set(parsed.id, parsed);
           }
         }
-        setSupportTickets(
+        commitIfChanged(
+          'supportTickets',
           Array.from(ticketMap.values()).sort(
             (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-          )
+          ),
+          setSupportTickets
         );
       }
 
@@ -2605,7 +2699,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           si: ensurePublisherTermsFeeNotice(nextLegal.publisher_terms.si, 'si'),
         };
         if (hasRemoteLegal) {
-          setLegalPolicies(nextLegal);
+          commitIfChanged('legalPolicies', nextLegal, setLegalPolicies);
         }
       }
 
@@ -2626,23 +2720,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const seenIds = new Set(primaryList.map((r: StudyResource) => r.id));
         const missingFromTable = legacyParsed.filter((r) => !seenIds.has(r.id));
-        setStudyResources([...primaryList, ...missingFromTable]);
+        commitIfChanged('studyResources', [...primaryList, ...missingFromTable], setStudyResources);
       } else if (legacyResRows.length > 0) {
         const parsedRes = legacyResRows
           .map(mapStudyResourceFromDb)
           .filter((r): r is StudyResource => r !== null);
-        if (parsedRes.length > 0) setStudyResources(parsedRes);
+        if (parsedRes.length > 0) commitIfChanged('studyResources', parsedRes, setStudyResources);
       }
 
       if (caps?.hasDedicatedVideoTable && Array.isArray(data.videoPackages) && data.videoPackages.length > 0) {
-        setVideoPackages(data.videoPackages.map(mapVideoPackageFromTable));
+        commitIfChanged('videoPackages', data.videoPackages.map(mapVideoPackageFromTable), setVideoPackages);
       } else if (legacyVidRows.length > 0) {
         const parsedVids = legacyVidRows
           .map(mapVideoPackageFromDb)
           .filter((v): v is VideoPackage => v !== null);
-        setVideoPackages(parsedVids);
+        commitIfChanged('videoPackages', parsedVids, setVideoPackages);
       } else {
-        setVideoPackages([]);
+        commitIfChanged<VideoPackage[]>('videoPackages', [], setVideoPackages);
       }
 
       // Sync Lecturer Portal Store (supports both Admin/Owner snake_case and Public camelCase, with fallbackStore merge)
@@ -2872,31 +2966,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         caps?.hasDedicatedLecturerTables &&
         (dbLecturers.length > 0 || dbCourses.length > 0 || dbSales.length > 0 || dbWithdrawals.length > 0)
       ) {
-        // Also retain any fallback year_package sales not yet supported by older lecturer_sales FK if needed
         const seenSaleIds = new Set(dbSales.map((s) => s.id));
         const extraFbSales = Array.isArray(fbStore?.sales)
           ? (fbStore!.sales as LecturerSaleRecord[]).filter((fs) => !seenSaleIds.has(fs.id))
           : [];
-        setLecturerStore({
+        const nextSnapCore = {
           lecturers: dbLecturers,
           courses: dbCourses,
           sales: [...dbSales, ...extraFbSales],
           withdrawals: dbWithdrawals,
           notifications: dbNotifs,
           payoutSettings: dbSettings,
-          updatedAt: new Date().toISOString(),
-        });
+        };
+        const nextHash = JSON.stringify(nextSnapCore);
+        if (syncFingerprintsRef.current['lecturerStore'] !== nextHash) {
+          syncFingerprintsRef.current['lecturerStore'] = nextHash;
+          setLecturerStore({
+            ...nextSnapCore,
+            updatedAt: new Date().toISOString(),
+          });
+        }
       } else if (fbStore && Array.isArray(fbStore.lecturers)) {
-        setLecturerStore({
+        const nextSnapCore = {
           lecturers: fbStore.lecturers || [],
           courses: Array.isArray(fbStore.courses) ? fbStore.courses : [],
           sales: Array.isArray(fbStore.sales) ? fbStore.sales : [],
           withdrawals: Array.isArray(fbStore.withdrawals) ? fbStore.withdrawals : [],
           notifications: Array.isArray(fbStore.notifications) ? fbStore.notifications : [],
           payoutSettings: (fbStore.payoutSettings as LecturerPayoutSettings) || DEFAULT_LECTURER_PAYOUT_SETTINGS,
-          updatedAt: fbStore.updatedAt || new Date().toISOString(),
-        });
+        };
+        const nextHash = JSON.stringify(nextSnapCore);
+        if (syncFingerprintsRef.current['lecturerStore'] !== nextHash) {
+          syncFingerprintsRef.current['lecturerStore'] = nextHash;
+          setLecturerStore({
+            ...nextSnapCore,
+            updatedAt: fbStore.updatedAt || new Date().toISOString(),
+          });
+        }
       }
+      lastSyncCompletedAtRef.current = Date.now();
     } catch (err) {
       const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
       if (!isHidden && !isTransientNetworkError(err)) {
@@ -2904,17 +3012,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     } finally {
       inflightRefreshRef.current = null;
-      setIsDbSyncing(false);
+      if (!silent) {
+        setIsDbSyncing(false);
+      }
     }
     })();
 
     inflightRefreshRef.current = job;
     return job;
-  }, [runExpiredSlipCleanup]);
+  }, [commitIfChanged, runExpiredSlipCleanup]);
 
-  // Initial load + visibility-aware gateway polling (no client-side database sockets)
+  // Initial load + quiet visibility-aware background polling (zero intrusive sync UI flashes)
   useEffect(() => {
-    void refreshData();
+    void refreshData({ silent: true });
 
     const triggerDebouncedRefresh = () => {
       if (realtimeDebounceRef.current) {
@@ -2922,16 +3032,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       realtimeDebounceRef.current = window.setTimeout(() => {
         if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-          void refreshData();
+          void refreshData({ silent: true });
         }
-      }, 250);
+      }, 600);
     };
 
     const pollInterval = window.setInterval(() => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
-        void refreshData();
+        void refreshData({ silent: true });
       }
-    }, 25000);
+    }, 60000);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -2962,7 +3072,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => clearInterval(timer);
   }, [runExpiredSlipCleanup]);
 
-  // Automatically re-fetch fresh data whenever Admin opens Admin Panel, Checkout, Legal pages, or Support
+  // Silently re-fetch fresh data when entering Admin Panel, Checkout, Legal pages, or Support (throttled)
   useEffect(() => {
     if (
       activeView === 'admin' ||
@@ -2976,16 +3086,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeView === 'support' ||
       activeModal === 'checkout'
     ) {
-      refreshData();
+      void refreshData({ silent: true });
     }
   }, [activeView, activeModal, refreshData]);
 
   // Restore 72-hour persistent UI session state asynchronously (actual auth is verified via server HttpOnly cookie on /api/bootstrap)
   useEffect(() => {
     let active = true;
-    if (!currentUserRef.current) {
+    const startEpoch = authEpochRef.current;
+    if (!currentUserRef.current && !isLoggingOutRef.current) {
       void readPersistedUserAsync<User>().then((restored) => {
-        if (!active || !restored || currentUserRef.current) return;
+        if (
+          !active ||
+          !restored ||
+          currentUserRef.current ||
+          isLoggingOutRef.current ||
+          authEpochRef.current !== startEpoch
+        ) {
+          return;
+        }
         setCurrentUser(restored);
         if (activeViewRef.current === 'home') {
           setActiveView(restored.role === 'admin' ? 'admin' : 'dashboard');
@@ -3066,26 +3185,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [exams]);
 
-  // Realistic organic Live Online counter (time-of-day baseline + unpredictable deltas at irregular intervals)
-  useEffect(() => {
-    let timerId: number | null = null;
-    let cancelled = false;
-
-    const scheduleNextTick = () => {
-      const delayMs = 2400 + Math.floor(Math.random() * 4800);
-      timerId = window.setTimeout(() => {
-        if (cancelled) return;
-        setLiveMembersCount((prev) => stepOrganicLiveOnlineCount(prev));
-        scheduleNextTick();
-      }, delayMs);
-    };
-
-    scheduleNextTick();
-    return () => {
-      cancelled = true;
-      if (timerId !== null) window.clearTimeout(timerId);
-    };
-  }, []);
+  // Keep initial online count stable at context root (live stepping is isolated inside LiveStatsAndReviewsSection)
 
   // Package Configuration update (Gateway + State)
   const updatePackageConfig = (tier: PackageTier, updates: Partial<PackageConfig>) => {
@@ -3135,14 +3235,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id]);
 
-  // Fast real-time activation polling when logged-in student is pending Admin approval
+  // Silent activation polling when logged-in student is pending Admin approval
   useEffect(() => {
     if (currentUser?.role !== 'student' || currentUser.isActive === true) return;
     const poll = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refreshData();
+        void refreshData({ force: true, silent: true });
       }
-    }, 5000);
+    }, 8000);
     return () => window.clearInterval(poll);
   }, [currentUser?.role, currentUser?.isActive, refreshData]);
 
@@ -3820,6 +3920,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       if (res.ok && res.user?.role === 'admin') {
+        isLoggingOutRef.current = false;
+        authEpochRef.current += 1;
         refreshSeqRef.current += 1;
         hasAdminPaymentSessionRef.current = Boolean(res.hasAdminPaymentSession);
         setNeedsAdminPaymentUnlock(!res.hasAdminPaymentSession);
@@ -3832,6 +3934,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (res.ok && res.student) {
+        isLoggingOutRef.current = false;
+        authEpochRef.current += 1;
         refreshSeqRef.current += 1;
         const mapped = mapStudentFromDb(res.student);
         const { user: validStudent, expired } = checkPackageExpired(mapped);
@@ -3893,6 +3997,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
 
       if (res.ok && res.student) {
+        isLoggingOutRef.current = false;
+        authEpochRef.current += 1;
         refreshSeqRef.current += 1;
         const newStudent = mapStudentFromDb({
           ...res.student,
@@ -3923,18 +4029,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = () => {
+    const logoutEpoch = ++authEpochRef.current;
     refreshSeqRef.current += 1;
+    isLoggingOutRef.current = true;
+    inflightRefreshRef.current = null;
+    invalidateGatewayAuthState();
     adminPaymentTokenRef.current = null;
     hasAdminPaymentSessionRef.current = false;
     setNeedsAdminPaymentUnlock(false);
     setPayhereNotifications([]);
-    clearGatewayToken();
+    setSupportTickets([]);
+    setUsers([]);
+    setOrders([]);
     clearPersistedUser();
     setCurrentUser(null);
-    setOrders([]);
     setActiveView('home');
-    void callGateway('logout', {}).catch(() => {});
     setNotification('ගිණුමෙන් ඉවත් විය.');
+
+    void (async () => {
+      try {
+        await Promise.allSettled([
+          clearPersistedUserAsync(),
+          clearGatewayTokenCompletelyAsync(),
+          callGateway('logout', {}),
+        ]);
+      } finally {
+        if (authEpochRef.current === logoutEpoch) {
+          isLoggingOutRef.current = false;
+          void refreshData(true);
+        }
+      }
+    })();
   };
 
   const switchUserRole = (role: 'guest' | 'student', tier: PackageTier = 'premium') => {
@@ -4170,6 +4295,87 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         `ගෙවීම අනුමත විය! ${order.packageTier.toUpperCase()} පැකේජය (${durationDisplay}) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
       );
     }
+  };
+
+  // ==================== ACCEPT PAYHERE WEBHOOK SIGNATURE -> AUTO-ACTIVATE STUDENT PACKAGE ====================
+  const acceptPayHereWebhookSignature = async (
+    notif: PayHereNotificationRecord
+  ): Promise<{ success: boolean; order?: PaymentOrder; student?: User; error?: string }> => {
+    const matchedOrder = orders.find(
+      (o) =>
+        o.id === notif.orderId ||
+        o.id === `ord_ph_${notif.orderId}` ||
+        o.transactionId === notif.orderId ||
+        (notif.paymentId &&
+          (o.transactionId === notif.paymentId || o.payherePaymentId === notif.paymentId))
+    );
+
+    if (matchedOrder && matchedOrder.status === 'pending') {
+      await approvePaymentOrder(matchedOrder.id);
+      const updatedOrder: PaymentOrder = {
+        ...matchedOrder,
+        status: 'approved',
+        approvedAt: new Date().toISOString(),
+        payhereSignature: matchedOrder.payhereSignature || notif.md5sig,
+        payhereSignatureVerified: true,
+        payherePaymentId: matchedOrder.payherePaymentId || notif.paymentId,
+      };
+      const matchedStu = users.find((u) => doesStudentOwnOrder(u, matchedOrder));
+      return { success: true, order: updatedOrder, student: matchedStu };
+    }
+
+    const res = await callGateway<{
+      order?: any;
+      student?: any;
+      isNewStudent?: boolean;
+      error?: string;
+    }>('admin_accept_payhere_signature', {
+      orderId: notif.orderId,
+      paymentId: notif.paymentId,
+      md5sig: notif.md5sig,
+      amount: notif.payhereAmount,
+      method: notif.method,
+      custom1: notif.custom1,
+      custom2: notif.custom2,
+    });
+
+    if (!res.ok) {
+      const msg = res.error || 'PayHere Signature අනුමත කිරීමේදී දෝෂයක් ඇති විය.';
+      setNotification(msg);
+      return { success: false, error: msg };
+    }
+
+    const mappedOrder = res.order ? mapOrderFromDb(res.order) : matchedOrder;
+    const mappedStudent = res.student ? mapStudentFromDb(res.student) : undefined;
+
+    if (mappedOrder) {
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === mappedOrder.id);
+        return exists
+          ? prev.map((o) => (o.id === mappedOrder.id ? mappedOrder : o))
+          : [mappedOrder, ...prev];
+      });
+    }
+
+    if (mappedStudent) {
+      setUsers((prev) => {
+        const exists = prev.some((u) => u.id === mappedStudent.id);
+        return exists
+          ? prev.map((u) => (u.id === mappedStudent.id ? mappedStudent : u))
+          : [mappedStudent, ...prev];
+      });
+      if (currentUser && currentUser.id === mappedStudent.id) {
+        setCurrentUser(mappedStudent);
+      }
+    }
+
+    const tierLabel = mappedOrder?.packageTier === 'video_course'
+      ? 'පාඩම් 60 වීඩියෝ පැකේජය (Lifetime)'
+      : `${String(mappedOrder?.packageTier || 'silver').toUpperCase()} පැකේජය`;
+    setNotification(
+      `PayHere Signature තහවුරු වී අනුමත කරන ලදී! සිසුවාගේ ගිණුමට ${tierLabel} ස්වයංක්‍රීයව සක්‍රිය කරන ලදී.`
+    );
+    return { success: true, order: mappedOrder, student: mappedStudent };
   };
 
   // ==================== REJECT ORDER -> 3-DAY SLIP AUTO-DELETE & 7-DAY RECORD AUTO-DELETE ====================
@@ -8092,6 +8298,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         submitPaymentOrder,
         markPaymentSlipViewed,
         approvePaymentOrder,
+        acceptPayHereWebhookSignature,
         rejectPaymentOrder,
         markPayHereCredentialsSent,
         markStudentWhatsAppSent,

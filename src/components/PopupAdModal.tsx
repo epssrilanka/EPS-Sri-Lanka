@@ -17,6 +17,25 @@ export const PopupAdModal: React.FC = () => {
     }
   });
 
+  const eligiblePopup = popupAds.find((p) => {
+    if (!p.isActive) return false;
+    if (dismissedPopups.includes(p.id)) return false;
+
+    if (p.targetPlacement === 'home') {
+      return activeView === 'home';
+    }
+    if (p.targetPlacement === 'dashboard') {
+      return activeView === 'dashboard';
+    }
+    if (p.targetPlacement === 'all') {
+      return true;
+    }
+
+    return false;
+  });
+  const eligiblePopupId = eligiblePopup?.id || '';
+  const eligiblePopupDelay = eligiblePopup?.delaySeconds || 3;
+
   useEffect(() => {
     // Never show popups in Admin Panel or dedicated Legal Policy views
     if (
@@ -29,36 +48,18 @@ export const PopupAdModal: React.FC = () => {
       return;
     }
 
-    // Find first eligible active popup ad that hasn't been dismissed in this session
-    const eligiblePopup = popupAds.find((p) => {
-      if (!p.isActive) return false;
-      if (dismissedPopups.includes(p.id)) return false;
-
-      if (p.targetPlacement === 'home') {
-        return activeView === 'home';
-      }
-      if (p.targetPlacement === 'dashboard') {
-        return activeView === 'dashboard';
-      }
-      if (p.targetPlacement === 'all') {
-        return true;
-      }
-
-      return false;
-    });
-
-    if (!eligiblePopup) {
+    if (!eligiblePopupId || !eligiblePopup) {
       setVisiblePopup(null);
       return;
     }
 
-    const delayMs = Math.max(1, eligiblePopup.delaySeconds || 3) * 1000;
+    const delayMs = Math.max(10, eligiblePopupDelay) * 1000;
     const timer = setTimeout(() => {
       setVisiblePopup(eligiblePopup);
     }, delayMs);
 
     return () => clearTimeout(timer);
-  }, [popupAds, activeView, dismissedPopups]);
+  }, [eligiblePopupId, eligiblePopupDelay, activeView]);
 
   const handleClose = (dontShowAgain: boolean = false) => {
     if (!visiblePopup) return;

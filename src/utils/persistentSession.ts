@@ -278,7 +278,20 @@ function readSyncEnvelope<T>(key: string, legacyKey?: string): T | null {
   return null;
 }
 
+const envelopeEpochMap = new Map<string, number>();
+
+function bumpEnvelopeEpoch(key: string): number {
+  const next = (envelopeEpochMap.get(key) || 0) + 1;
+  envelopeEpochMap.set(key, next);
+  return next;
+}
+
+function getEnvelopeEpoch(key: string): number {
+  return envelopeEpochMap.get(key) || 0;
+}
+
 function writeEnvelope<T>(key: string, data: T, ttlMs: number = SESSION_TTL_MS): void {
+  bumpEnvelopeEpoch(key);
   const envelope: StoredEnvelope<T> = {
     data,
     expiresAt: Date.now() + ttlMs,
@@ -294,7 +307,8 @@ function writeEnvelope<T>(key: string, data: T, ttlMs: number = SESSION_TTL_MS):
   void writeIdbValue(key, envelope);
 }
 
-function clearEnvelope(key: string, legacyKey?: string): void {
+function clearEnvelope(key: string, legacyKey?: string): Promise<void> {
+  bumpEnvelopeEpoch(key);
   removeSessionStorageRaw(key);
   removeLocalStorageRaw(key);
   writeCookieRaw(key, '', 0);
@@ -302,13 +316,18 @@ function clearEnvelope(key: string, legacyKey?: string): void {
     removeSessionStorageRaw(legacyKey);
     removeLocalStorageRaw(legacyKey);
   }
-  void deleteIdbValue(key);
+  return deleteIdbValue(key);
 }
 
 async function readAsyncEnvelope<T>(key: string): Promise<T | null> {
+  const epochAtStart = getEnvelopeEpoch(key);
   const syncVal = readSyncEnvelope<T>(key);
   if (syncVal !== null) return syncVal;
   const idbVal = await readIdbValue<StoredEnvelope<T>>(key);
+  // Abort hydration if clearEnvelope or writeEnvelope happened while IndexedDB read was pending
+  if (getEnvelopeEpoch(key) !== epochAtStart) {
+    return null;
+  }
   if (isEnvelopeValid<T>(idbVal)) {
     // Re-populate fast sync stores for subsequent refreshes
     const remainingMs = Math.max(60_000, idbVal.expiresAt - Date.now());
@@ -343,7 +362,11 @@ export function savePersistedUser<T>(user: T): void {
 }
 
 export function clearPersistedUser(): void {
-  clearEnvelope(STUDENT_SESSION_KEY, LEGACY_AUTH_SESSION_KEY);
+  void clearEnvelope(STUDENT_SESSION_KEY, LEGACY_AUTH_SESSION_KEY);
+}
+
+export async function clearPersistedUserAsync(): Promise<void> {
+  await clearEnvelope(STUDENT_SESSION_KEY, LEGACY_AUTH_SESSION_KEY);
 }
 
 // ---------- Publisher 72h Token Helpers ----------
@@ -438,7 +461,11 @@ export function savePersistedGatewayToken(token: string): void {
 }
 
 export function clearPersistedGatewayToken(): void {
-  clearEnvelope(GATEWAY_TOKEN_SESSION_KEY);
+  void clearEnvelope(GATEWAY_TOKEN_SESSION_KEY);
+}
+
+export async function clearPersistedGatewayTokenAsync(): Promise<void> {
+  await clearEnvelope(GATEWAY_TOKEN_SESSION_KEY);
 }
 
 // ---------- Mobile Keyboard & Copy-Paste Input Sanitization Helpers ----------

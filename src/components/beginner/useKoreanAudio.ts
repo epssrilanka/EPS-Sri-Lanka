@@ -22,7 +22,7 @@ function splitIntoSpeechChunks(rawText: string, maxLen = 140): string[] {
   if (!clean) return [];
   if (clean.length <= maxLen) return [clean];
 
-  const sentenceParts = clean.split(/(?<=[.!?।,;:])\s+/);
+  const sentenceParts = clean.replace(/([.!?।,;:])\s+/g, '$1\n').split('\n');
   const chunks: string[] = [];
   let current = '';
 

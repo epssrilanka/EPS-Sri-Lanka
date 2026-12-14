@@ -1,4 +1,5 @@
 import type { Question, UBTExam } from '../types';
+import { STARTER_EXAMS_SINHALA_META } from './starterExamsSinhalaMeta';
 
 function makeChapterExamQuestion(
   chapterNum: number,
@@ -14,11 +15,17 @@ function makeChapterExamQuestion(
     correct: number;
   }
 ): Question {
+  const id = `${examId}_q${String(idx + 1).padStart(2, '0')}`;
+  const meta = STARTER_EXAMS_SINHALA_META[id];
   return {
-    id: `${examId}_q${String(idx + 1).padStart(2, '0')}`,
+    id,
     type: spec.type,
     chapter: chapterNum,
     questionKorean: spec.prompt,
+    questionSinhala: meta?.questionSinhala,
+    vocabGlossarySinhala: meta?.vocabGlossarySinhala,
+    optionMeaningsSinhala: meta?.optionMeaningsSinhala,
+    explanationSinhala: meta?.explanationSinhala,
     audioScriptKorean: spec.audioScriptKorean,
     imageUrl: spec.imageUrl,
     options: spec.opts.map((opt, optIdx) => {
@@ -945,7 +952,7 @@ export const CHAPTER4_UBT_EXAMS: UBTExam[] = [
       }),
       makeChapterExamQuestion(4, CH4_EX1_ID, CH4_EX1_TITLE, 9, {
         type: 'reading',
-        prompt: '다음 글을 읽고 내용과 같은 것을 고르십시오.\n\n한국인들은 대부분 집안에서 신발을 벗고 생활하며 바닥에 앉아서 식사를 하거나 TV를 보기도 합니다. 이러한 좌식 문화는 바닥을 따뜻하게 하는 한국의 전통 난방 방식 때문에 생겨난 것으로 현대에도 지속되고 있습니다. 밖에서는 주로 소파나 의자에 앉아 생활하는 젊은 사람들도 집안에서는 자주 따뜻한 바닥에 앉아 TV를 보거나 쉬기도 합니다.',
+        prompt: '다음 글을 읽고 내용과 같은 것을 고르십시오.\n\n한국인들은 대부분 집안에서 신발을 벗고 생활하며 바닥에 앉아서 식사를 하거나 텔레비전을 보기도 합니다. 이러한 좌식 문화는 바닥을 따뜻하게 하는 한국의 전통 난방 방식 때문에 생겨난 것으로 현대에도 지속되고 있습니다. 밖에서는 주로 소파나 의자에 앉아 생활하는 젊은 사람들도 집안에서는 자주 따뜻한 바닥에 앉아 텔레비전을 보거나 쉬기도 합니다.',
         opts: [
           { text: '좌식 문화는 한국의 전통 생활 방식입니다.' },
           { text: '한국인들은 집안에서 신발을 신고 생활합니다.' },

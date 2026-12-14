@@ -3,9 +3,18 @@ import type { LegalPolicyKey } from '../../src/data/legalPoliciesData';
 export interface GatewayEnv {
   VITE_SUPABASE_URL?: string;
   SUPABASE_URL?: string;
+  PUBLIC_SUPABASE_URL?: string;
+  NEXT_PUBLIC_SUPABASE_URL?: string;
+  SUPABASE_PROJECT_URL?: string;
   VITE_SUPABASE_ANON_KEY?: string;
   SUPABASE_ANON_KEY?: string;
+  PUBLIC_SUPABASE_ANON_KEY?: string;
+  NEXT_PUBLIC_SUPABASE_ANON_KEY?: string;
+  SUPABASE_PUBLISHABLE_KEY?: string;
+  VITE_SUPABASE_PUBLISHABLE_KEY?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SERVICE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
   GATEWAY_SESSION_SECRET?: string;
   ADMIN_PAYMENT_SECRET?: string;
   PAYHERE_MERCHANT_SECRET?: string;
@@ -21,9 +30,34 @@ export interface GatewayClaims {
   exp: number;
 }
 
+function cleanEnvValue(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let s = raw.trim();
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
 function readRuntimeEnv(key: string): string {
   if (typeof process !== 'undefined' && process.env && typeof process.env[key] === 'string') {
-    return process.env[key]!.trim();
+    return cleanEnvValue(process.env[key]);
+  }
+  return '';
+}
+
+function pickFirstEnvValue(env: GatewayEnv, keys: Array<keyof GatewayEnv | string>): string {
+  const rec = env as Record<string, unknown>;
+  for (const key of keys) {
+    const fromEnv = cleanEnvValue(rec[String(key)]);
+    if (fromEnv) return fromEnv;
+  }
+  for (const key of keys) {
+    const fromRuntime = readRuntimeEnv(String(key));
+    if (fromRuntime) return fromRuntime;
   }
   return '';
 }
@@ -39,21 +73,29 @@ function getEphemeralFallbackSecretBytes(): Uint8Array {
   return ephemeralFallbackSecretBytes;
 }
 
-function getSupabaseConfig(env: GatewayEnv = {}) {
-  const sbUrl = (
-    env.SUPABASE_URL ||
-    env.VITE_SUPABASE_URL ||
-    readRuntimeEnv('SUPABASE_URL') ||
-    readRuntimeEnv('VITE_SUPABASE_URL')
-  ).replace(/\/+$/, '');
-  const sbKey = (
-    env.SUPABASE_SERVICE_ROLE_KEY ||
-    env.SUPABASE_ANON_KEY ||
-    env.VITE_SUPABASE_ANON_KEY ||
-    readRuntimeEnv('SUPABASE_SERVICE_ROLE_KEY') ||
-    readRuntimeEnv('SUPABASE_ANON_KEY') ||
-    readRuntimeEnv('VITE_SUPABASE_ANON_KEY')
-  ).trim();
+export function getSupabaseConfig(env: GatewayEnv = {}) {
+  let sbUrl = pickFirstEnvValue(env, [
+    'SUPABASE_URL',
+    'VITE_SUPABASE_URL',
+    'PUBLIC_SUPABASE_URL',
+    'NEXT_PUBLIC_SUPABASE_URL',
+    'SUPABASE_PROJECT_URL',
+  ]).replace(/\/+$/, '');
+  if (sbUrl && !/^https?:\/\//i.test(sbUrl)) {
+    sbUrl = `https://${sbUrl}`;
+  }
+
+  const sbKey = pickFirstEnvValue(env, [
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'SUPABASE_SERVICE_KEY',
+    'SUPABASE_SECRET_KEY',
+    'SUPABASE_ANON_KEY',
+    'VITE_SUPABASE_ANON_KEY',
+    'PUBLIC_SUPABASE_ANON_KEY',
+    'NEXT_PUBLIC_SUPABASE_ANON_KEY',
+    'SUPABASE_PUBLISHABLE_KEY',
+    'VITE_SUPABASE_PUBLISHABLE_KEY',
+  ]);
   return { sbUrl, sbKey };
 }
 
@@ -221,9 +263,24 @@ export function buildSessionSetCookieHeader(
       : 'HttpOnly; SameSite=Lax; Secure'
     : 'HttpOnly; SameSite=Lax';
   if (!token) {
-    return `${SESSION_COOKIE_NAME}=; Path=/; ${policyAttrs}; Max-Age=0`;
+    return `${SESSION_COOKIE_NAME}=; Path=/; ${policyAttrs}; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
   }
   return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; ${policyAttrs}; Max-Age=${SESSION_TTL_SECONDS}`;
+}
+
+export function buildAllSessionClearCookieHeaders(isHttps: boolean): string[] {
+  const expireSuffix = 'Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  const variants = [
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; ${expireSuffix}`,
+  ];
+  if (isHttps) {
+    variants.push(
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Secure; ${expireSuffix}`,
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=None; Secure; ${expireSuffix}`,
+      `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=None; Secure; Partitioned; ${expireSuffix}`
+    );
+  }
+  return variants;
 }
 
 // ==================== SUPABASE SERVER HTTP HELPERS ====================
@@ -1063,6 +1120,47 @@ function getTierDailyLimits(
   };
 }
 
+const GATEWAY_STARTER_RANK: Record<string, number> = {
+  exam_ch01_self_intro_01: 1,
+  exam_ch01_self_intro_02: 2,
+  exam_ch02_daily_items_01: 3,
+  exam_ch02_daily_items_02: 4,
+  exam_ch03_locations_01: 5,
+  exam_ch03_locations_02: 6,
+  exam_ch04_actions_01: 7,
+  exam_ch04_actions_02: 8,
+  exam_ch05_dates_days_01: 9,
+  exam_ch05_dates_days_02: 10,
+  exam_complex_ubt_01: 41,
+  exam_complex_ubt_02: 42,
+  exam_complex_ubt_03: 43,
+  exam_complex_ubt_04: 44,
+  exam_free_01: 51,
+  exam_free_02: 52,
+  exam_silver_01: 53,
+  exam_gold_01: 54,
+  exam_premium_master_01: 55,
+};
+
+function getExamRowSortRank(row: Record<string, unknown>): number {
+  const id = String(row.id || '');
+  if (GATEWAY_STARTER_RANK[id] !== undefined) return GATEWAY_STARTER_RANK[id];
+  const paperMatch = id.match(/^exam_ubt_paper_(\d{1,3})$/);
+  if (paperMatch) return 10 + Number(paperMatch[1]);
+  const tierScore: Record<string, number> = { free: 1, all: 2, silver: 3, gold: 4, premium: 5 };
+  const tierOffset = tierScore[String(row.package_tier || 'silver')] ?? 3;
+  const isOmr = String(row.category || '') === 'OMR Paper';
+  return (isOmr ? 900 : 100) + tierOffset * 10;
+}
+
+function sortExamRowsSimpleToComplex(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  return [...rows].sort((a, b) => {
+    const diff = getExamRowSortRank(a) - getExamRowSortRank(b);
+    if (diff !== 0) return diff;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+}
+
 function syncStudentStudyProgress(params: {
   progress: StudentStudyProgressData;
   tier: string;
@@ -1092,12 +1190,9 @@ function syncStudentStudyProgress(params: {
     return { progress: next, changed };
   }
 
-  const paidExamIds = examRows
-    .filter((e) => String(e.package_tier || '') !== 'free')
-    .map((e) => String(e.id || '').trim())
-    .filter(Boolean);
-  const allExamIds = examRows.map((e) => String(e.id || '').trim()).filter(Boolean);
-  const ubtPoolIds = paidExamIds.length > 0 ? paidExamIds : allExamIds;
+  const sortedExamRows = sortExamRowsSimpleToComplex(examRows);
+  const allExamIds = sortedExamRows.map((e) => String(e.id || '').trim()).filter(Boolean);
+  const ubtPoolIds = allExamIds;
   const validAllExamSet = new Set(allExamIds);
 
   const allQuestionIds = questionRows.map((q) => String(q.id || '').trim()).filter(Boolean);
@@ -1736,14 +1831,25 @@ export async function handleGatewayBootstrap(
   }
 
   let payhereNotifs: Record<string, unknown>[] = [];
-  if (isAdmin && claims?.adminPaymentToken) {
-    const phRes = await sbRpc<{ success?: boolean; items?: Record<string, unknown>[] }>(
-      env,
-      'admin_list_payhere_notifications',
-      { p_admin_token: claims.adminPaymentToken, p_limit: 50 }
-    );
-    if (phRes.ok && phRes.data?.success && Array.isArray(phRes.data.items)) {
-      payhereNotifs = phRes.data.items;
+  if (isAdmin) {
+    if (claims?.adminPaymentToken) {
+      const phRes = await sbRpc<{ success?: boolean; items?: Record<string, unknown>[] }>(
+        env,
+        'admin_list_payhere_notifications',
+        { p_admin_token: claims.adminPaymentToken, p_limit: 50 }
+      );
+      if (phRes.ok && phRes.data?.success && Array.isArray(phRes.data.items)) {
+        payhereNotifs = phRes.data.items;
+      }
+    }
+    if (payhereNotifs.length === 0) {
+      const phRestRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        'payhere_notifications?select=*&order=received_at.desc&limit=50'
+      );
+      if (phRestRes.ok && Array.isArray(phRestRes.data)) {
+        payhereNotifs = phRestRes.data;
+      }
     }
   }
 
@@ -1806,7 +1912,7 @@ export async function handleGatewayBootstrap(
         packages: pkgRes.data || [],
         studyResources: resourceTableRes.data || [],
         videoPackages: videoTableRes.data || [],
-        exams: examsRes.data || [],
+        exams: sortExamRowsSimpleToComplex(Array.isArray(examsRes.data) ? examsRes.data : []),
         questions: questionsRes.data || [],
         dictionaryWords: dictWordsRes.data || [],
         dictionaryCategories: dictCatsRes.data || [],
@@ -1850,7 +1956,7 @@ export async function handleGatewayAction(
   claims: GatewayClaims | null,
   isHttps: boolean,
   isCrossSiteIframe = false
-): Promise<{ status: number; body: Record<string, unknown>; setCookie?: string }> {
+): Promise<{ status: number; body: Record<string, unknown>; setCookie?: string; setCookies?: string[] }> {
   const action = String(body.action || '').trim();
   const payload =
     body.payload && typeof body.payload === 'object'
@@ -1882,15 +1988,19 @@ export async function handleGatewayAction(
       !nextClaims.publisherToken &&
       !nextClaims.lecturerId
     ) {
+      const clearHeaders = buildAllSessionClearCookieHeaders(isHttps);
       return {
         gatewayToken: null,
-        setCookie: buildSessionSetCookieHeader(null, isHttps, isCrossSiteIframe),
+        setCookie: clearHeaders[clearHeaders.length - 1],
+        setCookies: clearHeaders,
       };
     }
     const token = await signGatewayToken(nextClaims, env);
+    const singleCookie = buildSessionSetCookieHeader(token, isHttps, isCrossSiteIframe);
     return {
       gatewayToken: token,
-      setCookie: buildSessionSetCookieHeader(token, isHttps, isCrossSiteIframe),
+      setCookie: singleCookie,
+      setCookies: [singleCookie],
     };
   };
 
@@ -1914,9 +2024,27 @@ export async function handleGatewayAction(
     return null;
   };
 
+  const requireDbConfigured = () => {
+    const { sbUrl, sbKey } = getSupabaseConfig(env);
+    if (!sbUrl || !sbKey) {
+      return {
+        status: 503,
+        body: {
+          ok: false,
+          errorCode: 'DB_ENV_NOT_CONFIGURED',
+          error:
+            'සේවාදායකයේ ඩේටාබේස් සම්බන්ධතා තොරතුරු (Database Environment Variables: SUPABASE_URL සහ SUPABASE_SERVICE_ROLE_KEY) තවමත් සකසා නොමැත. කරුණාකර Hosting / Environment Settings පරීක්ෂා කරන්න.',
+        },
+      };
+    }
+    return null;
+  };
+
   switch (action) {
     // -------------------- AUTH: LOGIN / REGISTER / LOGOUT --------------------
     case 'login': {
+      const dbMissing = requireDbConfigured();
+      if (dbMissing) return dbMissing;
       const identifier = sanitizeAuthInput(String(payload.identifier || '')).replace(/\s+/g, ' ').trim();
       const password = sanitizeAuthInput(String(payload.password || ''));
       if (!identifier || !password) {
@@ -2225,6 +2353,8 @@ export async function handleGatewayAction(
     }
 
     case 'register_student': {
+      const dbMissing = requireDbConfigured();
+      if (dbMissing) return dbMissing;
       const cleanName = sanitizeAuthInput(String(payload.name || ''));
       const cleanNic = sanitizeAuthInput(String(payload.nic || '')).replace(/\s+/g, '').toUpperCase();
       const rawWa = sanitizeAuthInput(String(payload.whatsapp || '')).replace(/[\s-]/g, '');
@@ -2318,13 +2448,13 @@ export async function handleGatewayAction(
     }
 
     case 'logout': {
-      const { gatewayToken, setCookie } = await issueUpdatedSession({
+      const { gatewayToken, setCookie, setCookies } = await issueUpdatedSession({
         role: 'guest',
         userId: undefined,
         username: undefined,
         adminPaymentToken: undefined,
       });
-      return { status: 200, setCookie, body: { ok: true, gatewayToken } };
+      return { status: 200, setCookie, setCookies, body: { ok: true, gatewayToken } };
     }
 
     // -------------------- PUBLIC: CHECKOUT / PAYHERE / DICTIONARY / SUPPORT --------------------
@@ -2953,6 +3083,8 @@ export async function handleGatewayAction(
     }
 
     case 'login_lecturer': {
+      const dbMissing = requireDbConfigured();
+      if (dbMissing) return dbMissing;
       const rawId = sanitizeAuthInput(String(payload.email || ''));
       const cleanEmail = rawId.replace(/\s+/g, '').toLowerCase();
       const rawPass = sanitizeAuthInput(String(payload.password || ''));
@@ -3257,6 +3389,8 @@ export async function handleGatewayAction(
     }
 
     case 'login_publisher': {
+      const dbMissing = requireDbConfigured();
+      if (dbMissing) return dbMissing;
       const rawId = sanitizeAuthInput(String(payload.email || ''));
       const cleanEmail = rawId.replace(/\s+/g, '').toLowerCase();
       const rawPass = sanitizeAuthInput(String(payload.password || ''));
@@ -4350,35 +4484,35 @@ export async function handleGatewayAction(
       if (denied) return denied;
       if (payload.pin) {
         const cleanPin = sanitizeAuthInput(String(payload.pin || '')).replace(/\s+/g, '');
-        const res = await sbRpc<{ success?: boolean; token?: string; error?: string }>(
-          env,
-          'verify_admin_action_pin',
-          {
-            p_pin: cleanPin,
-            p_admin_username: claims?.username || 'admin',
-          }
-        );
-        const parsedPin = unwrapRpcData<{ success?: boolean; token?: string; error?: string }>(res.data);
-        if (res.ok && parsedPin?.success && parsedPin.token) {
-          const { gatewayToken, setCookie } = await issueUpdatedSession({
-            adminPaymentToken: String(parsedPin.token),
-          });
-          return { status: 200, setCookie, body: { ok: true, gatewayToken, data: parsedPin } };
-        }
-        return {
-          status: 200,
-          body: { ok: false, error: parsedPin?.error || res.error || 'PIN verification failed' },
-        };
-      }
-      const cleanAdmPw = sanitizeAuthInput(String(payload.password || ''));
       const res = await sbRpc<{ success?: boolean; token?: string; error?: string }>(
         env,
-        'admin_create_payment_session',
+        'verify_admin_action_pin',
         {
-          p_username: claims?.username || 'admin',
-          p_password: cleanAdmPw,
+          p_pin: cleanPin,
+          p_admin_username: claims?.username || '',
         }
       );
+      const parsedPin = unwrapRpcData<{ success?: boolean; token?: string; error?: string }>(res.data);
+      if (res.ok && parsedPin?.success && parsedPin.token) {
+        const { gatewayToken, setCookie } = await issueUpdatedSession({
+          adminPaymentToken: String(parsedPin.token),
+        });
+        return { status: 200, setCookie, body: { ok: true, gatewayToken, data: parsedPin } };
+      }
+      return {
+        status: 200,
+        body: { ok: false, error: parsedPin?.error || res.error || 'PIN verification failed' },
+      };
+    }
+    const cleanAdmPw = sanitizeAuthInput(String(payload.password || ''));
+    const res = await sbRpc<{ success?: boolean; token?: string; error?: string }>(
+      env,
+      'admin_create_payment_session',
+      {
+        p_username: claims?.username || '',
+        p_password: cleanAdmPw,
+      }
+    );
       const parsedPay = unwrapRpcData<{ success?: boolean; token?: string; error?: string }>(res.data);
       if (res.ok && parsedPay?.success && parsedPay.token) {
         const { gatewayToken, setCookie } = await issueUpdatedSession({
@@ -4395,13 +4529,33 @@ export async function handleGatewayAction(
     case 'admin_list_payhere_notifications': {
       const denied = requireAdmin();
       if (denied) return denied;
+      const limit = Number(payload.limit ?? 50);
       const token = claims?.adminPaymentToken;
-      if (!token) return { status: 200, body: { ok: false, needsUnlock: true } };
-      const res = await sbRpc(env, 'admin_list_payhere_notifications', {
-        p_admin_token: token,
-        p_limit: Number(payload.limit ?? 50),
-      });
-      return { status: 200, body: { ok: res.ok, data: res.data, error: res.error } };
+      if (token) {
+        const res = await sbRpc<{ success?: boolean; items?: Record<string, unknown>[] }>(
+          env,
+          'admin_list_payhere_notifications',
+          {
+            p_admin_token: token,
+            p_limit: limit,
+          }
+        );
+        if (res.ok && res.data?.success && Array.isArray(res.data.items)) {
+          return { status: 200, body: { ok: true, data: res.data } };
+        }
+      }
+      const restRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `payhere_notifications?select=*&order=received_at.desc&limit=${Math.min(100, Math.max(1, limit))}`
+      );
+      return {
+        status: 200,
+        body: {
+          ok: restRes.ok,
+          data: { success: restRes.ok, items: Array.isArray(restRes.data) ? restRes.data : [] },
+          error: restRes.error,
+        },
+      };
     }
 
     case 'admin_run_expired_slip_cleanup': {
@@ -4776,6 +4930,345 @@ export async function handleGatewayAction(
         }
       }
       return { status: 200, body: { ok: true } };
+    }
+
+    case 'admin_accept_payhere_signature': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+
+      const orderId = String(payload.orderId || '').trim();
+      const paymentId = String(payload.paymentId || '').trim();
+      const custom1 = String(payload.custom1 || '').trim();
+      const custom2 = String(payload.custom2 || '').trim();
+      if (!orderId && !paymentId) {
+        return { status: 400, body: { ok: false, error: 'Missing PayHere orderId or paymentId' } };
+      }
+
+      // 1. Verify webhook notification exists in DB with verified signature & status_code = 2
+      const notifQuery = orderId
+        ? `payhere_notifications?order_id=eq.${encodeURIComponent(orderId)}&order=received_at.desc&limit=1`
+        : `payhere_notifications?payment_id=eq.${encodeURIComponent(paymentId)}&order=received_at.desc&limit=1`;
+      const notifRes = await sbRest<Record<string, unknown>[]>(env, notifQuery);
+      const notifRow = Array.isArray(notifRes.data) ? notifRes.data[0] : undefined;
+      if (!notifRow || Number(notifRow.status_code) !== 2 || notifRow.md5sig_verified !== true) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: 'තහවුරු කළ (Verified md5sig & Status 2) PayHere Webhook වාර්තාවක් හමු නොවීය.',
+          },
+        };
+      }
+
+      const rawNotifPayload =
+        notifRow.raw_payload && typeof notifRow.raw_payload === 'object'
+          ? (notifRow.raw_payload as Record<string, unknown>)
+          : {};
+      const intentToken = String(notifRow.custom_1 || custom1 || rawNotifPayload.custom_1 || '').trim();
+      const effectivePayId = String(notifRow.payment_id || paymentId || orderId).trim();
+      const effectiveSig = String(notifRow.md5sig || rawNotifPayload.md5sig || payload.md5sig || '').trim();
+      const effectiveAmount = Number(notifRow.payhere_amount ?? payload.amount ?? 0);
+
+      // 2. Check existing payment_orders or hydrate from payhere_checkout_intents
+      const orderFilters = [
+        orderId ? `id.eq.${encodeURIComponent(orderId)}` : '',
+        orderId ? `id.eq.${encodeURIComponent(`ord_ph_${orderId}`)}` : '',
+        orderId ? `transaction_id.eq.${encodeURIComponent(orderId)}` : '',
+        effectivePayId ? `transaction_id.eq.${encodeURIComponent(effectivePayId)}` : '',
+      ]
+        .filter(Boolean)
+        .join(',');
+
+      const existingOrdRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `payment_orders?or=(${orderFilters})&order=submitted_at.desc&limit=1`
+      );
+      let existingOrd = Array.isArray(existingOrdRes.data) ? existingOrdRes.data[0] : undefined;
+
+      let intentRow: Record<string, unknown> | undefined;
+      if (intentToken) {
+        const intentRes = await sbRest<Record<string, unknown>[]>(
+          env,
+          `payhere_checkout_intents?intent_token=eq.${encodeURIComponent(intentToken)}&limit=1`
+        );
+        intentRow = Array.isArray(intentRes.data) ? intentRes.data[0] : undefined;
+      }
+
+      const resolvedTierRaw = String(
+        existingOrd?.package_tier ||
+          intentRow?.package_tier ||
+          notifRow.custom_2 ||
+          custom2 ||
+          'silver'
+      ).toLowerCase();
+      const resolvedTier = ['silver', 'gold', 'premium', 'video_course'].includes(resolvedTierRaw)
+        ? resolvedTierRaw
+        : 'silver';
+      const isVideoCourseOrder = resolvedTier === 'video_course';
+
+      const studentName = String(
+        existingOrd?.full_name ||
+          intentRow?.full_name ||
+          rawNotifPayload.customer_name ||
+          'EPS Student'
+      ).trim();
+      const studentWhatsapp = String(
+        existingOrd?.whatsapp ||
+          intentRow?.whatsapp ||
+          rawNotifPayload.customer_phone ||
+          ''
+      ).trim();
+      const studentEmail = String(
+        existingOrd?.email ||
+          intentRow?.email ||
+          rawNotifPayload.customer_email ||
+          `${studentWhatsapp.replace(/\D/g, '') || 'student'}@epssrilanka.lk`
+      ).trim();
+      const studentNic = String(existingOrd?.nic || intentRow?.nic || '').trim();
+      const studentCity = String(existingOrd?.city || intentRow?.city || '').trim();
+
+      // 3. Look up package duration & resolve exact packageValidUntil
+      const pkgsRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `packages?tier=eq.${encodeURIComponent(resolvedTier)}&select=duration_days&limit=1`
+      );
+      const pkgRow = Array.isArray(pkgsRes.data) ? pkgsRes.data[0] : undefined;
+      const defaultDurationDays =
+        resolvedTier === 'silver' ? 30 : resolvedTier === 'gold' ? 180 : -1;
+      const durationDays = isVideoCourseOrder
+        ? -1
+        : Number(pkgRow?.duration_days ?? defaultDurationDays);
+      const validity =
+        durationDays <= 0 || durationDays === -1
+          ? 'unlimited'
+          : new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0];
+
+      // 4. Find or create matching student account in students table
+      const allStuRes = await sbRest<Record<string, unknown>[]>(env, 'students?select=*');
+      const allStudents = Array.isArray(allStuRes.data) ? allStuRes.data : [];
+      const normalizeDigits = (val: string) => {
+        const d = val.replace(/\D/g, '');
+        return d.length >= 9 ? d.slice(-9) : d;
+      };
+      const waTail = normalizeDigits(studentWhatsapp);
+
+      const matchedStudent = allStudents.find((s) => {
+        if (existingOrd?.student_id && s.id === existingOrd.student_id) return true;
+        if (waTail && normalizeDigits(String(s.whatsapp || '')) === waTail) return true;
+        if (
+          studentNic &&
+          String(s.username || '').trim().toLowerCase() === studentNic.toLowerCase()
+        ) {
+          return true;
+        }
+        return false;
+      });
+
+      const isNewStudent = !matchedStudent;
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.split('T')[0];
+      const studentIdToSync = matchedStudent
+        ? String(matchedStudent.id)
+        : `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const assignedUsername =
+        String(
+          matchedStudent?.username ||
+            existingOrd?.assigned_username ||
+            studentNic ||
+            `eps_${(studentName.split(' ')[0] || 'stu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'stu'}_${Math.floor(100 + Math.random() * 900)}`
+        ).trim();
+
+      const preservedTier = String(matchedStudent?.package_tier || 'free');
+      const preservedValidUntil =
+        matchedStudent?.package_valid_until &&
+        String(matchedStudent.package_valid_until) !== 'pending'
+          ? String(matchedStudent.package_valid_until)
+          : 'unlimited';
+
+      const nextPkgTier = isVideoCourseOrder ? preservedTier : resolvedTier;
+      const nextValidUntil = isVideoCourseOrder ? preservedValidUntil : validity;
+      const nextVideoActive = isVideoCourseOrder
+        ? true
+        : Boolean(matchedStudent?.video_package_active);
+
+      const studentRowToSave: Record<string, unknown> = matchedStudent
+        ? {
+            ...matchedStudent,
+            id: studentIdToSync,
+            name: studentName || matchedStudent.name,
+            email: studentEmail || matchedStudent.email,
+            whatsapp: studentWhatsapp || matchedStudent.whatsapp,
+            package_tier: nextPkgTier,
+            username: assignedUsername,
+            package_valid_until: nextValidUntil,
+            video_package_active: nextVideoActive,
+            is_active: true,
+            approval_status: 'approved',
+            activated_at: nowIso,
+          }
+        : {
+            id: studentIdToSync,
+            name: studentName,
+            email: studentEmail,
+            whatsapp: studentWhatsapp || 'N/A',
+            role: 'student',
+            package_tier: nextPkgTier,
+            username: assignedUsername,
+            package_valid_until: nextValidUntil,
+            video_package_active: nextVideoActive,
+            is_active: true,
+            approval_status: 'approved',
+            activated_at: nowIso,
+            created_at: nowIso,
+            daily_questions_solved_today: 0,
+            total_questions_solved: 0,
+            last_active_date: todayIso,
+          };
+
+      let sSaveRes = await sbRest(env, 'students', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: studentRowToSave,
+      });
+      if (!sSaveRes.ok && String(sSaveRes.error || '').includes('video_package_active')) {
+        const { video_package_active: _v, ...withoutVideoCol } = studentRowToSave;
+        sSaveRes = await sbRest(env, 'students', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: withoutVideoCol,
+        });
+      }
+      if (!sSaveRes.ok && String(sSaveRes.error || '').includes('is_active')) {
+        const { is_active: _a, approval_status: _b, activated_at: _c, ...legacyStu } =
+          studentRowToSave;
+        await sbRest(env, 'students', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: legacyStu,
+        });
+      }
+
+      if (assignedUsername && studentWhatsapp) {
+        let shouldUpsertCreds = isNewStudent;
+        if (!shouldUpsertCreds) {
+          const credCheck = await sbRest<Array<{ student_id?: string }>>(
+            env,
+            `student_credentials?select=student_id&student_id=eq.${encodeURIComponent(studentIdToSync)}&limit=1`
+          );
+          if (credCheck.ok && Array.isArray(credCheck.data) && credCheck.data.length === 0) {
+            shouldUpsertCreds = true;
+          }
+        }
+        if (shouldUpsertCreds) {
+          await sbRpc(env, 'upsert_student_credentials', {
+            p_student_id: studentIdToSync,
+            p_nic: studentNic || assignedUsername,
+            p_whatsapp: studentWhatsapp,
+            p_login_username: assignedUsername,
+            p_password: studentWhatsapp,
+          }).catch(() => {});
+        }
+      }
+
+      // 5. Sync study progress unlocks immediately for the activated package tier
+      try {
+        const [examsRes, qRes, progMap] = await Promise.all([
+          sbRest<Record<string, unknown>[]>(env, 'ubt_exams?select=*'),
+          sbRestPaginated<Record<string, unknown>>(env, 'questions', 'id.asc'),
+          loadStudentProgressMap(env),
+        ]);
+        const parsed = parseStudyProgress(studentRowToSave.study_progress || progMap[studentIdToSync]);
+        const resetForUpgrade: StudentStudyProgressData = isVideoCourseOrder
+          ? parsed
+          : { ...parsed, ubtBatchCycle: '', questionBatchCycle: '' };
+        const { progress: synced } = syncStudentStudyProgress({
+          progress: resetForUpgrade,
+          tier: nextPkgTier,
+          isActive: true,
+          examRows: Array.isArray(examsRes.data) ? examsRes.data : [],
+          questionRows: Array.isArray(qRes.data) ? qRes.data : [],
+        });
+        await saveStudentProgressRecord(env, studentIdToSync, synced);
+      } catch {}
+
+      // 6. Approve existing order or create approved PayHere order
+      const sigTagNotes = `[PAYHERE_METHOD]${effectiveSig ? `[PH_SIG:${effectiveSig}]` : ''}${effectivePayId ? `[PH_PID:${effectivePayId}]` : ''}[PH_SC:2][PH_VERIFIED:true] Approved by Admin via PayHere Webhook Signature`;
+      let finalOrderRow: Record<string, unknown>;
+
+      if (existingOrd?.id) {
+        const ordPatch: Record<string, unknown> = {
+          status: 'approved',
+          approved_at: nowIso,
+          reviewed_at: existingOrd.reviewed_at || nowIso,
+          assigned_username: assignedUsername,
+          student_id: studentIdToSync,
+          payment_method: 'payhere',
+          transaction_id: effectivePayId || existingOrd.transaction_id || orderId,
+          is_new_account: isNewStudent,
+          admin_notes: sigTagNotes,
+        };
+        const updRes = await sbRest<Record<string, unknown>[]>(
+          env,
+          `payment_orders?id=eq.${encodeURIComponent(String(existingOrd.id))}`,
+          {
+            method: 'PATCH',
+            prefer: 'return=representation',
+            body: ordPatch,
+          }
+        );
+        finalOrderRow =
+          Array.isArray(updRes.data) && updRes.data[0]
+            ? updRes.data[0]
+            : { ...existingOrd, ...ordPatch };
+      } else {
+        const newOrdId = orderId.startsWith('ord_') ? orderId : `ord_ph_${orderId}`;
+        const newOrdBody: Record<string, unknown> = {
+          id: newOrdId,
+          student_id: studentIdToSync,
+          full_name: studentName,
+          whatsapp: studentWhatsapp || 'N/A',
+          email: studentEmail,
+          nic: studentNic || null,
+          city: studentCity || null,
+          package_tier: resolvedTier,
+          amount: effectiveAmount > 0 ? effectiveAmount : 0,
+          payment_method: 'payhere',
+          transaction_id: effectivePayId || orderId,
+          status: 'approved',
+          auto_activated: false,
+          is_new_account: isNewStudent,
+          submitted_at: String(notifRow.received_at || nowIso),
+          reviewed_at: nowIso,
+          approved_at: nowIso,
+          assigned_username: assignedUsername,
+          admin_notes: sigTagNotes,
+        };
+        if (intentRow?.promo_code) newOrdBody.promo_code = intentRow.promo_code;
+        if (intentRow?.publisher_id) newOrdBody.publisher_id = intentRow.publisher_id;
+        if (typeof intentRow?.original_amount === 'number') {
+          newOrdBody.original_amount = intentRow.original_amount;
+        }
+        if (typeof intentRow?.discount_amount === 'number') {
+          newOrdBody.discount_amount = intentRow.discount_amount;
+        }
+        const insOrdRes = await sbRest<Record<string, unknown>[]>(env, 'payment_orders', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: newOrdBody,
+        });
+        finalOrderRow =
+          Array.isArray(insOrdRes.data) && insOrdRes.data[0] ? insOrdRes.data[0] : newOrdBody;
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          order: finalOrderRow,
+          student: studentRowToSave,
+          isNewStudent,
+        },
+      };
     }
 
     case 'admin_reject_payment_order': {

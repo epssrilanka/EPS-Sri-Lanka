@@ -9,7 +9,6 @@ import {
   PublisherWithdrawal,
   PublisherWithdrawalStatus,
 } from '../types';
-import { downloadAdminWithdrawalAuditPdf } from '../utils/publisherPdf';
 import {
   formatWhatsAppDirectUrl,
   openWhatsAppBusinessDirect,
@@ -598,12 +597,12 @@ export const AdminPublisherSection: React.FC = () => {
     const shareUrl = `${origin}/?promo=${encodeURIComponent(pub.promoCode)}`;
     const discountLabel =
       pub.discountType === 'percentage'
-        ? `${pub.discountValue}%`
-        : `රු. ${pub.discountValue.toLocaleString()}`;
+        ? `${Number(pub.discountValue ?? 0)}%`
+        : `රු. ${Number(pub.discountValue ?? 0).toLocaleString()}`;
     const commLabel =
       pub.commissionType === 'percentage'
-        ? `${pub.commissionValue}%`
-        : `රු. ${pub.commissionValue.toLocaleString()}`;
+        ? `${Number(pub.commissionValue ?? 0)}%`
+        : `රු. ${Number(pub.commissionValue ?? 0).toLocaleString()}`;
 
     return [
       `ආයුබෝවන් ${pub.fullName},`,
@@ -650,6 +649,7 @@ export const AdminPublisherSection: React.FC = () => {
   const handleDownloadAuditPdf = async (wd: PublisherWithdrawal) => {
     setDownloadingAuditId(wd.id);
     try {
+      const { downloadAdminWithdrawalAuditPdf } = await import('../utils/publisherPdf');
       await downloadAdminWithdrawalAuditPdf(wd);
       setNotification('Admin Full Audit PDF වාර්තාව බාගත විය!');
     } catch {
@@ -692,10 +692,10 @@ export const AdminPublisherSection: React.FC = () => {
     if (!q) return approvedPublishers;
     return approvedPublishers.filter(
       (p) =>
-        p.fullName.toLowerCase().includes(q) ||
-        p.email.toLowerCase().includes(q) ||
-        p.promoCode.toLowerCase().includes(q) ||
-        p.whatsapp.toLowerCase().includes(q)
+        String(p.fullName || '').toLowerCase().includes(q) ||
+        String(p.email || '').toLowerCase().includes(q) ||
+        String(p.promoCode || '').toLowerCase().includes(q) ||
+        String(p.whatsapp || '').toLowerCase().includes(q)
     );
   }, [approvedPublishers, creatorSearch]);
 
@@ -712,7 +712,7 @@ export const AdminPublisherSection: React.FC = () => {
         (w.publisherName || '').toLowerCase().includes(q) ||
         (w.promoCode || '').toLowerCase().includes(q) ||
         (w.bankReference || '').toLowerCase().includes(q) ||
-        w.id.toLowerCase().includes(q)
+        String(w.id || '').toLowerCase().includes(q)
     );
   }, [completedWithdrawals, paidSearch]);
 
@@ -1542,7 +1542,9 @@ export const AdminPublisherSection: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            void navigator.clipboard.writeText(pub.promoCode);
+                            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                              void navigator.clipboard.writeText(pub.promoCode || '').catch(() => {});
+                            }
                             setCopiedPromoId(pub.id);
                             setTimeout(() => setCopiedPromoId(null), 1800);
                           }}
@@ -1560,16 +1562,16 @@ export const AdminPublisherSection: React.FC = () => {
                         <span className="text-[10px] text-slate-500 block">සිසු වට්ටම</span>
                         <span className="font-black text-slate-900">
                           {pub.discountType === 'percentage'
-                            ? `${pub.discountValue}%`
-                            : `රු. ${pub.discountValue.toLocaleString()}`}
+                            ? `${Number(pub.discountValue ?? 0)}%`
+                            : `රු. ${Number(pub.discountValue ?? 0).toLocaleString()}`}
                         </span>
                       </div>
                       <div>
                         <span className="text-[10px] text-slate-500 block">Creator කොමිස්</span>
                         <span className="font-black text-emerald-700">
                           {pub.commissionType === 'percentage'
-                            ? `${pub.commissionValue}%`
-                            : `රු. ${pub.commissionValue.toLocaleString()}`}
+                            ? `${Number(pub.commissionValue ?? 0)}%`
+                            : `රු. ${Number(pub.commissionValue ?? 0).toLocaleString()}`}
                         </span>
                       </div>
                       <div>
@@ -2285,7 +2287,7 @@ export const AdminPublisherSection: React.FC = () => {
                       <div className="text-right">
                         <div className="text-[11px] font-bold text-slate-500">ගෙවිය යුතු මුදල</div>
                         <div className="text-2xl font-black text-[#092B63] tabular-nums">
-                          රු. {wd.amount.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                          රු. {Number(wd.amount ?? 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                         </div>
                       </div>
                     </div>
@@ -2381,9 +2383,9 @@ export const AdminPublisherSection: React.FC = () => {
                                       {isPh ? 'PayHere' : 'Bank / QR'}
                                     </span>
                                   </td>
-                                  <td className="py-2 px-3 text-right tabular-nums">රු. {item.paidAmount.toLocaleString()}</td>
+                                  <td className="py-2 px-3 text-right tabular-nums">රු. {Number(item.paidAmount ?? 0).toLocaleString()}</td>
                                   <td className="py-2 px-3 text-right text-rose-700 tabular-nums">
-                                    {item.payhereFeeAmount > 0 ? `- රු. ${item.payhereFeeAmount.toLocaleString()}` : '0'}
+                                    {Number(item.payhereFeeAmount ?? 0) > 0 ? `- රු. ${Number(item.payhereFeeAmount ?? 0).toLocaleString()}` : '0'}
                                   </td>
                                   <td className="py-2 px-3 text-right text-rose-700 tabular-nums">
                                     {extraFees > 0 ? (
@@ -2395,7 +2397,7 @@ export const AdminPublisherSection: React.FC = () => {
                                     )}
                                   </td>
                                   <td className="py-2 px-3 text-right font-black text-emerald-700 tabular-nums">
-                                    රු. {item.commissionAmount.toLocaleString()}
+                                    රු. {Number(item.commissionAmount ?? 0).toLocaleString()}
                                   </td>
                                 </tr>
                               );
@@ -2576,7 +2578,7 @@ export const AdminPublisherSection: React.FC = () => {
                         {wd.commissionsCount}
                       </td>
                       <td className="py-3.5 px-4 text-right font-black text-emerald-700 tabular-nums">
-                        රු. {wd.amount.toLocaleString('en-LK', { minimumFractionDigits: 2 })}
+                        රු. {Number(wd.amount ?? 0).toLocaleString('en-LK', { minimumFractionDigits: 2 })}
                       </td>
                       <td className="py-3.5 px-4 text-right">
                         <button

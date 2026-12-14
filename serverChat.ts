@@ -3,6 +3,7 @@ import type http from 'http';
 import type express from 'express';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { WebSocketServer, WebSocket } from 'ws';
+import { getSupabaseConfig } from './functions/_shared/gateway';
 import type {
   PackageTier,
   SupportChatFeedback,
@@ -36,16 +37,11 @@ interface AttachedSocketMeta {
 const STORAGE_BUCKET = 'payment-slips';
 
 function getSupabaseUrl(): string {
-  return (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+  return getSupabaseConfig({}).sbUrl;
 }
 
 function getSupabaseKey(): string {
-  return (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
+  return getSupabaseConfig({}).sbKey;
 }
 
 let cachedSupabaseServerClient: SupabaseClient | null = null;

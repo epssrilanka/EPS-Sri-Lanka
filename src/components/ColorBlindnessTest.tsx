@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -6,15 +6,18 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Delete,
   Eye,
+  EyeOff,
+  RotateCcw,
   XCircle,
 } from 'lucide-react';
 
 export interface ColorBlindnessPlateSpec {
   id: number;
-  targetNumber: string;
-  options: { id: string; label: string }[];
-  correctOptionId: string;
+  targetNumber: string; // empty string '' when isNoNumberPlate is true
+  isNoNumberPlate: boolean;
+  correctValue: string; // digits string or 'none'
   plateType: string;
   plateTypeSi: string;
   fgColors: string[];
@@ -25,12 +28,14 @@ export interface ColorBlindnessPlateSpec {
 export interface ColorBlindnessAnswerRecord {
   plateId: number;
   targetNumber: string;
-  selectedOptionId: string | null;
-  selectedLabel: string;
-  correctOptionId: string;
+  isNoNumberPlate: boolean;
+  enteredValue: string | null;
+  enteredLabel: string;
+  correctValue: string;
   correctLabel: string;
   isCorrect: boolean;
   plateTypeSi: string;
+  plateSpec: ColorBlindnessPlateSpec;
 }
 
 export interface ColorBlindnessResult {
@@ -50,6 +55,9 @@ interface DotItem {
   r: number;
   fill: string;
 }
+
+const NO_NUMBER_VALUE = 'none';
+const NO_NUMBER_LABEL = 'අංකයක් නොපෙනේ';
 
 const DIGIT_BITMAPS: Record<string, string[]> = {
   '0': [
@@ -144,12 +152,187 @@ const DIGIT_BITMAPS: Record<string, string[]> = {
   ],
 };
 
+const NUMBER_CANDIDATES: string[] = [
+  '2', '3', '4', '5', '6', '7', '8', '9',
+  '12', '13', '15', '16', '17', '18',
+  '23', '24', '25', '26', '28', '29',
+  '34', '35', '37', '38', '39',
+  '42', '45', '47', '48', '49',
+  '52', '53', '56', '57', '58',
+  '62', '64', '67', '68', '69',
+  '71', '73', '74', '75', '79',
+  '82', '83', '86', '89',
+  '92', '95', '96', '97',
+];
+
+interface PalettePreset {
+  plateType: string;
+  plateTypeSi: string;
+  fgColors: string[];
+  bgColors: string[];
+}
+
+const NUMBERED_PALETTES: PalettePreset[] = [
+  {
+    plateType: 'Control Demonstration Plate',
+    plateTypeSi: 'මූලික පාලන පරීක්ෂාව (Control Plate)',
+    fgColors: ['#EA580C', '#F97316', '#C2410C', '#FB923C'],
+    bgColors: ['#0D9488', '#14B8A6', '#2DD4BF', '#0F766E'],
+  },
+  {
+    plateType: 'Red-Green Deficiency Screening',
+    plateTypeSi: 'රතු-කොළ වර්ණ දෘෂ්ටි පරීක්ෂාව',
+    fgColors: ['#65A30D', '#84CC16', '#4D7C0F', '#A3E635'],
+    bgColors: ['#DC2626', '#EF4444', '#E11D48', '#F97316'],
+  },
+  {
+    plateType: 'Red-Green Protan/Deutan Plate',
+    plateTypeSi: 'රතු-කොළ වර්ණ වෙනස හඳුනාගැනීම',
+    fgColors: ['#E11D48', '#F43F5E', '#BE123C', '#FB7185'],
+    bgColors: ['#65A30D', '#4D7C0F', '#84CC16', '#78716C'],
+  },
+  {
+    plateType: 'Red-Green Confusion Transformation',
+    plateTypeSi: 'රතු-කොළ ව්‍යාකූල අංක පරීක්ෂාව',
+    fgColors: ['#DC2626', '#EA580C', '#B91C1C', '#F87171'],
+    bgColors: ['#10B981', '#059669', '#34D399', '#6B7280'],
+  },
+  {
+    plateType: 'Deuteranopia / Protanopia Plate',
+    plateTypeSi: 'කොළ-රතු සියුම් වෙනස පරීක්ෂාව',
+    fgColors: ['#059669', '#10B981', '#047857', '#34D399'],
+    bgColors: ['#EF4444', '#F97316', '#FB7185', '#D97706'],
+  },
+  {
+    plateType: 'Vanishing Red-Green Design',
+    plateTypeSi: 'වර්ණ අන්ධතා අංක හඳුනාගැනීම',
+    fgColors: ['#EA580C', '#D97706', '#F97316', '#C2410C'],
+    bgColors: ['#4D7C0F', '#65A30D', '#0D9488', '#6B7280'],
+  },
+  {
+    plateType: 'Protan Screening Plate',
+    plateTypeSi: 'රතු වර්ණ සංවේදීතා පරීක්ෂාව',
+    fgColors: ['#DB2777', '#E11D48', '#BE185D', '#F43F5E'],
+    bgColors: ['#65A30D', '#84CC16', '#4D7C0F', '#737373'],
+  },
+  {
+    plateType: 'Deutan / Protan Transformation Plate',
+    plateTypeSi: 'කොළ-දුඹුරු වර්ණ පරීක්ෂාව',
+    fgColors: ['#16A34A', '#65A30D', '#15803D', '#22C55E'],
+    bgColors: ['#D97706', '#DC2626', '#EA580C', '#B45309'],
+  },
+  {
+    plateType: 'Blue-Yellow / Tritan & Mixed Plate',
+    plateTypeSi: 'නිල්-කහ සහ සමස්ත වර්ණ පරීක්ෂාව',
+    fgColors: ['#4F46E5', '#7C3AED', '#2563EB', '#6366F1'],
+    bgColors: ['#D97706', '#16A34A', '#CA8A04', '#65A30D'],
+  },
+];
+
+const BLANK_PLATE_PALETTES: PalettePreset[] = [
+  {
+    plateType: 'No-Number Confusion Plate (Hidden Line)',
+    plateTypeSi: 'අංක රහිත දෘෂ්ටි පරීක්ෂණ රූපය (No-Number Plate)',
+    fgColors: ['#65A30D', '#84CC16', '#DC2626', '#EA580C'],
+    bgColors: ['#65A30D', '#84CC16', '#4D7C0F', '#D97706', '#EA580C', '#DC2626', '#78716C'],
+  },
+  {
+    plateType: 'No-Number Multi-Hue Plate',
+    plateTypeSi: 'අංක රහිත දෘෂ්ටි පරීක්ෂණ රූපය (No-Number Plate)',
+    fgColors: ['#059669', '#10B981', '#E11D48', '#F97316'],
+    bgColors: ['#059669', '#34D399', '#0D9488', '#F97316', '#E11D48', '#B45309', '#6B7280'],
+  },
+  {
+    plateType: 'No-Number Vanishing Dot Cloud',
+    plateTypeSi: 'අංක රහිත දෘෂ්ටි පරීක්ෂණ රූපය (No-Number Plate)',
+    fgColors: ['#16A34A', '#4F46E5', '#D97706', '#DC2626'],
+    bgColors: ['#16A34A', '#65A30D', '#CA8A04', '#D97706', '#EA580C', '#6B7280', '#78716C'],
+  },
+];
+
+function hashStringToSeed(input: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 123456789;
+}
+
 function createSeededRng(seed: number): () => number {
   let s = seed >>> 0 || 1;
   return () => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 4294967296;
   };
+}
+
+function shuffleWithRng<T>(arr: T[], rand: () => number): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export function generateDynamicColorBlindnessPlates(seedText: string): ColorBlindnessPlateSpec[] {
+  const baseSeed = hashStringToSeed(seedText);
+  const rand = createSeededRng(baseSeed);
+
+  // Pick 8 distinct numbers from NUMBER_CANDIDATES
+  const shuffledNums = shuffleWithRng(NUMBER_CANDIDATES, rand).slice(0, 8);
+  const shuffledNumberPalettes = shuffleWithRng(NUMBERED_PALETTES, rand);
+  const shuffledBlankPalettes = shuffleWithRng(BLANK_PLATE_PALETTES, rand);
+
+  // Choose 2 positions among slots 2..10 (1-indexed -> indices 1..9) for No-Number plates
+  const blankSlotCandidates = shuffleWithRng([1, 2, 3, 4, 5, 6, 7, 8, 9], rand);
+  const blankIndices = new Set<number>(blankSlotCandidates.slice(0, 2));
+
+  const plates: ColorBlindnessPlateSpec[] = [];
+  let numCursor = 0;
+  let blankCursor = 0;
+
+  for (let idx = 0; idx < 10; idx++) {
+    const plateId = idx + 1;
+    const plateSeed = ((baseSeed ^ Math.imul(plateId, 2654435761)) >>> 0) + Math.floor(rand() * 99991);
+
+    if (blankIndices.has(idx)) {
+      const palette = shuffledBlankPalettes[blankCursor % shuffledBlankPalettes.length];
+      blankCursor += 1;
+      plates.push({
+        id: plateId,
+        targetNumber: '',
+        isNoNumberPlate: true,
+        correctValue: NO_NUMBER_VALUE,
+        plateType: palette.plateType,
+        plateTypeSi: palette.plateTypeSi,
+        fgColors: palette.fgColors,
+        bgColors: palette.bgColors,
+        seed: plateSeed,
+      });
+    } else {
+      const numStr = shuffledNums[numCursor] || String(12 + idx * 7);
+      const palette =
+        idx === 0
+          ? NUMBERED_PALETTES[0]
+          : shuffledNumberPalettes[(numCursor + 1) % shuffledNumberPalettes.length];
+      numCursor += 1;
+      plates.push({
+        id: plateId,
+        targetNumber: numStr,
+        isNoNumberPlate: false,
+        correctValue: numStr,
+        plateType: palette.plateType,
+        plateTypeSi: palette.plateTypeSi,
+        fgColors: palette.fgColors,
+        bgColors: palette.bgColors,
+        seed: plateSeed,
+      });
+    }
+  }
+
+  return plates;
 }
 
 function isPointInsideDigitMask(x: number, y: number, targetNumber: string): boolean {
@@ -232,7 +415,7 @@ function generatePlateDots(spec: ColorBlindnessPlateSpec): DotItem[] {
       }
       if (overlaps) continue;
 
-      const insideDigit = isPointInsideDigitMask(cx, cy, spec.targetNumber);
+      const insideDigit = !spec.isNoNumberPlate && isPointInsideDigitMask(cx, cy, spec.targetNumber);
       const palette = insideDigit ? spec.fgColors : spec.bgColors;
       const fill = palette[Math.floor(rand() * palette.length)];
 
@@ -248,178 +431,11 @@ function generatePlateDots(spec: ColorBlindnessPlateSpec): DotItem[] {
   return dots;
 }
 
-export const COLOR_BLINDNESS_PLATES: ColorBlindnessPlateSpec[] = [
-  {
-    id: 1,
-    targetNumber: '12',
-    options: [
-      { id: '12', label: '12' },
-      { id: '18', label: '18' },
-      { id: '13', label: '13' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '12',
-    plateType: 'Control Demonstration Plate',
-    plateTypeSi: 'මූලික පාලන පරීක්ෂාව (Control Plate)',
-    fgColors: ['#EA580C', '#F97316', '#C2410C', '#FB923C'],
-    bgColors: ['#0D9488', '#14B8A6', '#2DD4BF', '#0F766E'],
-    seed: 10112,
-  },
-  {
-    id: 2,
-    targetNumber: '8',
-    options: [
-      { id: '3', label: '3' },
-      { id: '8', label: '8' },
-      { id: '6', label: '6' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '8',
-    plateType: 'Red-Green Deficiency Screening',
-    plateTypeSi: 'රතු-කොළ වර්ණ දෘෂ්ටි පරීක්ෂාව',
-    fgColors: ['#65A30D', '#84CC16', '#4D7C0F', '#A3E635'],
-    bgColors: ['#DC2626', '#EF4444', '#E11D48', '#F97316'],
-    seed: 20208,
-  },
-  {
-    id: 3,
-    targetNumber: '6',
-    options: [
-      { id: '5', label: '5' },
-      { id: '8', label: '8' },
-      { id: '6', label: '6' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '6',
-    plateType: 'Red-Green Protan/Deutan Plate',
-    plateTypeSi: 'රතු-කොළ වර්ණ වෙනස හඳුනාගැනීම',
-    fgColors: ['#E11D48', '#F43F5E', '#BE123C', '#FB7185'],
-    bgColors: ['#65A30D', '#4D7C0F', '#84CC16', '#78716C'],
-    seed: 30306,
-  },
-  {
-    id: 4,
-    targetNumber: '29',
-    options: [
-      { id: '29', label: '29' },
-      { id: '70', label: '70' },
-      { id: '20', label: '20' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '29',
-    plateType: 'Red-Green Confusion Transformation',
-    plateTypeSi: 'රතු-කොළ ව්‍යාකූල අංක පරීක්ෂාව',
-    fgColors: ['#DC2626', '#EA580C', '#B91C1C', '#F87171'],
-    bgColors: ['#10B981', '#059669', '#34D399', '#6B7280'],
-    seed: 40429,
-  },
-  {
-    id: 5,
-    targetNumber: '57',
-    options: [
-      { id: '35', label: '35' },
-      { id: '57', label: '57' },
-      { id: '51', label: '51' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '57',
-    plateType: 'Deuteranopia / Protanopia Plate',
-    plateTypeSi: 'කොළ-රතු සියුම් වෙනස පරීක්ෂාව',
-    fgColors: ['#059669', '#10B981', '#047857', '#34D399'],
-    bgColors: ['#EF4444', '#F97316', '#FB7185', '#D97706'],
-    seed: 50557,
-  },
-  {
-    id: 6,
-    targetNumber: '5',
-    options: [
-      { id: '2', label: '2' },
-      { id: '5', label: '5' },
-      { id: '6', label: '6' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '5',
-    plateType: 'Vanishing Red-Green Design',
-    plateTypeSi: 'වර්ණ අන්ධතා අංක හඳුනාගැනීම',
-    fgColors: ['#EA580C', '#D97706', '#F97316', '#C2410C'],
-    bgColors: ['#4D7C0F', '#65A30D', '#0D9488', '#6B7280'],
-    seed: 60605,
-  },
-  {
-    id: 7,
-    targetNumber: '3',
-    options: [
-      { id: '3', label: '3' },
-      { id: '5', label: '5' },
-      { id: '8', label: '8' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '3',
-    plateType: 'Protan Screening Plate',
-    plateTypeSi: 'රතු වර්ණ සංවේදීතා පරීක්ෂාව',
-    fgColors: ['#DB2777', '#E11D48', '#BE185D', '#F43F5E'],
-    bgColors: ['#65A30D', '#84CC16', '#4D7C0F', '#737373'],
-    seed: 70703,
-  },
-  {
-    id: 8,
-    targetNumber: '15',
-    options: [
-      { id: '17', label: '17' },
-      { id: '15', label: '15' },
-      { id: '16', label: '16' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '15',
-    plateType: 'Red-Green Diagnostic Plate',
-    plateTypeSi: 'රතු-කොළ වර්ණ දෘෂ්ටි විනිශ්චය',
-    fgColors: ['#65A30D', '#A3E635', '#4D7C0F', '#84CC16'],
-    bgColors: ['#E11D48', '#EA580C', '#DC2626', '#B45309'],
-    seed: 80815,
-  },
-  {
-    id: 9,
-    targetNumber: '74',
-    options: [
-      { id: '21', label: '21' },
-      { id: '71', label: '71' },
-      { id: '74', label: '74' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '74',
-    plateType: 'Deutan / Protan Transformation Plate',
-    plateTypeSi: 'කොළ-දුඹුරු වර්ණ පරීක්ෂාව',
-    fgColors: ['#16A34A', '#65A30D', '#15803D', '#22C55E'],
-    bgColors: ['#D97706', '#DC2626', '#EA580C', '#B45309'],
-    seed: 90974,
-  },
-  {
-    id: 10,
-    targetNumber: '42',
-    options: [
-      { id: '42', label: '42' },
-      { id: '24', label: '24' },
-      { id: '4', label: '4' },
-      { id: 'none', label: 'අංකයක් නොපෙනේ' },
-    ],
-    correctOptionId: '42',
-    plateType: 'Blue-Yellow / Tritan & Mixed Plate',
-    plateTypeSi: 'නිල්-කහ සහ සමස්ත වර්ණ පරීක්ෂාව',
-    fgColors: ['#4F46E5', '#7C3AED', '#2563EB', '#6366F1'],
-    bgColors: ['#D97706', '#16A34A', '#CA8A04', '#65A30D'],
-    seed: 101042,
-  },
-];
-
-const PRECOMPUTED_PLATE_DOTS: Record<number, DotItem[]> = Object.fromEntries(
-  COLOR_BLINDNESS_PLATES.map((plate) => [plate.id, generatePlateDots(plate)])
-);
-
 const IshiharaPlateSvg: React.FC<{
   plate: ColorBlindnessPlateSpec;
   sizeClass?: string;
 }> = React.memo(({ plate, sizeClass = 'w-56 h-56 sm:w-64 sm:h-64' }) => {
-  const dots = PRECOMPUTED_PLATE_DOTS[plate.id] || [];
+  const dots = useMemo(() => generatePlateDots(plate), [plate]);
   return (
     <svg
       viewBox="0 0 260 260"
@@ -440,15 +456,26 @@ IshiharaPlateSvg.displayName = 'IshiharaPlateSvg';
 
 interface ColorBlindnessTestProps {
   examTitle: string;
+  attemptSeed?: string;
   durationSeconds?: number; // defaults to 300 (5 minutes)
   onComplete: (result: ColorBlindnessResult) => void;
 }
 
 export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
   examTitle,
+  attemptSeed = '',
   durationSeconds = 300,
   onComplete,
 }) => {
+  const [mountNonce] = useState<string>(
+    () => `${Date.now()}_${Math.floor(Math.random() * 1_000_000_000)}`
+  );
+
+  const plates = useMemo(
+    () => generateDynamicColorBlindnessPlates(`${examTitle}::${attemptSeed}::${mountNonce}`),
+    [examTitle, attemptSeed, mountNonce]
+  );
+
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [timeLeft, setTimeLeft] = useState(durationSeconds);
@@ -466,48 +493,73 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
     timeLeftRef.current = timeLeft;
   }, [timeLeft]);
 
-  const finishTest = (timedOut: boolean) => {
-    if (completedRef.current) return;
-    completedRef.current = true;
-    setHasSubmitted(true);
+  const finishTest = useCallback(
+    (timedOut: boolean) => {
+      if (completedRef.current) return;
+      completedRef.current = true;
+      setHasSubmitted(true);
 
-    const latest = answersRef.current;
-    const records: ColorBlindnessAnswerRecord[] = COLOR_BLINDNESS_PLATES.map((plate) => {
-      const selectedId = latest[plate.id] || null;
-      const selectedOpt = plate.options.find((o) => o.id === selectedId);
-      const correctOpt = plate.options.find((o) => o.id === plate.correctOptionId);
-      const isCorrect = selectedId === plate.correctOptionId;
-      return {
-        plateId: plate.id,
-        targetNumber: plate.targetNumber,
-        selectedOptionId: selectedId,
-        selectedLabel: selectedOpt ? selectedOpt.label : 'පිළිතුරු දී නැත',
-        correctOptionId: plate.correctOptionId,
-        correctLabel: correctOpt ? correctOpt.label : plate.targetNumber,
-        isCorrect,
-        plateTypeSi: plate.plateTypeSi,
-      };
-    });
+      const latest = answersRef.current;
+      const records: ColorBlindnessAnswerRecord[] = plates.map((plate) => {
+        const rawVal = latest[plate.id];
+        const cleanVal = typeof rawVal === 'string' ? rawVal.trim() : '';
+        const enteredValue = cleanVal.length > 0 ? cleanVal : null;
 
-    const correctCount = records.filter((r) => r.isCorrect).length;
-    const answeredCount = records.filter((r) => r.selectedOptionId !== null).length;
-    const wrongCount = Math.max(0, answeredCount - correctCount);
-    const unansweredCount = Math.max(0, records.length - answeredCount);
-    const spent = timedOut
-      ? durationSeconds
-      : Math.max(1, durationSeconds - timeLeftRef.current);
+        let isCorrect = false;
+        if (enteredValue !== null) {
+          if (plate.isNoNumberPlate) {
+            isCorrect = enteredValue === NO_NUMBER_VALUE;
+          } else if (enteredValue !== NO_NUMBER_VALUE) {
+            const parsedUser = Number.parseInt(enteredValue, 10);
+            const parsedTarget = Number.parseInt(plate.targetNumber, 10);
+            isCorrect = Number.isFinite(parsedUser) && parsedUser === parsedTarget;
+          }
+        }
 
-    onComplete({
-      totalPlates: COLOR_BLINDNESS_PLATES.length,
-      correctCount,
-      wrongCount,
-      unansweredCount,
-      passed: correctCount >= 8,
-      timedOut,
-      timeSpentSeconds: spent,
-      answers: records,
-    });
-  };
+        const enteredLabel =
+          enteredValue === null
+            ? 'පිළිතුරු දී නැත'
+            : enteredValue === NO_NUMBER_VALUE
+            ? NO_NUMBER_LABEL
+            : enteredValue;
+
+        const correctLabel = plate.isNoNumberPlate ? NO_NUMBER_LABEL : plate.targetNumber;
+
+        return {
+          plateId: plate.id,
+          targetNumber: plate.targetNumber,
+          isNoNumberPlate: plate.isNoNumberPlate,
+          enteredValue,
+          enteredLabel,
+          correctValue: plate.correctValue,
+          correctLabel,
+          isCorrect,
+          plateTypeSi: plate.plateTypeSi,
+          plateSpec: plate,
+        };
+      });
+
+      const correctCount = records.filter((r) => r.isCorrect).length;
+      const answeredCount = records.filter((r) => r.enteredValue !== null).length;
+      const wrongCount = Math.max(0, answeredCount - correctCount);
+      const unansweredCount = Math.max(0, records.length - answeredCount);
+      const spent = timedOut
+        ? durationSeconds
+        : Math.max(1, durationSeconds - timeLeftRef.current);
+
+      onComplete({
+        totalPlates: plates.length,
+        correctCount,
+        wrongCount,
+        unansweredCount,
+        passed: correctCount >= 8,
+        timedOut,
+        timeSpentSeconds: spent,
+        answers: records,
+      });
+    },
+    [durationSeconds, onComplete, plates]
+  );
 
   useEffect(() => {
     if (hasSubmitted) return;
@@ -521,10 +573,93 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
     if (!hasSubmitted && timeLeft === 0) {
       finishTest(true);
     }
-  }, [timeLeft, hasSubmitted]);
+  }, [timeLeft, hasSubmitted, finishTest]);
 
-  const plate = COLOR_BLINDNESS_PLATES[currentIdx] || COLOR_BLINDNESS_PLATES[0];
-  const answeredCount = Object.keys(answers).length;
+  const plate = plates[currentIdx] || plates[0];
+  const currentValue = answers[plate.id] || '';
+  const isNoNumberSelected = currentValue === NO_NUMBER_VALUE;
+
+  const setPlateValue = useCallback(
+    (nextVal: string) => {
+      if (hasSubmitted) return;
+      setAnswers((prev) => {
+        const next = { ...prev };
+        if (!nextVal) {
+          delete next[plate.id];
+        } else {
+          next[plate.id] = nextVal;
+        }
+        return next;
+      });
+    },
+    [hasSubmitted, plate.id]
+  );
+
+  const handleDigitPress = useCallback(
+    (digit: string) => {
+      if (hasSubmitted) return;
+      setAnswers((prev) => {
+        const existing = prev[plate.id] || '';
+        const base = existing === NO_NUMBER_VALUE ? '' : existing;
+        const nextVal = base.length >= 2 ? base : `${base}${digit}`;
+        return { ...prev, [plate.id]: nextVal };
+      });
+    },
+    [hasSubmitted, plate.id]
+  );
+
+  const handleBackspace = useCallback(() => {
+    if (hasSubmitted) return;
+    setAnswers((prev) => {
+      const existing = prev[plate.id] || '';
+      if (!existing || existing === NO_NUMBER_VALUE) {
+        const next = { ...prev };
+        delete next[plate.id];
+        return next;
+      }
+      const trimmed = existing.slice(0, -1);
+      const next = { ...prev };
+      if (trimmed) next[plate.id] = trimmed;
+      else delete next[plate.id];
+      return next;
+    });
+  }, [hasSubmitted, plate.id]);
+
+  const handleClear = useCallback(() => {
+    setPlateValue('');
+  }, [setPlateValue]);
+
+  const handleSelectNoNumber = useCallback(() => {
+    setPlateValue(isNoNumberSelected ? '' : NO_NUMBER_VALUE);
+  }, [isNoNumberSelected, setPlateValue]);
+
+  // Support physical keyboard input (0-9, Backspace, Delete, Escape, Enter)
+  useEffect(() => {
+    if (hasSubmitted) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        handleDigitPress(e.key);
+      } else if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        handleBackspace();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        handleClear();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (currentIdx < plates.length - 1) {
+          setCurrentIdx((i) => Math.min(plates.length - 1, i + 1));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentIdx, handleBackspace, handleClear, handleDigitPress, hasSubmitted, plates.length]);
+
+  const answeredCount = Object.values(answers).filter((v) => typeof v === 'string' && v.trim().length > 0).length;
   const mins = Math.floor(timeLeft / 60);
   const secs = timeLeft % 60;
   const timerLabel = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
@@ -566,7 +701,7 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
             <button
               type="button"
               onClick={() => finishTest(false)}
-              className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black whitespace-nowrap cursor-pointer transition-colors"
+              className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black whitespace-nowrap cursor-pointer transition-colors min-h-[44px]"
             >
               අවසන් කරන්න (Finish)
             </button>
@@ -575,67 +710,119 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
 
         {/* Main Screening Workspace */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left: Plate Display & Prompt */}
+          {/* Left: Plate Display & Numeric Keypad Input */}
           <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-xs p-4 sm:p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-black bg-[#092B63] text-white px-2.5 py-1 rounded-lg tabular-nums">
-                  ප්‍රශ්නය {currentIdx + 1} / {COLOR_BLINDNESS_PLATES.length}
+                  ප්‍රශ්නය {currentIdx + 1} / {plates.length}
                 </span>
                 <span className="text-xs font-semibold text-slate-600">
-                  {plate.plateTypeSi}
+                  වර්ණ දෘෂ්ටි පරීක්ෂණ රූපය
                 </span>
               </div>
               <span className="text-xs font-bold text-slate-500 tabular-nums">
-                පිළිතුරු දුන් ගණන: {answeredCount}/{COLOR_BLINDNESS_PLATES.length}
+                පිළිතුරු දුන් ගණන: {answeredCount}/{plates.length}
               </span>
             </div>
 
-            <div className="text-center space-y-2">
+            <div className="text-center space-y-1.5">
               <p className="text-sm sm:text-base font-extrabold text-slate-900">
                 아래 그림에 어떤 숫자가 보입니까?
               </p>
               <p className="text-xs sm:text-sm font-semibold text-slate-600">
-                පහත රූප සටහනේ තිත් අතර ඔබට පෙනෙන අංකය නිවැරදිව තෝරන්න:
+                රූපයේ පෙනෙන අංකය පහත කීබෝඩ් එකෙන් ටයිප් කරන්න, නැතහොත් &ldquo;අංකයක් නොපෙනේ&rdquo; තෝරන්න:
               </p>
             </div>
 
-            <div className="flex justify-center py-2">
+            <div className="flex justify-center py-1">
               <IshiharaPlateSvg plate={plate} />
             </div>
 
-            {/* 4 Options Grid */}
-            <div className="grid grid-cols-2 gap-3 pt-1">
-              {plate.options.map((opt, idx) => {
-                const isSelected = answers[plate.id] === opt.id;
-                return (
+            {/* Typed Answer Readout + Numeric Keypad + No-Number Option */}
+            <div className="max-w-sm mx-auto space-y-3 pt-1">
+              {/* Input Readout Display */}
+              <div
+                className={`rounded-xl border-2 px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                  isNoNumberSelected
+                    ? 'border-[#092B63] bg-blue-50/70 text-[#092B63]'
+                    : currentValue
+                    ? 'border-[#092B63] bg-white text-slate-900'
+                    : 'border-slate-300 bg-slate-50 text-slate-500'
+                }`}
+              >
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  ඔබේ පිළිතුර
+                </span>
+                <div className="text-right font-mono font-black tabular-nums">
+                  {isNoNumberSelected ? (
+                    <span className="inline-flex items-center gap-1.5 text-sm font-sans font-extrabold text-[#092B63]">
+                      <EyeOff className="w-4 h-4 shrink-0" />
+                      <span>{NO_NUMBER_LABEL}</span>
+                    </span>
+                  ) : currentValue ? (
+                    <span className="text-2xl tracking-widest text-[#092B63]">
+                      {currentValue}
+                    </span>
+                  ) : (
+                    <span className="text-lg text-slate-400">__</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Numeric Keypad Grid */}
+              <div className="grid grid-cols-3 gap-2" role="group" aria-label="Numeric Keypad">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
                   <button
-                    key={opt.id}
+                    key={digit}
                     type="button"
-                    onClick={() => {
-                      setAnswers((prev) => ({ ...prev, [plate.id]: opt.id }));
-                    }}
-                    className={`min-h-[52px] px-3.5 py-3 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
-                      isSelected
-                        ? 'border-[#092B63] bg-blue-50 text-[#092B63] ring-2 ring-[#092B63]/30 shadow-xs'
-                        : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 text-slate-800'
-                    }`}
+                    onClick={() => handleDigitPress(digit)}
+                    className="min-h-[48px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-blue-50 active:border-[#092B63] text-lg font-black text-slate-900 tabular-nums transition-colors cursor-pointer shadow-2xs"
                   >
-                    <span
-                      className={`w-7 h-7 rounded-lg text-xs font-black flex items-center justify-center shrink-0 tabular-nums ${
-                        isSelected
-                          ? 'bg-[#092B63] text-white'
-                          : 'bg-slate-100 text-slate-700'
-                      }`}
-                    >
-                      {idx + 1}
-                    </span>
-                    <span className="text-sm sm:text-base font-extrabold leading-tight">
-                      {opt.label}
-                    </span>
+                    {digit}
                   </button>
-                );
-              })}
+                ))}
+                <button
+                  type="button"
+                  onClick={handleBackspace}
+                  aria-label="Backspace"
+                  className="min-h-[48px] rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 active:bg-slate-200 text-xs font-extrabold text-slate-700 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Delete className="w-4 h-4 shrink-0" />
+                  <span>මකන්න</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDigitPress('0')}
+                  className="min-h-[48px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 active:bg-blue-50 active:border-[#092B63] text-lg font-black text-slate-900 tabular-nums transition-colors cursor-pointer shadow-2xs"
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  aria-label="Clear Answer"
+                  className="min-h-[48px] rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 active:bg-slate-200 text-xs font-extrabold text-slate-700 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>Clear</span>
+                </button>
+              </div>
+
+              {/* Explicit "No Number Visible" Option */}
+              <button
+                type="button"
+                onClick={handleSelectNoNumber}
+                className={`w-full min-h-[48px] px-4 py-3 rounded-xl border-2 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  isNoNumberSelected
+                    ? 'border-[#092B63] bg-[#092B63] text-white shadow-xs'
+                    : 'border-slate-300 bg-white hover:border-[#092B63] hover:bg-blue-50/50 text-slate-800'
+                }`}
+              >
+                <EyeOff className="w-4 h-4 shrink-0" />
+                <span>අංකයක් නොපෙනේ (No Number Visible)</span>
+                {isNoNumberSelected && <Check className="w-4 h-4 shrink-0" />}
+              </button>
             </div>
 
             {/* Navigation Footer */}
@@ -644,19 +831,19 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
                 type="button"
                 disabled={currentIdx === 0}
                 onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-bold text-slate-700 flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
+                className="min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-xs font-bold text-slate-700 flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:cursor-not-allowed"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>පෙර ප්‍රශ්නය</span>
               </button>
 
-              {currentIdx < COLOR_BLINDNESS_PLATES.length - 1 ? (
+              {currentIdx < plates.length - 1 ? (
                 <button
                   type="button"
                   onClick={() =>
-                    setCurrentIdx((i) => Math.min(COLOR_BLINDNESS_PLATES.length - 1, i + 1))
+                    setCurrentIdx((i) => Math.min(plates.length - 1, i + 1))
                   }
-                  className="px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <span>ඊළඟ ප්‍රශ්නය</span>
                   <ArrowRight className="w-4 h-4" />
@@ -665,7 +852,7 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
                 <button
                   type="button"
                   onClick={() => finishTest(false)}
-                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm"
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   <span>පරීක්ෂණය Submit කරන්න</span>
@@ -682,14 +869,15 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
                   වර්ණ පරීක්ෂණ ප්‍රශ්න (1–10)
                 </h3>
                 <span className="text-xs font-bold text-[#092B63] tabular-nums">
-                  {answeredCount} / {COLOR_BLINDNESS_PLATES.length} සම්පූර්ණයි
+                  {answeredCount} / {plates.length} සම්පූර්ණයි
                 </span>
               </div>
 
               <div className="grid grid-cols-5 gap-2">
-                {COLOR_BLINDNESS_PLATES.map((p, idx) => {
+                {plates.map((p, idx) => {
                   const isCurr = idx === currentIdx;
-                  const isDone = Boolean(answers[p.id]);
+                  const val = answers[p.id];
+                  const isDone = typeof val === 'string' && val.trim().length > 0;
                   return (
                     <button
                       key={p.id}
@@ -710,10 +898,13 @@ export const ColorBlindnessTest: React.FC<ColorBlindnessTestProps> = ({
                 })}
               </div>
 
-              <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 text-[11px] text-slate-700 leading-relaxed space-y-1">
+              <div className="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200 text-[11px] text-slate-700 leading-relaxed space-y-1.5">
                 <div className="font-extrabold text-[#092B63]">උපදෙස්:</div>
                 <p>
-                  • මෙම පරීක්ෂණය කොරියානු රැකියා (EPS-TOPIK) වෛද්‍ය පරීක්ෂණයට සූදානම් වීම සඳහාය.
+                  • සෑම විභාග පත්‍රයකටම නව වර්ණ රූප 10ක් ස්වයංක්‍රීයව ලැබේ.
+                </p>
+                <p>
+                  • රූපයේ අංකයක් පෙනේ නම් කීබෝඩ් එකෙන් අංකය ටයිප් කරන්න. අංකයක් නොපවතින රූප සඳහා <strong>&ldquo;අංකයක් නොපෙනේ&rdquo;</strong> බොත්තම ඔබන්න.
                 </p>
                 <p>
                   • විනාඩි 5ක කාලය අවසන් වූ පසු ස්වයංක්‍රීයව Submit වී විභාග ප්‍රතිඵල සහ වර්ණ අන්ධතා ප්‍රතිඵල වෙන වෙනම පෙන්වනු ඇත.
@@ -818,7 +1009,6 @@ export const ColorBlindnessResultCard: React.FC<{
         </h4>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           {result.answers.map((rec) => {
-            const spec = COLOR_BLINDNESS_PLATES.find((p) => p.id === rec.plateId);
             return (
               <div
                 key={rec.plateId}
@@ -828,9 +1018,9 @@ export const ColorBlindnessResultCard: React.FC<{
                     : 'bg-red-50/60 border-red-200'
                 }`}
               >
-                {spec && (
+                {rec.plateSpec && (
                   <div className="shrink-0">
-                    <IshiharaPlateSvg plate={spec} sizeClass="w-12 h-12" />
+                    <IshiharaPlateSvg plate={rec.plateSpec} sizeClass="w-12 h-12" />
                   </div>
                 )}
                 <div className="min-w-0 flex-1 text-xs space-y-0.5">
@@ -853,7 +1043,7 @@ export const ColorBlindnessResultCard: React.FC<{
                   </div>
                   <div className="text-[11px] text-slate-600 truncate">{rec.plateTypeSi}</div>
                   <div className="text-[11px] text-slate-700 tabular-nums">
-                    ඔබ: <strong>{rec.selectedLabel}</strong> · නිවැරදි අංකය:{' '}
+                    ඔබ: <strong>{rec.enteredLabel}</strong> · නිවැරදි පිළිතුර:{' '}
                     <strong className="text-[#092B63]">{rec.correctLabel}</strong>
                   </div>
                 </div>

@@ -1,14 +1,34 @@
 import React from 'react';
-import { isDynamicImportError, triggerGuardedChunkReload } from '../utils/lazyWithRetry';
+import {
+  clearAppCachesAndReload,
+  isDynamicImportError,
+  triggerGuardedChunkReload,
+} from '../utils/lazyWithRetry';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;
   fallbackTitle?: string;
+  resetKey?: string | number;
+  onRetry?: () => void;
 }
 
 interface ErrorBoundaryState {
   hasError: boolean;
 }
+
+const LEGACY_CACHE_KEYS = [
+  'eps_current_user',
+  'eps_orders',
+  'eps_users',
+  'eps_dictionary',
+  'eps_questions',
+  'eps_exams',
+  'eps_study_resources',
+  'eps_video_packages',
+  'eps_banner_ads',
+  'eps_popup_ads',
+  'eps_notification_ads',
+];
 
 export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
@@ -20,6 +40,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     return { hasError: true };
   }
 
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
   componentDidCatch(error: unknown) {
     console.error('[App ErrorBoundary]', error);
     if (isDynamicImportError(error)) {
@@ -28,40 +54,25 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   private handleReload = () => {
-    window.location.reload();
+    if (this.props.onRetry) {
+      this.setState({ hasError: false });
+      this.props.onRetry();
+      return;
+    }
+    void clearAppCachesAndReload();
   };
 
   private handleResetAndReload = () => {
-    try {
-      const keysToClear = [
-        'eps_current_user',
-        'eps_orders',
-        'eps_users',
-        'eps_dictionary',
-        'eps_questions',
-        'eps_exams',
-        'eps_study_resources',
-        'eps_video_packages',
-        'eps_banner_ads',
-        'eps_popup_ads',
-        'eps_notification_ads',
-      ];
-      for (const k of keysToClear) {
-        try {
-          window.localStorage.removeItem(k);
-        } catch {}
-      }
-      try {
-        window.sessionStorage.clear();
-      } catch {}
-    } catch {}
-    window.location.reload();
+    void clearAppCachesAndReload({
+      clearStorageKeys: LEGACY_CACHE_KEYS,
+      clearSessionStorage: true,
+    });
   };
 
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="min-h-[60vh] bg-slate-50 flex items-center justify-center p-4">
           <div className="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-lg p-7 text-center space-y-5">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-[#092B63] text-amber-300 font-black text-xl flex items-center justify-center shadow-sm">
               EPS

@@ -53,7 +53,11 @@ export const onRequest = async (context: CfContext): Promise<Response> => {
     'Content-Type': 'application/json',
     'Cache-Control': 'no-store',
   });
-  if (result.setCookie) {
+  if (Array.isArray(result.setCookies) && result.setCookies.length > 0) {
+    for (const c of result.setCookies) {
+      if (c) headers.append('Set-Cookie', c);
+    }
+  } else if (result.setCookie) {
     headers.set('Set-Cookie', result.setCookie);
   }
   return new Response(JSON.stringify(result.body), {

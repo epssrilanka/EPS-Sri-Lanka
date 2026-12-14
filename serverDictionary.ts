@@ -7,6 +7,7 @@ import {
 } from './src/utils/dictionaryAutoSave';
 import { PDF_DICTIONARY_WORDS } from './src/data/pdfDictionaryWords';
 import type { DictionaryWord } from './src/types';
+import { getSupabaseConfig } from './functions/_shared/gateway';
 
 export { classifyDictionaryCategory };
 
@@ -39,16 +40,11 @@ interface CacheEntry<T> {
 }
 
 function getSupabaseUrl(): string {
-  return (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').replace(/\/+$/, '');
+  return getSupabaseConfig({}).sbUrl;
 }
 
 function getSupabaseKey(): string {
-  return (
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
+  return getSupabaseConfig({}).sbKey;
 }
 
 const LOOKUP_CACHE_TTL_MS = 24 * 60 * 60 * 1000;

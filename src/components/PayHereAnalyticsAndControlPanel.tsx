@@ -63,6 +63,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
     payhereNotifications,
     payherePaymentLinks,
     refreshPayHereNotifications,
+    acceptPayHereWebhookSignature,
     refreshData,
     invokeAdminPayHereApi,
     setNotification,
@@ -117,6 +118,19 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
   const [chargeAmount, setChargeAmount] = useState('1500');
   const [chargeLoading, setChargeLoading] = useState(false);
   const [chargeOutput, setChargeOutput] = useState<unknown>(null);
+  const [acceptingNotifId, setAcceptingNotifId] = useState<string | null>(null);
+
+  const handleAcceptWebhook = async (log: (typeof payhereNotifications)[number]) => {
+    setAcceptingNotifId(log.id);
+    try {
+      const res = await acceptPayHereWebhookSignature(log);
+      if (res.success) {
+        await refreshPayHereNotifications();
+      }
+    } finally {
+      setAcceptingNotifId(null);
+    }
+  };
 
   // Check PayHere backend env configuration status on mount
   const handleCheckServerStatus = async () => {
@@ -328,11 +342,11 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
       }
       if (!q) return true;
       return (
-        ord.fullName.toLowerCase().includes(q) ||
-        (ord.assignedUsername || '').toLowerCase().includes(q) ||
-        ord.whatsapp.toLowerCase().includes(q) ||
-        ord.transactionId.toLowerCase().includes(q) ||
-        (ord.nic || '').toLowerCase().includes(q)
+        String(ord.fullName || '').toLowerCase().includes(q) ||
+        String(ord.assignedUsername || '').toLowerCase().includes(q) ||
+        String(ord.whatsapp || '').toLowerCase().includes(q) ||
+        String(ord.transactionId || '').toLowerCase().includes(q) ||
+        String(ord.nic || '').toLowerCase().includes(q)
       );
     });
   }, [approvedFilteredOrders, accountsView, accountSearch]);
@@ -365,11 +379,11 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
       o.assignedUsername || o.nic || o.whatsapp,
       o.whatsapp,
       getCheckoutPackageDisplayName(o.packageTier),
-      o.amount,
-      o.paymentMethod.toUpperCase(),
+      Number(o.amount ?? 0),
+      String(o.paymentMethod || 'bank').toUpperCase(),
       o.paymentMethod === 'payhere' && o.autoActivated ? 'PayHere Auto-Activated' : 'Admin Approved',
-      o.transactionId,
-      o.status.toUpperCase(),
+      o.transactionId || '',
+      String(o.status || 'approved').toUpperCase(),
     ]);
 
     const csvString =
@@ -821,49 +835,92 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                     <th className="py-2.5 px-3">Webhook md5sig</th>
                     <th className="py-2.5 px-3">Signature</th>
                     <th className="py-2.5 px-3">Received</th>
+                    <th className="py-2.5 px-3 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {payhereNotifications.map((log) => (
-                    <tr key={log.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{log.orderId}</td>
-                      <td className="py-2.5 px-3 font-mono text-slate-600">{log.paymentId || '—'}</td>
-                      <td className="py-2.5 px-3 font-bold tabular-nums">
-                        {log.payhereAmount != null
-                          ? `${log.payhereCurrency || 'LKR'} ${log.payhereAmount.toLocaleString()}`
-                          : '—'}
-                      </td>
-                      <td className="py-2.5 px-3">{log.method || '—'}</td>
-                      <td className="py-2.5 px-3">
-                        <span
-                          className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                            log.statusCode === 2
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : log.statusCode === 0
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-red-100 text-red-700'
-                          }`}
-                        >
-                          {log.statusCode === 2
-                            ? 'Success (2)'
-                            : log.statusMessage || `Code ${log.statusCode ?? '?'}`}
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 font-mono text-[10px] text-indigo-900 max-w-[180px] truncate" title={log.md5sig || ''}>
-                        {log.md5sig || '—'}
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-[11px]">
-                        {log.md5sigVerified ? (
-                          <span className="text-emerald-700">✓ Verified</span>
-                        ) : (
-                          <span className="text-slate-500">Unverified</span>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 text-[11px] text-slate-500 whitespace-nowrap">
-                        {new Date(log.receivedAt).toLocaleString()}
-                      </td>
-                    </tr>
-                  ))}
+                  {payhereNotifications.map((log) => {
+                    const matchedOrd = orders.find(
+                      (o) =>
+                        o.id === log.orderId ||
+                        o.id === `ord_ph_${log.orderId}` ||
+                        o.transactionId === log.orderId ||
+                        (log.paymentId &&
+                          (o.transactionId === log.paymentId ||
+                            o.payherePaymentId === log.paymentId))
+                    );
+                    const alreadyApproved = matchedOrd?.status === 'approved';
+                    const canAccept =
+                      !alreadyApproved && log.statusCode === 2 && Boolean(log.md5sigVerified);
+                    const isAccepting = acceptingNotifId === log.id;
+
+                    return (
+                      <tr key={log.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-900">{log.orderId}</td>
+                        <td className="py-2.5 px-3 font-mono text-slate-600">{log.paymentId || '—'}</td>
+                        <td className="py-2.5 px-3 font-bold tabular-nums">
+                          {log.payhereAmount != null && Number.isFinite(Number(log.payhereAmount))
+                            ? `${log.payhereCurrency || 'LKR'} ${Number(log.payhereAmount).toLocaleString()}`
+                            : '—'}
+                        </td>
+                        <td className="py-2.5 px-3">{log.method || '—'}</td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              log.statusCode === 2
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : log.statusCode === 0
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-red-100 text-red-700'
+                            }`}
+                          >
+                            {log.statusCode === 2
+                              ? 'Success (2)'
+                              : log.statusMessage || `Code ${log.statusCode ?? '?'}`}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[10px] text-indigo-900 max-w-[180px] truncate" title={log.md5sig || ''}>
+                          {log.md5sig || '—'}
+                        </td>
+                        <td className="py-2.5 px-3 font-bold text-[11px]">
+                          {log.md5sigVerified ? (
+                            <span className="text-emerald-700">✓ Verified</span>
+                          ) : (
+                            <span className="text-slate-500">Unverified</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-[11px] text-slate-500 whitespace-nowrap">
+                          {new Date(log.receivedAt).toLocaleString()}
+                        </td>
+                        <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                          {alreadyApproved ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-black">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Approved ✓</span>
+                            </span>
+                          ) : canAccept ? (
+                            <button
+                              type="button"
+                              disabled={isAccepting}
+                              onClick={() => void handleAcceptWebhook(log)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-extrabold cursor-pointer"
+                            >
+                              {isAccepting ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <ShieldCheck className="w-3 h-3" />
+                              )}
+                              <span>{isAccepting ? 'Activating...' : 'Accept & Activate'}</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500 font-semibold">
+                              {log.statusCode !== 2 ? 'Pending' : 'Unverified'}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -889,8 +946,8 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
               <tbody className="divide-y divide-slate-100">
                 {accessGrantedList.map((ord) => {
                   const matchedStudent =
-                    userByUsernameOrWa.get((ord.assignedUsername || '').toLowerCase()) ||
-                    userByUsernameOrWa.get(ord.whatsapp.replace(/\D/g, ''));
+                    userByUsernameOrWa.get(String(ord.assignedUsername || '').toLowerCase()) ||
+                    userByUsernameOrWa.get(String(ord.whatsapp || '').replace(/\D/g, ''));
 
                   return (
                     <tr key={ord.id} className="hover:bg-slate-50">
@@ -925,7 +982,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                                 : 'bg-slate-100 text-slate-800'
                             }`}
                           >
-                            {ord.paymentMethod.toUpperCase()}
+                            {String(ord.paymentMethod || 'bank').toUpperCase()}
                           </span>
                           <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold">
                             Admin Approved
@@ -1393,14 +1450,14 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
           </div>
         )}
 
-        {/* TOOL 5: Item Management & Payment Links */}
+        {/* TOOL 5: PayHere Integrations & Legacy Links */}
         {apiToolTab === 'items' && (
           <div className="bg-indigo-50/40 border border-indigo-200 rounded-2xl p-5 space-y-3 text-xs">
             <h4 className="font-black text-sm text-indigo-950">
-              Item Management & PayHere Payment Links ({payherePaymentLinks.length} Configured)
+              PayHere Integrations &amp; Webhook Console ({payhereNotifications.length} Webhooks · {payherePaymentLinks.length} Legacy Links)
             </h4>
             <p className="text-slate-600 leading-relaxed">
-              PayHere Merchant Portal හි &ldquo;Payment Links&rdquo; තුළ සෑදූ අයිතම සඳහා ලැබෙන <strong>Button Embed Code</strong> (<code>data-payid=&quot;...&quot;</code>), PayID, හෝ URL සෘජුවම ඇතුළත් කිරීමට සහ පාලනය කිරීමට පහත බොත්තම භාවිතා කරන්න.
+              PayHere Integrations Checkout API හරහා ස්වයංක්‍රීය පැකේජ ගෙවීම් සහ Webhook MD5 Signature අනුමැතිය පාලනය කිරීමට පහත බොත්තම භාවිතා කරන්න.
             </p>
             <div className="flex flex-wrap gap-2.5">
               {onNavigateToPayHereLinks && (
@@ -1410,7 +1467,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                   className="px-4 py-2.5 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <CreditCard className="w-4 h-4 text-amber-300" />
-                  <span>PayHere Payment Links කළමනාකරණයට යන්න</span>
+                  <span>PayHere Integrations &amp; Webhook කළමනාකරණයට යන්න</span>
                 </button>
               )}
               <a

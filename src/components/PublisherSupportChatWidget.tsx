@@ -60,6 +60,7 @@ export const PublisherSupportChatWidget: React.FC = () => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const isOpenRef = useRef(isOpen);
   const prevUnreadRef = useRef<number>(0);
+  const chatSnapshotFingerprintRef = useRef<string>('');
   const openingInFlightRef = useRef<Promise<{ sessionId: string; chatToken: string } | null> | null>(
     null
   );
@@ -253,8 +254,15 @@ export const PublisherSupportChatWidget: React.FC = () => {
         }
         prevUnreadRef.current = nextUnread;
 
-        setSession(res.session);
-        setMessages(Array.isArray(res.messages) ? res.messages : []);
+        const nextFingerprint = JSON.stringify({
+          s: res.session,
+          m: Array.isArray(res.messages) ? res.messages : [],
+        });
+        if (nextFingerprint !== chatSnapshotFingerprintRef.current) {
+          chatSnapshotFingerprintRef.current = nextFingerprint;
+          setSession(res.session);
+          setMessages(Array.isArray(res.messages) ? res.messages : []);
+        }
 
         if (isOpenRef.current && nextUnread > 0) {
           void markAsRead(res.session.id, tok);
