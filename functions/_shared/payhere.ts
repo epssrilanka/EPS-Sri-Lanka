@@ -1,6 +1,7 @@
 export interface PayHereEnv {
   PAYHERE_MERCHANT_ID?: string;
   PAYHERE_MERCHANT_SECRET?: string;
+  PAYHERE_WWW_MERCHANT_SECRET?: string;
   PAYHERE_APP_ID?: string;
   PAYHERE_APP_SECRET?: string;
   PAYHERE_ENV?: string;
@@ -635,19 +636,23 @@ export async function processPayHereNotification(
     };
   }
 
-  const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET');
+  const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET').replace(/\s+/g, '');
+  const wwwMerchantSecret = getPayHereEnvValue(env, 'PAYHERE_WWW_MERCHANT_SECRET').replace(/\s+/g, '');
+  const candidateSecrets = [merchantSecret, wwwMerchantSecret].filter(Boolean);
   let md5sigVerified = false;
 
-  if (merchantSecret) {
-    md5sigVerified = verifyPayHereMd5Sig({
-      merchantId: payload.merchant_id,
-      orderId: payload.order_id,
-      payhereAmount: payload.payhere_amount,
-      payhereCurrency: payload.payhere_currency,
-      statusCode: payload.status_code,
-      md5sig: payload.md5sig,
-      merchantSecret,
-    });
+  if (candidateSecrets.length > 0) {
+    md5sigVerified = candidateSecrets.some((sec) =>
+      verifyPayHereMd5Sig({
+        merchantId: payload.merchant_id,
+        orderId: payload.order_id,
+        payhereAmount: payload.payhere_amount,
+        payhereCurrency: payload.payhere_currency,
+        statusCode: payload.status_code,
+        md5sig: payload.md5sig,
+        merchantSecret: sec,
+      })
+    );
 
     if (!md5sigVerified) {
       return {
@@ -1250,10 +1255,14 @@ export async function createPayHereCheckoutSession(
     currentHost = new URL(resolvedOrigin).hostname.toLowerCase();
   } catch {}
 
+  const wwwMerchantSecret = getPayHereEnvValue(env, 'PAYHERE_WWW_MERCHANT_SECRET').replace(/\s+/g, '');
   const envMode =
     getPayHereEnvValue(env, 'PAYHERE_ENV').toLowerCase() === 'sandbox' ? 'sandbox' : 'live';
-  const domainAuthorized = envMode === 'sandbox' || allowedHosts.has(currentHost);
   const isWwwMismatch = envMode === 'live' && currentHost === `www.${registeredDomain}`;
+  const effectiveSecret =
+    isWwwMismatch && wwwMerchantSecret ? wwwMerchantSecret : merchantSecret;
+  const domainAuthorized =
+    envMode === 'sandbox' || allowedHosts.has(currentHost) || (isWwwMismatch && Boolean(wwwMerchantSecret));
 
   if (!['silver', 'gold', 'premium', 'video_course'].includes(packageTier) || !whatsapp) {
     return {
@@ -1311,7 +1320,7 @@ export async function createPayHereCheckoutSession(
   const amountFormatted = finalAmount.toFixed(2);
   const orderId = str('orderId') || `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
   const currency = 'LKR';
-  const secretHash = md5Hex(merchantSecret).toUpperCase();
+  const secretHash = md5Hex(effectiveSecret).toUpperCase();
   const hash = md5Hex(merchantId + orderId + amountFormatted + currency + secretHash).toUpperCase();
 
   // Register intent on Supabase before redirecting student (with REST fallback)

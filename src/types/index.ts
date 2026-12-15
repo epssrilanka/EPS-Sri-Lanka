@@ -850,3 +850,8 @@ export interface LecturerDashboardPayload {
   notifications: LecturerNotification[];
 }
 
+export interface PaymentMethodsVisibility {
+  payhere: boolean;
+  bank: boolean;
+  qr: boolean;
+}

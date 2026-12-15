@@ -1868,6 +1868,34 @@ export async function handleGatewayBootstrap(
       )
     : [];
 
+  const visibilityStoreRow = notifRows.find(
+    (r) => String(r.id || '') === 'eps_payment_methods_visibility_store'
+  );
+  let paymentMethodsVisibility: { payhere: boolean; bank: boolean; qr: boolean } = {
+    payhere: true,
+    bank: true,
+    qr: true,
+  };
+  if (visibilityStoreRow && typeof visibilityStoreRow.message === 'string') {
+    try {
+      const parsedVis = JSON.parse(visibilityStoreRow.message) as Partial<{
+        payhere: boolean;
+        bank: boolean;
+        qr: boolean;
+      }>;
+      if (parsedVis && typeof parsedVis === 'object') {
+        const candidate = {
+          payhere: parsedVis.payhere !== false,
+          bank: parsedVis.bank !== false,
+          qr: parsedVis.qr !== false,
+        };
+        if (candidate.payhere || candidate.bank || candidate.qr) {
+          paymentMethodsVisibility = candidate;
+        }
+      }
+    } catch {}
+  }
+
   return {
     status: 200,
     body: {
@@ -1922,6 +1950,7 @@ export async function handleGatewayBootstrap(
         bankSettings: Array.isArray(bankRes.data) ? bankRes.data[0] || null : null,
         bankAccounts: bankAccountsRes.data || [],
         paymentQrMethods: qrMethodsRes.data || [],
+        paymentMethodsVisibility,
         payherePaymentLinks: payhereLinksRes.data || [],
         legalPolicies: legalTableRes.data || [],
         reviews: scopedReviews,
@@ -5487,6 +5516,44 @@ export async function handleGatewayAction(
         },
       });
       return { status: 200, body: { ok: storeRes.ok, error: storeRes.error } };
+    }
+
+    case 'admin_save_payment_methods_visibility': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const raw = (payload.visibility && typeof payload.visibility === 'object'
+        ? payload.visibility
+        : {}) as Partial<{ payhere: boolean; bank: boolean; qr: boolean }>;
+      const nextVis = {
+        payhere: raw.payhere !== false,
+        bank: raw.bank !== false,
+        qr: raw.qr !== false,
+      };
+      if (!nextVis.payhere && !nextVis.bank && !nextVis.qr) {
+        return {
+          status: 400,
+          body: { ok: false, error: 'අවම වශයෙන් එක් ගෙවීම් ක්‍රමයක්වත් සක්‍රියව තිබිය යුතුය.' },
+        };
+      }
+      const res = await sbRest(env, 'notification_ads', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: {
+          id: 'eps_payment_methods_visibility_store',
+          title: 'EPS Payment Methods Visibility Store',
+          message: JSON.stringify(nextVis),
+          image_url: null,
+          action_text: null,
+          action_url: null,
+          target_placement: 'home',
+          type: 'info',
+          is_active: false,
+        },
+      });
+      return {
+        status: 200,
+        body: { ok: res.ok, visibility: nextVis, error: res.error },
+      };
     }
 
     case 'admin_upsert_payhere_link': {

@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { CheckoutPackageSelection, PromoCodeValidation, VIDEO_COURSE_PRICES } from '../types';
 import {
-  AlertTriangle,
   ArrowRight,
   Building,
   CheckCircle2,
@@ -42,6 +41,7 @@ export const PackagePurchaseModal: React.FC = () => {
     bankSettings,
     bankAccounts,
     paymentQrMethods,
+    paymentMethodsVisibility,
     packages,
     currentUser,
     login,
@@ -78,8 +78,17 @@ export const PackagePurchaseModal: React.FC = () => {
   const [isApplyingPromo, setIsApplyingPromo] = useState(false);
   const [promoError, setPromoError] = useState('');
 
-  // Payment Fields (Shared)
-  const [paymentMethod, setPaymentMethod] = useState<'bank' | 'qr' | 'payhere'>('bank');
+  // Payment Fields (Shared) — Card Payment (PayHere) is default when enabled
+  const availablePaymentMethods: Array<'payhere' | 'bank' | 'qr'> = [];
+  if (paymentMethodsVisibility.payhere) availablePaymentMethods.push('payhere');
+  if (paymentMethodsVisibility.bank) availablePaymentMethods.push('bank');
+  if (paymentMethodsVisibility.qr) availablePaymentMethods.push('qr');
+  const defaultVisibleMethod: 'payhere' | 'bank' | 'qr' =
+    availablePaymentMethods[0] || 'payhere';
+
+  const [paymentMethod, setPaymentMethod] = useState<'bank' | 'qr' | 'payhere'>(
+    defaultVisibleMethod
+  );
   const [transactionId, setTransactionId] = useState('');
   const [slipFile, setSlipFile] = useState<string | null>(null);
   const [slipRawFile, setSlipRawFile] = useState<File | null>(null);
@@ -88,14 +97,15 @@ export const PackagePurchaseModal: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isPreparingPayHere, setIsPreparingPayHere] = useState(false);
   const [payhereCheckoutError, setPayhereCheckoutError] = useState('');
-  const [payhereDomainWarning, setPayhereDomainWarning] = useState<{
-    currentHost: string;
-    registeredDomain: string;
-    liveSiteUrl: string;
-    isWwwMismatch: boolean;
-  } | null>(null);
   const [showManualPayHereForm, setShowManualPayHereForm] = useState(false);
   const [copiedBankId, setCopiedBankId] = useState<string | null>(null);
+
+  // Ensure selected paymentMethod always matches Admin visibility toggles (Card Payment default)
+  useEffect(() => {
+    if (!paymentMethodsVisibility[paymentMethod]) {
+      setPaymentMethod(defaultVisibleMethod);
+    }
+  }, [paymentMethodsVisibility, paymentMethod, defaultVisibleMethod]);
 
   // Reset transient confirmation states when modal opens & auto-apply ?promo= affiliate link param
   useEffect(() => {
@@ -108,7 +118,7 @@ export const PackagePurchaseModal: React.FC = () => {
       setShowManualPayHereForm(false);
       setIsPreparingPayHere(false);
       setPayhereCheckoutError('');
-      setPayhereDomainWarning(null);
+      setPaymentMethod(defaultVisibleMethod);
       try {
         const qp = new URLSearchParams(window.location.search).get('promo');
         const cleanedCode = qp ? qp.trim().toUpperCase() : '';
@@ -239,7 +249,6 @@ export const PackagePurchaseModal: React.FC = () => {
 
   const handlePackageSwitch = (tier: CheckoutPackageSelection) => {
     setSelectedCheckoutPackage(tier);
-    setPayhereDomainWarning(null);
     setPayhereCheckoutError('');
     if (appliedPromo?.valid && appliedPromo.promoCode) {
       void handleApplyPromoCode(appliedPromo.promoCode, tier);
@@ -286,12 +295,9 @@ export const PackagePurchaseModal: React.FC = () => {
     }));
   const displayQrMethods = activeStandaloneQrs.length > 0 ? activeStandaloneQrs : legacyQrItems;
 
-  const handleStartPayHereIntegrationsCheckout = async (forceSubmit = false) => {
+  const handleStartPayHereIntegrationsCheckout = async () => {
     if (isPreparingPayHere) return;
     setPayhereCheckoutError('');
-    if (forceSubmit) {
-      setPayhereDomainWarning(null);
-    }
 
     const effectiveName = isLoggedInStudent ? currentUser.name : fullName.trim();
     const effectiveWhatsapp = isLoggedInStudent ? currentUser.whatsapp : whatsapp.trim();
@@ -330,12 +336,6 @@ export const PackagePurchaseModal: React.FC = () => {
         ok?: boolean;
         mode?: string;
         configured?: boolean;
-        environment?: string;
-        currentHost?: string;
-        registeredDomain?: string;
-        domainAuthorized?: boolean;
-        isWwwMismatch?: boolean;
-        liveSiteUrl?: string;
         checkoutUrl?: string;
         orderId?: string;
         finalAmount?: number;
@@ -349,7 +349,7 @@ export const PackagePurchaseModal: React.FC = () => {
       if (!sessionRes.ok || !sessionData.ok) {
         setIsPreparingPayHere(false);
         setPayhereCheckoutError(
-          sessionData.error || 'PayHere Checkout ආරම්භ කිරීමට නොහැකි විය. කරුණාකර නැවත උත්සාහ කරන්න.'
+          sessionData.error || 'Card Payment ආරම්භ කිරීමට නොහැකි විය. කරුණාකර නැවත උත්සාහ කරන්න.'
         );
         return;
       }
@@ -361,22 +361,8 @@ export const PackagePurchaseModal: React.FC = () => {
       ) {
         setIsPreparingPayHere(false);
         setPayhereCheckoutError(
-          'PayHere Integrations (Merchant ID & Merchant Secret) සේවාදායකයේ (Server Secrets) තවම සකසා නොමැත. එතෙක් Bank Transfer හෝ LankaQR මගින් ගෙවීම් සිදු කළ හැක.'
+          'Card Payment (PayHere Merchant ID & Merchant Secret) සේවාදායකයේ (Server Secrets) තවම සකසා නොමැත.'
         );
-        return;
-      }
-
-      if (sessionData.domainAuthorized === false && !forceSubmit) {
-        setIsPreparingPayHere(false);
-        const regDomain = sessionData.registeredDomain || 'epssrilanka.lk';
-        setPayhereDomainWarning({
-          currentHost: sessionData.currentHost || window.location.hostname,
-          registeredDomain: regDomain,
-          liveSiteUrl:
-            sessionData.liveSiteUrl ||
-            `https://${regDomain}/?checkout=${encodeURIComponent(selectedCheckoutPackage)}`,
-          isWwwMismatch: Boolean(sessionData.isWwwMismatch),
-        });
         return;
       }
 
@@ -715,50 +701,64 @@ export const PackagePurchaseModal: React.FC = () => {
 
   const renderPaymentDetailsAndSlipForm = (showBackToStep2: boolean) => (
     <>
-      {/* Payment Method Switcher */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-bold">
-        <button
-          type="button"
-          onClick={() => setPaymentMethod('bank')}
-          className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
-            paymentMethod === 'bank'
-              ? 'border-[#092B63] bg-blue-50/70 text-[#092B63] ring-2 ring-[#092B63]/20'
-              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <Building className="w-4 h-4 shrink-0" />
-          <span>Bank Transfer</span>
-        </button>
+      {/* Payment Method Switcher — Filtered strictly by Admin DB Visibility Settings (Card Payment Default) */}
+      <div
+        className={`grid gap-2.5 text-xs font-bold ${
+          availablePaymentMethods.length === 1
+            ? 'grid-cols-1'
+            : availablePaymentMethods.length === 2
+            ? 'grid-cols-1 sm:grid-cols-2'
+            : 'grid-cols-1 sm:grid-cols-3'
+        }`}
+      >
+        {paymentMethodsVisibility.payhere && (
+          <button
+            type="button"
+            onClick={() => setPaymentMethod('payhere')}
+            className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              paymentMethod === 'payhere'
+                ? 'border-indigo-700 bg-indigo-50/80 text-indigo-900 ring-2 ring-indigo-700/20'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <CreditCard className="w-4 h-4 shrink-0" />
+            <span>Card Payment</span>
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => setPaymentMethod('qr')}
-          className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
-            paymentMethod === 'qr'
-              ? 'border-emerald-700 bg-emerald-50/70 text-emerald-800 ring-2 ring-emerald-700/20'
-              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <QrCode className="w-4 h-4 shrink-0" />
-          <span>LankaQR</span>
-        </button>
+        {paymentMethodsVisibility.bank && (
+          <button
+            type="button"
+            onClick={() => setPaymentMethod('bank')}
+            className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              paymentMethod === 'bank'
+                ? 'border-[#092B63] bg-blue-50/70 text-[#092B63] ring-2 ring-[#092B63]/20'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <Building className="w-4 h-4 shrink-0" />
+            <span>Bank Transfer</span>
+          </button>
+        )}
 
-        <button
-          type="button"
-          onClick={() => setPaymentMethod('payhere')}
-          className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
-            paymentMethod === 'payhere'
-              ? 'border-indigo-700 bg-indigo-50/70 text-indigo-800 ring-2 ring-indigo-700/20'
-              : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-          }`}
-        >
-          <CreditCard className="w-4 h-4 shrink-0" />
-          <span>PayHere Online</span>
-        </button>
+        {paymentMethodsVisibility.qr && (
+          <button
+            type="button"
+            onClick={() => setPaymentMethod('qr')}
+            className={`py-3 px-3 rounded-xl border flex items-center justify-center gap-2 transition-all cursor-pointer ${
+              paymentMethod === 'qr'
+                ? 'border-emerald-700 bg-emerald-50/70 text-emerald-800 ring-2 ring-emerald-700/20'
+                : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <QrCode className="w-4 h-4 shrink-0" />
+            <span>LankaQR</span>
+          </button>
+        )}
       </div>
 
       {/* Bank Details Display (Single or Multiple Bank Accounts) */}
-      {paymentMethod === 'bank' && (
+      {paymentMethod === 'bank' && paymentMethodsVisibility.bank && (
         <div className="space-y-3 text-xs">
           {displayBanks.length === 0 ? (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-slate-500">
@@ -825,11 +825,11 @@ export const PackagePurchaseModal: React.FC = () => {
       )}
 
       {/* QR Code Display (Separate PNG QR Payment Method) */}
-      {paymentMethod === 'qr' && (
+      {paymentMethod === 'qr' && paymentMethodsVisibility.qr && (
         <div className="space-y-3 text-xs">
           {displayQrMethods.length === 0 ? (
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 text-center text-slate-500">
-              දැනට QR කේතයක් Upload කර නොමැත. කරුණාකර Bank Transfer තෝරන්න.
+              දැනට QR කේතයක් Upload කර නොමැත.
             </div>
           ) : (
             <div className={`grid gap-3 ${displayQrMethods.length > 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'}`}>
@@ -873,26 +873,28 @@ export const PackagePurchaseModal: React.FC = () => {
       )}
 
       {/* Bank & QR Discounted Amount Reminder */}
-      {(paymentMethod === 'bank' || paymentMethod === 'qr') && hasActivePromo && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
-          <span className="font-bold text-emerald-900">
-            Promo ({appliedPromo?.promoCode}) වට්ටම අඩු කළ පසු ගෙවිය යුතු මුදල:
-          </span>
-          <span className="text-base font-black text-emerald-900 tabular-nums">
-            රු. {finalPayablePrice.toLocaleString()}
-          </span>
-        </div>
-      )}
+      {((paymentMethod === 'bank' && paymentMethodsVisibility.bank) ||
+        (paymentMethod === 'qr' && paymentMethodsVisibility.qr)) &&
+        hasActivePromo && (
+          <div className="bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-emerald-900">
+              Promo ({appliedPromo?.promoCode}) වට්ටම අඩු කළ පසු ගෙවිය යුතු මුදල:
+            </span>
+            <span className="text-base font-black text-emerald-900 tabular-nums">
+              රු. {finalPayablePrice.toLocaleString()}
+            </span>
+          </div>
+        )}
 
-      {/* PayHere Integrations Direct Card/Wallet Checkout */}
-      {paymentMethod === 'payhere' && (
+      {/* Card Payment (PayHere Direct Checkout) */}
+      {paymentMethod === 'payhere' && paymentMethodsVisibility.payhere && (
         <div className="space-y-3 text-xs">
-          <div className="bg-gradient-to-br from-indigo-50/90 via-blue-50/60 to-white border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+          <div className="bg-gradient-to-br from-indigo-50/90 via-blue-50/60 to-white border-2 border-indigo-200 rounded-2xl p-4 sm:p-5 space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700 flex flex-wrap items-center gap-1.5">
                   <ShieldCheck className="w-3.5 h-3.5 text-indigo-700" />
-                  <span>PayHere Integrations · Secure Gateway</span>
+                  <span>Card Payment · Visa &amp; Mastercard</span>
                 </div>
                 <h5 className="font-black text-sm sm:text-base text-slate-900">
                   {currentPkgInfo.name}
@@ -911,138 +913,109 @@ export const PackagePurchaseModal: React.FC = () => {
                   රු. {finalPayablePrice.toLocaleString()}
                 </div>
                 <div className="text-[10px] font-bold text-indigo-700">
-                  ස්වයංක්‍රීයව ගණනය කළ නිවැරදි මුදල
+                  නිවැරදි පැකේජ ගාස්තුව
                 </div>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-600 bg-white/80 border border-indigo-100 rounded-xl px-3 py-2">
-              <span>සහය දක්වන ගෙවීම් ක්‍රම:</span>
-              <span className="text-indigo-900">Visa</span>
-              <span>·</span>
-              <span className="text-indigo-900">MasterCard</span>
-              <span>·</span>
-              <span className="text-indigo-900">Amex</span>
-              <span>·</span>
-              <span className="text-indigo-900">FriMi</span>
-              <span>·</span>
-              <span className="text-indigo-900">Genie</span>
-              <span>·</span>
-              <span className="text-indigo-900">iPay</span>
-              <span>·</span>
-              <span className="text-indigo-900">ComBank Q+</span>
-              <span>·</span>
-              <span className="text-indigo-900">Google Pay</span>
-            </div>
-
-            {payhereDomainWarning && (
-              <div className="bg-amber-50 border-2 border-amber-300 rounded-xl p-3.5 text-[11px] text-amber-950 space-y-2.5">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="font-extrabold text-xs text-amber-950">
-                      PayHere Live Gateway ආරක්ෂක දැනුම්දීම (PH-0013 වැළැක්වීම)
-                    </p>
-                    <p className="leading-relaxed">
-                      {payhereDomainWarning.isWwwMismatch ? (
-                        <>
-                          PayHere Portal හි ලියාපදිංචි කර ඇත්තේ{' '}
-                          <code className="font-mono font-bold bg-white/80 px-1 rounded">
-                            {payhereDomainWarning.registeredDomain}
-                          </code>{' '}
-                          නමුත් ඔබ දැනට සිටින්නේ{' '}
-                          <code className="font-mono font-bold bg-white/80 px-1 rounded">
-                            {payhereDomainWarning.currentHost}
-                          </code>{' '}
-                          මතය. PayHere මගින් <strong>PH-0013 (Unauthorized payment request)</strong> දෝෂය ලැබීම වැළැක්වීමට ප්‍රධාන Domain එක වෙත යන්න.
-                        </>
-                      ) : (
-                        <>
-                          PayHere Live Mode අනුමත කර ඇත්තේ{' '}
-                          <code className="font-mono font-bold bg-white/80 px-1 rounded">
-                            {payhereDomainWarning.registeredDomain}
-                          </code>{' '}
-                          Domain එක සඳහා පමණි. ඔබ දැනට සිටින Preview / Staging Domain එක (
-                          <code className="font-mono font-bold bg-white/80 px-1 rounded break-all">
-                            {payhereDomainWarning.currentHost}
-                          </code>
-                          ) PayHere මගින් <strong>Unauthorized payment request / PH-0013</strong> ලෙස ප්‍රතික්ෂේප කෙරේ.
-                        </>
-                      )}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                  <a
-                    href={payhereDomainWarning.liveSiteUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-extrabold text-[11px] shadow-xs"
-                  >
-                    <span>{payhereDomainWarning.registeredDomain} වෙතින් ගෙවන්න</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => void handleStartPayHereIntegrationsCheckout(true)}
-                    className="px-3 py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-bold text-[11px] cursor-pointer"
-                  >
-                    Force Submit (දැනටමත් Add කර ඇත්නම්)
-                  </button>
-                </div>
-              </div>
-            )}
 
             {payhereCheckoutError && (
               <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-[11px] text-amber-950 space-y-2">
                 <p className="font-bold leading-relaxed">{payhereCheckoutError}</p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('bank')}
-                    className="px-3 py-1.5 rounded-lg bg-[#092B63] text-white font-bold cursor-pointer"
-                  >
-                    Bank Transfer තෝරන්න
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('qr')}
-                    className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer"
-                  >
-                    LankaQR තෝරන්න
-                  </button>
-                </div>
+                {(paymentMethodsVisibility.bank || paymentMethodsVisibility.qr) && (
+                  <div className="flex flex-wrap gap-2">
+                    {paymentMethodsVisibility.bank && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMethod('bank')}
+                        className="px-3 py-1.5 rounded-lg bg-[#092B63] text-white font-bold cursor-pointer"
+                      >
+                        Bank Transfer තෝරන්න
+                      </button>
+                    )}
+                    {paymentMethodsVisibility.qr && (
+                      <button
+                        type="button"
+                        onClick={() => setPaymentMethod('qr')}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-700 text-white font-bold cursor-pointer"
+                      >
+                        LankaQR තෝරන්න
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
             <button
               type="button"
               disabled={isPreparingPayHere}
-              onClick={() => void handleStartPayHereIntegrationsCheckout(false)}
-              className="w-full py-3.5 px-4 rounded-xl bg-indigo-700 hover:bg-indigo-800 disabled:opacity-65 text-white font-extrabold text-xs sm:text-sm flex items-center justify-center gap-2 shadow-sm transition-colors cursor-pointer"
+              onClick={() => void handleStartPayHereIntegrationsCheckout()}
+              className="w-full py-3.5 px-4 rounded-xl bg-[#092B63] hover:bg-[#133F8A] disabled:opacity-65 text-white font-extrabold text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2.5 shadow-sm transition-colors cursor-pointer"
             >
-              {isPreparingPayHere ? (
-                <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
-              ) : (
-                <CreditCard className="w-4 h-4 text-amber-300" />
-              )}
-              <span>
-                {isPreparingPayHere
-                  ? 'PayHere ආරක්ෂිත පද්ධතියට සම්බන්ධ වෙමින්...'
-                  : `PayHere හරහා දැන් ගෙවන්න (රු. ${finalPayablePrice.toLocaleString()})`}
-              </span>
-              <ExternalLink className="w-3.5 h-3.5 opacity-85" />
-            </button>
-          </div>
+              <div className="flex items-center gap-2.5">
+                {isPreparingPayHere ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-300 shrink-0" />
+                ) : (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white text-[#1A4DFF] font-black text-[11px] tracking-tight shadow-2xs shrink-0">
+                    Pay<span className="text-[#FF8A00]">Here</span>
+                  </span>
+                )}
+                <span className="font-black tracking-tight">
+                  {isPreparingPayHere
+                    ? 'PayHere ගෙවීම් පිටුව විවෘත වෙමින්...'
+                    : `Card Payment · රු. ${finalPayablePrice.toLocaleString()}`}
+                </span>
+              </div>
 
-          <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 text-[11px] text-slate-800 leading-relaxed space-y-1">
-            <p className="font-extrabold flex items-center gap-1.5 text-[#092B63]">
-              <ShieldCheck className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
-              <span>Webhook Signature මගින් ක්ෂණික පැකේජ සක්‍රිය කිරීම:</span>
-            </p>
-            <p>
-              ඔබ තෝරාගත් <strong>{currentPkgInfo.name}</strong> සඳහා නිවැරදි මුදල වන <strong>රු. {finalPayablePrice.toLocaleString()}</strong> පමණක් PayHere හරහා අය කෙරේ. ගෙවීම සාර්ථක වූ සැණින් Webhook Signature එක Admin වෙත යොමු වන අතර Admin එය Accept කළ ක්ෂණිකව ඔබගේ පැකේජය ස්වයංක්‍රීයව සක්‍රිය වේ.
-            </p>
+              <div className="flex items-center gap-1.5 ml-auto">
+                {/* VISA Logo Badge */}
+                <span className="inline-flex items-center justify-center bg-white rounded px-1.5 py-0.5 shadow-2xs" aria-label="Visa">
+                  <svg viewBox="0 0 48 16" className="h-3.5 w-auto" role="img" aria-hidden="true">
+                    <text x="1" y="13" fill="#1A1F71" fontFamily="Arial, sans-serif" fontWeight="900" fontStyle="italic" fontSize="14" letterSpacing="-0.5">
+                      VISA
+                    </text>
+                  </svg>
+                </span>
+                {/* Mastercard Logo Badge */}
+                <span className="inline-flex items-center justify-center bg-white rounded px-1.5 py-0.5 shadow-2xs" aria-label="Mastercard">
+                  <svg viewBox="0 0 36 22" className="h-3.5 w-auto" role="img" aria-hidden="true">
+                    <circle cx="13" cy="11" r="8" fill="#EB001B" />
+                    <circle cx="23" cy="11" r="8" fill="#F79E1B" fillOpacity="0.9" />
+                  </svg>
+                </span>
+                <ExternalLink className="w-3.5 h-3.5 opacity-85 ml-0.5" />
+              </div>
+            </button>
+
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white/90 border border-indigo-100 rounded-xl px-3.5 py-2.5">
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-600">
+                <span>සහය දක්වන ගෙවීම් ක්‍රම:</span>
+                <span className="text-indigo-900">Visa</span>
+                <span>·</span>
+                <span className="text-indigo-900">MasterCard</span>
+                <span>·</span>
+                <span className="text-indigo-900">Amex</span>
+                <span>·</span>
+                <span className="text-indigo-900">FriMi</span>
+                <span>·</span>
+                <span className="text-indigo-900">Genie</span>
+                <span>·</span>
+                <span className="text-indigo-900">Google Pay</span>
+              </div>
+              <a
+                href="https://www.payhere.lk"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="shrink-0 block rounded-lg overflow-hidden shadow-2xs"
+              >
+                <img
+                  src="https://www.payhere.lk/downloads/images/payhere_square_banner_dark.png"
+                  alt="PayHere"
+                  width={150}
+                  className="h-auto block"
+                />
+              </a>
+            </div>
           </div>
         </div>
       )}

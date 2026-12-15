@@ -8,6 +8,7 @@ import {
   PackageTier,
   PayHereNotificationRecord,
   PayHerePaymentLink,
+  PaymentMethodsVisibility,
   PaymentOrder,
   PaymentQrMethod,
   PromoCodeValidation,
@@ -194,6 +195,8 @@ interface AppContextType {
   addPaymentQrMethod: (qr: Omit<PaymentQrMethod, 'id' | 'createdAt'>) => Promise<boolean>;
   updatePaymentQrMethod: (id: string, updates: Partial<PaymentQrMethod>) => Promise<boolean>;
   deletePaymentQrMethod: (id: string) => Promise<boolean>;
+  paymentMethodsVisibility: PaymentMethodsVisibility;
+  updatePaymentMethodsVisibility: (next: PaymentMethodsVisibility) => Promise<boolean>;
 
   // PayHere Payment Links (100% Admin-Locked in Supabase DB)
   payherePaymentLinks: PayHerePaymentLink[];
@@ -1870,6 +1873,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     paymentQrMethodsRef.current = paymentQrMethods;
   }, [paymentQrMethods]);
 
+  const [paymentMethodsVisibility, setPaymentMethodsVisibility] = useState<PaymentMethodsVisibility>({
+    payhere: true,
+    bank: true,
+    qr: true,
+  });
+  const paymentMethodsVisibilityRef = useRef<PaymentMethodsVisibility>(paymentMethodsVisibility);
+  useEffect(() => {
+    paymentMethodsVisibilityRef.current = paymentMethodsVisibility;
+  }, [paymentMethodsVisibility]);
+
   const [payherePaymentLinks, setPayherePaymentLinks] = useState<PayHerePaymentLink[]>(LIVE_PAYHERE_PAYMENT_LINKS);
   const payherePaymentLinksRef = useRef<PayHerePaymentLink[]>(payherePaymentLinks);
   useEffect(() => {
@@ -2323,6 +2336,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       const notifRows = Array.isArray(data.notificationAds) ? data.notificationAds : [];
 
+      if (data.paymentMethodsVisibility && typeof data.paymentMethodsVisibility === 'object') {
+        const v = data.paymentMethodsVisibility as Partial<PaymentMethodsVisibility>;
+        const nextVis: PaymentMethodsVisibility = {
+          payhere: v.payhere !== false,
+          bank: v.bank !== false,
+          qr: v.qr !== false,
+        };
+        if (nextVis.payhere || nextVis.bank || nextVis.qr) {
+          commitIfChanged('paymentMethodsVisibility', nextVis, setPaymentMethodsVisibility);
+        }
+      } else {
+        const visRow = notifRows.find(
+          (r: any) => r.id === 'eps_payment_methods_visibility_store'
+        );
+        if (visRow && typeof visRow.message === 'string') {
+          try {
+            const parsed = JSON.parse(visRow.message) as Partial<PaymentMethodsVisibility>;
+            const nextVis: PaymentMethodsVisibility = {
+              payhere: parsed?.payhere !== false,
+              bank: parsed?.bank !== false,
+              qr: parsed?.qr !== false,
+            };
+            if (nextVis.payhere || nextVis.bank || nextVis.qr) {
+              commitIfChanged('paymentMethodsVisibility', nextVis, setPaymentMethodsVisibility);
+            }
+          } catch {}
+        }
+      }
+
       if (data.bankSettings) {
         const mappedBank = mapBankFromDb(data.bankSettings);
         commitIfChanged('bankSettings', mappedBank, setBankSettings);
@@ -2583,6 +2625,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               r.id === 'dict_trending_counts' ||
               r.id === 'eps_bank_accounts_store' ||
               r.id === 'eps_payment_qr_store' ||
+              r.id === 'eps_payment_methods_visibility_store' ||
               r.id === 'eps_payhere_links_store' ||
               r.id === 'eps_legal_policies_store' ||
               r.id === STUDENT_REVIEWS_META_RECORD_ID ||
@@ -5178,6 +5221,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
     setNotification('QR ගෙවීම් ක්‍රමය ඩේටාබේස් එකෙන් ඉවත් කරන ලදී.');
+    return true;
+  };
+
+  const updatePaymentMethodsVisibility = async (
+    next: PaymentMethodsVisibility
+  ): Promise<boolean> => {
+    const normalized: PaymentMethodsVisibility = {
+      payhere: Boolean(next.payhere),
+      bank: Boolean(next.bank),
+      qr: Boolean(next.qr),
+    };
+    if (!normalized.payhere && !normalized.bank && !normalized.qr) {
+      setNotification('අවම වශයෙන් එක් ගෙවීම් ක්‍රමයක්වත් සක්‍රියව තිබිය යුතුය.');
+      return false;
+    }
+    const prev = paymentMethodsVisibilityRef.current;
+    paymentMethodsVisibilityRef.current = normalized;
+    setPaymentMethodsVisibility(normalized);
+    syncFingerprintsRef.current['paymentMethodsVisibility'] = JSON.stringify(normalized);
+    const res = await callGateway<{ visibility?: PaymentMethodsVisibility }>(
+      'admin_save_payment_methods_visibility',
+      { visibility: normalized }
+    );
+    if (!res.ok) {
+      paymentMethodsVisibilityRef.current = prev;
+      setPaymentMethodsVisibility(prev);
+      syncFingerprintsRef.current['paymentMethodsVisibility'] = JSON.stringify(prev);
+      setNotification(
+        `ගෙවීම් ක්‍රම සැකසුම් ඩේටාබේස් යාවත්කාලීන දෝෂය: ${res.error || 'Error'}`
+      );
+      return false;
+    }
+    setNotification('ගෙවීම් ක්‍රම පෙන්වීම/සැඟවීම ඩේටාබේස් එකේ සුරැකුණි.');
     return true;
   };
 
@@ -8170,6 +8246,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addPaymentQrMethod,
         updatePaymentQrMethod,
         deletePaymentQrMethod,
+        paymentMethodsVisibility,
+        updatePaymentMethodsVisibility,
         payherePaymentLinks,
         payhereNotifications,
         payhereSecurityActive,

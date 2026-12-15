@@ -1642,6 +1642,7 @@ async function createApp() {
     const payhereEnv = {
       PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
       PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+      PAYHERE_WWW_MERCHANT_SECRET: process.env.PAYHERE_WWW_MERCHANT_SECRET,
       PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
       PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
       PAYHERE_ENV: process.env.PAYHERE_ENV,
@@ -1743,6 +1744,7 @@ async function createApp() {
           {
             PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
             PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+            PAYHERE_WWW_MERCHANT_SECRET: process.env.PAYHERE_WWW_MERCHANT_SECRET,
             PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
             PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
             PAYHERE_ENV: process.env.PAYHERE_ENV,

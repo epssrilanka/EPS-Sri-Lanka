@@ -79,6 +79,7 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     currentUser,
     bankAccounts,
     paymentQrMethods,
+    paymentMethodsVisibility,
     hasLecturerItemAccess,
     getLecturerItemAccessStatus,
     submitLecturerCourseOrder,
@@ -274,7 +275,15 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
         : target.scope === 'single_lesson'
         ? target.lesson?.payhereCode || target.lesson?.payhereUrl || ''
         : target.course?.payhereCode || target.course?.payhereUrl || '';
-    setPayMethod(rawPh ? 'payhere' : 'bank');
+    if (rawPh && paymentMethodsVisibility.payhere) {
+      setPayMethod('payhere');
+    } else if (paymentMethodsVisibility.bank) {
+      setPayMethod('bank');
+    } else if (paymentMethodsVisibility.qr) {
+      setPayMethod('qr');
+    } else {
+      setPayMethod('payhere');
+    }
   };
 
   const handleConfirmPurchase = async (e: React.FormEvent) => {
@@ -1459,44 +1468,66 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                 </div>
 
                 {/* Payment Method Switcher */}
-                <div className="grid grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={!parsedPh?.valid || !parsedPh?.normalizedUrl}
-                    onClick={() => setPayMethod('payhere')}
-                    className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                      payMethod === 'payhere'
-                        ? 'bg-[#092B63] text-white border-[#092B63]'
-                        : 'bg-white text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    <CreditCard className="w-4 h-4" />
-                    <span>PayHere Link</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPayMethod('bank')}
-                    className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
-                      payMethod === 'bank'
-                        ? 'bg-[#092B63] text-white border-[#092B63]'
-                        : 'bg-white text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    <Building className="w-4 h-4" />
-                    <span>Bank Transfer</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPayMethod('qr')}
-                    className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
-                      payMethod === 'qr'
-                        ? 'bg-[#092B63] text-white border-[#092B63]'
-                        : 'bg-white text-slate-700 border-slate-200'
-                    }`}
-                  >
-                    <QrCode className="w-4 h-4" />
-                    <span>LankaQR</span>
-                  </button>
+                <div
+                  className={`grid gap-2 ${
+                    [
+                      paymentMethodsVisibility.payhere,
+                      paymentMethodsVisibility.bank,
+                      paymentMethodsVisibility.qr,
+                    ].filter(Boolean).length === 1
+                      ? 'grid-cols-1'
+                      : [
+                          paymentMethodsVisibility.payhere,
+                          paymentMethodsVisibility.bank,
+                          paymentMethodsVisibility.qr,
+                        ].filter(Boolean).length === 2
+                      ? 'grid-cols-2'
+                      : 'grid-cols-3'
+                  }`}
+                >
+                  {paymentMethodsVisibility.payhere && (
+                    <button
+                      type="button"
+                      disabled={!parsedPh?.valid || !parsedPh?.normalizedUrl}
+                      onClick={() => setPayMethod('payhere')}
+                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                        payMethod === 'payhere'
+                          ? 'bg-[#092B63] text-white border-[#092B63]'
+                          : 'bg-white text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      <span>Card Payment</span>
+                    </button>
+                  )}
+                  {paymentMethodsVisibility.bank && (
+                    <button
+                      type="button"
+                      onClick={() => setPayMethod('bank')}
+                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
+                        payMethod === 'bank'
+                          ? 'bg-[#092B63] text-white border-[#092B63]'
+                          : 'bg-white text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <Building className="w-4 h-4" />
+                      <span>Bank Transfer</span>
+                    </button>
+                  )}
+                  {paymentMethodsVisibility.qr && (
+                    <button
+                      type="button"
+                      onClick={() => setPayMethod('qr')}
+                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
+                        payMethod === 'qr'
+                          ? 'bg-[#092B63] text-white border-[#092B63]'
+                          : 'bg-white text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <QrCode className="w-4 h-4" />
+                      <span>LankaQR</span>
+                    </button>
+                  )}
                 </div>
 
                 {payMethod === 'payhere' && parsedPh?.valid && parsedPh?.normalizedUrl && (

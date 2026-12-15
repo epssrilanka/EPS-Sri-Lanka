@@ -168,6 +168,8 @@ export const AdminPanel: React.FC = () => {
     addPaymentQrMethod,
     updatePaymentQrMethod,
     deletePaymentQrMethod,
+    paymentMethodsVisibility,
+    updatePaymentMethodsVisibility,
     payherePaymentLinks,
     payhereNotifications,
     payhereSecurityActive,
@@ -1194,6 +1196,7 @@ export const AdminPanel: React.FC = () => {
     error?: string;
   }>({ checked: false, loading: false });
   const [copiedPortalUrlKey, setCopiedPortalUrlKey] = useState<string | null>(null);
+  const [togglingPaymentMethod, setTogglingPaymentMethod] = useState<'payhere' | 'bank' | 'qr' | null>(null);
 
   // Admin DB Payment Security Unlock Modal state
   const [unlockPassword, setUnlockPassword] = useState('');
@@ -2023,6 +2026,20 @@ export const AdminPanel: React.FC = () => {
         loading: false,
         error: res.error || 'Server status check failed',
       });
+    }
+  };
+
+  const handleTogglePaymentMethodVisibility = async (methodKey: 'payhere' | 'bank' | 'qr') => {
+    if (togglingPaymentMethod) return;
+    const next = {
+      ...paymentMethodsVisibility,
+      [methodKey]: !paymentMethodsVisibility[methodKey],
+    };
+    setTogglingPaymentMethod(methodKey);
+    try {
+      await updatePaymentMethodsVisibility(next);
+    } finally {
+      setTogglingPaymentMethod(null);
     }
   };
 
@@ -5049,6 +5066,126 @@ export const AdminPanel: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {/* DATABASE-CONTROLLED PACKAGE PAYMENT METHOD VISIBILITY TOGGLES */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 sm:p-5 space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-[#092B63]" />
+                      <span>පැකේජ ගෙවීම් ක්‍රම පාලනය (Active / Hide Payment Options)</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      මෙහිදී සඟවන (Hide) ඕනෑම ගෙවීම් ක්‍රමයක් සිසුන්ගේ පැකේජ ගෙවීම් පිටුවෙන් සම්පූර්ණයෙන්ම ඉවත් වන අතර එය ඩේටාබේස් එකේ සුරැකේ.
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-black uppercase px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 self-start sm:self-center shrink-0">
+                    DB Synced · Default: Card Payment
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  {(
+                    [
+                      {
+                        key: 'payhere' as const,
+                        title: 'Card Payment (PayHere)',
+                        desc: 'Visa / Mastercard / Wallets (Default)',
+                        icon: CreditCard,
+                        activeBorder: 'border-indigo-300 bg-white',
+                        iconClass: 'bg-indigo-100 text-indigo-800',
+                      },
+                      {
+                        key: 'bank' as const,
+                        title: 'Bank Transfer',
+                        desc: 'බැංකු ගිණුම් හා Slip Upload',
+                        icon: Building,
+                        activeBorder: 'border-blue-300 bg-white',
+                        iconClass: 'bg-blue-100 text-[#092B63]',
+                      },
+                      {
+                        key: 'qr' as const,
+                        title: 'LankaQR Payment',
+                        desc: 'QR කෝඩ් ස්කෑන් ගෙවීම්',
+                        icon: QrCode,
+                        activeBorder: 'border-emerald-300 bg-white',
+                        iconClass: 'bg-emerald-100 text-emerald-800',
+                      },
+                    ]
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const isActive = paymentMethodsVisibility[item.key];
+                    const activeCount = [
+                      paymentMethodsVisibility.payhere,
+                      paymentMethodsVisibility.bank,
+                      paymentMethodsVisibility.qr,
+                    ].filter(Boolean).length;
+                    const isLastActive = isActive && activeCount <= 1;
+                    const isBusy = togglingPaymentMethod === item.key;
+
+                    return (
+                      <div
+                        key={item.key}
+                        className={`rounded-xl border p-3.5 flex items-center justify-between gap-3 transition-all ${
+                          isActive
+                            ? item.activeBorder
+                            : 'border-slate-200 bg-slate-100/80 opacity-80'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
+                              isActive ? item.iconClass : 'bg-slate-200 text-slate-500'
+                            }`}
+                          >
+                            <Icon className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-xs text-slate-900 truncate">
+                              {item.title}
+                            </div>
+                            <div className="text-[10px] text-slate-500 truncate">{item.desc}</div>
+                            <span
+                              className={`inline-block mt-1 text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                isActive
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {isActive ? 'සක්‍රියයි (Active)' : 'සඟවා ඇත (Hidden)'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={isBusy || isLastActive}
+                          onClick={() => void handleTogglePaymentMethodVisibility(item.key)}
+                          title={
+                            isLastActive
+                              ? 'අවම වශයෙන් එක් ගෙවීම් ක්‍රමයක්වත් සක්‍රියව තිබිය යුතුය'
+                              : undefined
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center gap-1 shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                            isActive
+                              ? 'bg-slate-100 hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-300'
+                              : 'bg-emerald-700 hover:bg-emerald-800 text-white'
+                          }`}
+                        >
+                          {isBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : isActive ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isActive ? 'සඟවන්න' : 'සක්‍රිය කරන්න'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* THREE SEPARATE PAYMENT METHOD OPTIONS SWITCHER */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
