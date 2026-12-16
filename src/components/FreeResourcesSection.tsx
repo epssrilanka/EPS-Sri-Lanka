@@ -97,14 +97,20 @@ export const FreeResourcesSection: React.FC = () => {
   const isHomepagePreview = activeView === 'home' && currentUser?.role !== 'student';
   const studentTier: PackageTier = currentUser?.packageTier || 'free';
 
-  // Sync jumped category when user clicks one of the 3 homepage book category thumbnails
+  // Sync jumped category when user clicks one of the 3 homepage book category thumbnails or visits /audio-pack
   useEffect(() => {
     if (isHomepagePreview || typeof window === 'undefined') return;
+    if (activeView === 'audio') {
+      setSelectedCategory('ශ්‍රව්‍ය පුහුණු (Listening & Audio)');
+      return;
+    }
     try {
       const jumpedCategory = window.sessionStorage.getItem('eps_books_category_jump');
       if (jumpedCategory) {
         setSelectedCategory(jumpedCategory);
         window.sessionStorage.removeItem('eps_books_category_jump');
+      } else if (activeView === 'books') {
+        setSelectedCategory('ALL');
       }
     } catch {}
   }, [activeView, isHomepagePreview]);

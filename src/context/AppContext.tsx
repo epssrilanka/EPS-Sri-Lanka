@@ -41,6 +41,9 @@ import {
   DailySectionActivity,
   PackageQuotaMetric,
   PackageUsageSummary,
+  BeginnerChapterStepProgress,
+  EpsServiceTabKey,
+  NoticeTargetSelection,
 } from '../types';
 import {
   extractPayIdFromUrl,
@@ -125,6 +128,37 @@ import {
   savePersistedPublisher,
   savePersistedUser,
 } from '../utils/persistentSession';
+
+export type AppViewType =
+  | 'home'
+  | 'login'
+  | 'register'
+  | 'packages'
+  | 'beginner'
+  | 'ubt_exam'
+  | 'dashboard'
+  | 'questions'
+  | 'dictionary'
+  | 'admin'
+  | 'books'
+  | 'audio'
+  | 'videos'
+  | 'checkout'
+  | 'support'
+  | 'thankyou'
+  | 'publisher'
+  | 'publisher_register'
+  | 'publisher_terms'
+  | 'publisher_privacy'
+  | 'lecturer'
+  | 'lecturer_register'
+  | 'lecturer_terms'
+  | 'lecturer_privacy'
+  | 'terms'
+  | 'privacy'
+  | 'refund'
+  | 'notices'
+  | 'eps_services';
 
 interface LoginResult {
   success: boolean;
@@ -468,6 +502,9 @@ interface AppContextType {
   // Navigation & Modals
   activeView:
     | 'home'
+    | 'login'
+    | 'register'
+    | 'packages'
     | 'beginner'
     | 'ubt_exam'
     | 'dashboard'
@@ -477,6 +514,7 @@ interface AppContextType {
     | 'books'
     | 'audio'
     | 'videos'
+    | 'checkout'
     | 'support'
     | 'thankyou'
     | 'publisher'
@@ -489,10 +527,15 @@ interface AppContextType {
     | 'lecturer_privacy'
     | 'terms'
     | 'privacy'
-    | 'refund';
+    | 'refund'
+    | 'notices'
+    | 'eps_services';
   setActiveView: (
     view:
       | 'home'
+      | 'login'
+      | 'register'
+      | 'packages'
       | 'beginner'
       | 'ubt_exam'
       | 'dashboard'
@@ -502,6 +545,7 @@ interface AppContextType {
       | 'books'
       | 'audio'
       | 'videos'
+      | 'checkout'
       | 'support'
       | 'thankyou'
       | 'publisher'
@@ -515,7 +559,16 @@ interface AppContextType {
       | 'terms'
       | 'privacy'
       | 'refund'
+      | 'notices'
+      | 'eps_services'
   ) => void;
+  selectedNoticeItem: NoticeTargetSelection | null;
+  setSelectedNoticeItem: (sel: NoticeTargetSelection | null) => void;
+  openNoticeInPage: (sel: NoticeTargetSelection) => void;
+  selectedEpsServiceTab: EpsServiceTabKey;
+  setSelectedEpsServiceTab: (tab: EpsServiceTabKey) => void;
+  openEpsService: (tab?: EpsServiceTabKey) => void;
+  navigateBannerOrNoticeTarget: (targetUrl?: string) => void;
   activeExamId: string | null;
   setActiveExamId: (id: string | null) => void;
   activeModal: 'login' | 'register' | 'checkout' | 'slip_viewer' | null;
@@ -570,6 +623,20 @@ interface AppContextType {
     amount?: number,
     dedupeKey?: string
   ) => void;
+  targetBeginnerModule: string | null;
+  setTargetBeginnerModule: (mod: string | null) => void;
+  recordBeginnerChapterStep: (
+    chapterId: 'chapter1' | 'chapter2' | 'chapter3' | 'chapter4' | 'chapter5',
+    step: {
+      visitedTab?: string;
+      completedSet?: 'set1' | 'set2' | 'set3';
+      setScore?: number;
+    }
+  ) => Promise<void>;
+  completeBeginnerChapter: (
+    chapterId: 'chapter1' | 'chapter2' | 'chapter3' | 'chapter4' | 'chapter5'
+  ) => Promise<{ ok: boolean; error?: string }>;
+  acknowledgeBeginnerUnlock: (chapterId: string) => Promise<void>;
   canSolveQuestionToday: () => { allowed: boolean; remaining: number; max: number };
   recordQuestionSolved: (questionId?: string) => void;
   canStartUbtExamToday: () => { allowed: boolean; remaining: number; max: number };
@@ -796,6 +863,9 @@ const applyOptimisticDailyActivity = (
         dictSearchCycle: cycle,
         dictSearchesToday: [],
         dailyActivityLog: {},
+        beginnerCompletedChapters: {},
+        beginnerChapterProgress: {},
+        beginnerUnlockedCount: 1,
       };
 
   const log = { ...(base.dailyActivityLog || {}) };
@@ -856,6 +926,9 @@ const mapStudyProgressFromDb = (raw: any): StudentStudyProgress => {
       dictSearchCycle: cycle,
       dictSearchesToday: [],
       dailyActivityLog: {},
+      beginnerCompletedChapters: {},
+      beginnerChapterProgress: {},
+      beginnerUnlockedCount: 1,
     };
   }
   const usageCycle =
@@ -865,6 +938,48 @@ const mapStudyProgressFromDb = (raw: any): StudentStudyProgress => {
   const audioSearchCycle =
     typeof raw.audioSearchCycle === 'string' && raw.audioSearchCycle ? raw.audioSearchCycle : cycle;
   const sameUsageCycle = usageCycle === cycle;
+  const beginnerCompletedChapters: Record<string, string> = {};
+  if (raw.beginnerCompletedChapters && typeof raw.beginnerCompletedChapters === 'object') {
+    for (const [k, v] of Object.entries(raw.beginnerCompletedChapters as Record<string, unknown>)) {
+      if (/^chapter[1-5]$/.test(k) && typeof v === 'string' && !Number.isNaN(Date.parse(v))) {
+        beginnerCompletedChapters[k] = v;
+      }
+    }
+  }
+  const beginnerChapterProgress: Record<string, BeginnerChapterStepProgress> = {};
+  if (raw.beginnerChapterProgress && typeof raw.beginnerChapterProgress === 'object') {
+    for (const [k, v] of Object.entries(raw.beginnerChapterProgress as Record<string, unknown>)) {
+      if (!/^chapter[1-5]$/.test(k) || !v || typeof v !== 'object') continue;
+      const item = v as Record<string, unknown>;
+      const visitedTabs = Array.isArray(item.visitedTabs)
+        ? Array.from(
+            new Set(
+              item.visitedTabs
+                .map((t) => String(t || '').trim())
+                .filter((t) => /^[a-z0-9_]{1,32}$/i.test(t))
+            )
+          ).slice(0, 15)
+        : [];
+      const completedSets = Array.isArray(item.completedSets)
+        ? Array.from(
+            new Set(
+              item.completedSets
+                .map((s) => String(s || '').trim())
+                .filter((s) => s === 'set1' || s === 'set2' || s === 'set3')
+            )
+          )
+        : [];
+      const setScores: Record<string, number> = {};
+      if (item.setScores && typeof item.setScores === 'object') {
+        for (const [sk, sv] of Object.entries(item.setScores as Record<string, unknown>)) {
+          if (sk === 'set1' || sk === 'set2' || sk === 'set3') {
+            setScores[sk] = Math.max(0, Math.floor(Number(sv ?? 0) || 0));
+          }
+        }
+      }
+      beginnerChapterProgress[k] = { visitedTabs, completedSets, setScores };
+    }
+  }
   return {
     ubtNewExamIds: strArr(raw.ubtNewExamIds),
     ubtCompletedExamIds: strArr(raw.ubtCompletedExamIds),
@@ -890,6 +1005,31 @@ const mapStudyProgressFromDb = (raw: any): StudentStudyProgress => {
     dictSearchCycle,
     dictSearchesToday: dictSearchCycle === cycle ? strArr(raw.dictSearchesToday) : [],
     dailyActivityLog: sanitizeFrontendDailyActivityLog(raw.dailyActivityLog),
+    beginnerCompletedChapters,
+    beginnerChapterProgress,
+    beginnerUnlockedCount: Math.max(
+      1,
+      Math.min(5, Math.floor(Number(raw.beginnerUnlockedCount ?? 1) || 1))
+    ),
+    beginnerNextUnlockAt:
+      typeof raw.beginnerNextUnlockAt === 'string' && !Number.isNaN(Date.parse(raw.beginnerNextUnlockAt))
+        ? raw.beginnerNextUnlockAt
+        : undefined,
+    beginnerNewlyUnlockedChapterId:
+      typeof raw.beginnerNewlyUnlockedChapterId === 'string' &&
+      /^chapter[1-5]$/.test(raw.beginnerNewlyUnlockedChapterId)
+        ? raw.beginnerNewlyUnlockedChapterId
+        : undefined,
+    beginnerNewlyUnlockedAt:
+      typeof raw.beginnerNewlyUnlockedAt === 'string' &&
+      !Number.isNaN(Date.parse(raw.beginnerNewlyUnlockedAt))
+        ? raw.beginnerNewlyUnlockedAt
+        : undefined,
+    beginnerSeenUnlockChapterId:
+      typeof raw.beginnerSeenUnlockChapterId === 'string' &&
+      /^chapter[1-5]$/.test(raw.beginnerSeenUnlockChapterId)
+        ? raw.beginnerSeenUnlockChapterId
+        : undefined,
   };
 };
 
@@ -1971,37 +2111,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   });
 
-  type AppViewType =
-    | 'home'
-    | 'beginner'
-    | 'ubt_exam'
-    | 'dashboard'
-    | 'questions'
-    | 'dictionary'
-    | 'admin'
-    | 'books'
-    | 'audio'
-    | 'videos'
-    | 'support'
-    | 'thankyou'
-    | 'publisher'
-    | 'publisher_register'
-    | 'publisher_terms'
-    | 'publisher_privacy'
-    | 'lecturer'
-    | 'lecturer_register'
-    | 'lecturer_terms'
-    | 'lecturer_privacy'
-    | 'terms'
-    | 'privacy'
-    | 'refund';
+  const getEpsServicePath = (tab: EpsServiceTabKey): string => {
+    switch (tab) {
+      case 'registration':
+        return '/eps-services/exam-registration';
+      case 'admission':
+        return '/eps-services/admission';
+      case 'dates':
+        return '/eps-services/exam-dates';
+      case 'passport':
+        return '/eps-services/passport';
+      case 'news':
+        return '/eps-services/eps-news';
+      default:
+        return '/eps-services';
+    }
+  };
 
-  const getPathForView = (view: AppViewType): string => {
+  const getEpsServiceTabFromPathname = (rawPathname?: string): EpsServiceTabKey => {
+    try {
+      const normalized = (rawPathname ?? window.location.pathname)
+        .replace(/\/+$/, '')
+        .toLowerCase();
+      if (
+        normalized === '/eps-services/exam-registration' ||
+        normalized === '/eps-services/registration'
+      ) {
+        return 'registration';
+      }
+      if (normalized === '/eps-services/admission') return 'admission';
+      if (
+        normalized === '/eps-services/exam-dates' ||
+        normalized === '/eps-services/dates'
+      ) {
+        return 'dates';
+      }
+      if (normalized === '/eps-services/passport') return 'passport';
+      if (
+        normalized === '/eps-services/eps-news' ||
+        normalized === '/eps-services/news'
+      ) {
+        return 'news';
+      }
+    } catch {}
+    return 'all';
+  };
+
+  const getPathForView = (
+    view: AppViewType,
+    epsTabOverride?: EpsServiceTabKey
+  ): string => {
     switch (view) {
       case 'home':
         return '/';
+      case 'login':
+        return '/login';
+      case 'register':
+        return '/register';
+      case 'packages':
+        return '/packages';
+      case 'beginner':
+        return '/beginner-korean';
       case 'ubt_exam':
-        return '/ubt-exam';
+        return '/ubt-exams';
+      case 'questions':
+        return '/question-bank';
+      case 'dictionary':
+        return '/dictionary';
+      case 'books':
+        return '/books-and-audio';
+      case 'audio':
+        return '/audio-pack';
+      case 'videos':
+        return '/video-courses';
+      case 'notices':
+        return '/notifications';
+      case 'eps_services':
+        return getEpsServicePath(epsTabOverride ?? 'all');
       case 'publisher_register':
         return '/publisher/register';
       case 'publisher_terms':
@@ -2023,19 +2209,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       const normalized = window.location.pathname.replace(/\/+$/, '').toLowerCase();
       if (normalized === '' || normalized === '/') return null;
-      if (normalized === '/beginner') return 'beginner';
-      if (normalized === '/ubt-exam' || normalized === '/ubt_exam') return 'ubt_exam';
-      if (normalized === '/questions') return 'questions';
+      if (normalized === '/login') return 'login';
+      if (normalized === '/register') return 'register';
+      if (normalized === '/packages') return 'packages';
+      if (normalized === '/beginner-korean' || normalized === '/beginner') return 'beginner';
+      if (normalized === '/ubt-exams' || normalized === '/ubt-exam' || normalized === '/ubt_exam') return 'ubt_exam';
+      if (normalized === '/question-bank' || normalized === '/questions') return 'questions';
       if (normalized === '/dictionary') return 'dictionary';
-      if (normalized === '/books') return 'books';
-      if (normalized === '/audio') return 'audio';
-      if (normalized === '/videos') return 'videos';
+      if (normalized === '/books-and-audio' || normalized === '/books') return 'books';
+      if (normalized === '/audio-pack' || normalized === '/audio') return 'audio';
+      if (normalized === '/video-courses' || normalized === '/videos') return 'videos';
+      if (normalized === '/checkout') return 'checkout';
       if (normalized === '/dashboard') return 'dashboard';
       if (normalized === '/admin') return 'admin';
       if (normalized === '/terms') return 'terms';
       if (normalized === '/privacy') return 'privacy';
       if (normalized === '/refund') return 'refund';
       if (normalized === '/support') return 'support';
+      if (normalized === '/notifications' || normalized === '/notices') return 'notices';
+      if (
+        normalized === '/eps-services' ||
+        normalized === '/eps_services' ||
+        normalized.startsWith('/eps-services/')
+      ) {
+        return 'eps_services';
+      }
       if (normalized === '/thankyou' || normalized === '/payhere-return') return 'thankyou';
       if (normalized === '/publisher/register') return 'publisher_register';
       if (normalized === '/publisher/terms') return 'publisher_terms';
@@ -2058,20 +2256,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return 'home';
   });
 
+  const [selectedEpsServiceTab, setSelectedEpsServiceTabState] = useState<EpsServiceTabKey>(() =>
+    getEpsServiceTabFromPathname()
+  );
+
   const setActiveView = useCallback((nextView: AppViewType) => {
     setActiveViewState(nextView);
     try {
-      const targetPath = getPathForView(nextView);
+      const targetPath = getPathForView(
+        nextView,
+        nextView === 'eps_services' ? selectedEpsServiceTab : undefined
+      );
       if (window.location.pathname !== targetPath) {
         window.history.pushState({}, '', targetPath);
       }
       window.scrollTo({ top: 0, behavior: 'auto' });
     } catch {}
-  }, []);
+  }, [selectedEpsServiceTab]);
 
   useEffect(() => {
     const handlePopState = () => {
       const routeView = getViewFromPathname();
+      if (routeView === 'eps_services') {
+        setSelectedEpsServiceTabState(getEpsServiceTabFromPathname());
+      }
       if (routeView) {
         setActiveViewState(routeView);
       } else {
@@ -2087,10 +2295,216 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [currentUser?.role]);
 
   const [activeExamId, setActiveExamId] = useState<string | null>(null);
-  const [activeModal, setActiveModal] = useState<'login' | 'register' | 'checkout' | 'slip_viewer' | null>(null);
+  const [activeModal, setActiveModalState] = useState<'login' | 'register' | 'checkout' | 'slip_viewer' | null>(null);
+  const setActiveModal = useCallback(
+    (modal: 'login' | 'register' | 'checkout' | 'slip_viewer' | null) => {
+      if (modal === 'checkout') {
+        setActiveModalState(null);
+        setActiveView('checkout');
+        return;
+      }
+      if (modal === 'login') {
+        setActiveModalState(null);
+        setActiveView('login');
+        return;
+      }
+      if (modal === 'register') {
+        setActiveModalState(null);
+        setActiveView('register');
+        return;
+      }
+      setActiveModalState(modal);
+    },
+    [setActiveView]
+  );
   const [selectedCheckoutPackage, setSelectedCheckoutPackage] = useState<CheckoutPackageSelection>('premium');
+  const [targetBeginnerModule, setTargetBeginnerModule] = useState<string | null>(null);
+  const [selectedNoticeItem, setSelectedNoticeItem] = useState<NoticeTargetSelection | null>(null);
   const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
+
+  const setSelectedEpsServiceTab = useCallback((tab: EpsServiceTabKey) => {
+    setSelectedEpsServiceTabState(tab);
+    try {
+      const targetPath = getEpsServicePath(tab);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+    } catch {}
+  }, []);
+
+  const openNoticeInPage = useCallback(
+    (sel: NoticeTargetSelection) => {
+      setSelectedNoticeItem(sel);
+      setActiveView('notices');
+    },
+    [setActiveView]
+  );
+
+  const openEpsService = useCallback(
+    (tab: EpsServiceTabKey = 'all') => {
+      setSelectedEpsServiceTabState(tab);
+      setActiveViewState('eps_services');
+      try {
+        const targetPath = getEpsServicePath(tab);
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({}, '', targetPath);
+        }
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      } catch {}
+    },
+    []
+  );
+
+  const navigateBannerOrNoticeTarget = useCallback(
+    (rawTarget?: string) => {
+      const target = String(rawTarget || '').trim();
+      if (
+        !target ||
+        target === '#notices' ||
+        target === 'notices' ||
+        target === '/notices' ||
+        target === '/notifications'
+      ) {
+        setActiveView('notices');
+        return;
+      }
+      if (target === 'login' || target === '/login') {
+        setActiveView('login');
+        return;
+      }
+      if (target === 'register' || target === '/register') {
+        setActiveView('register');
+        return;
+      }
+      if (target === 'packages' || target === '/packages') {
+        setActiveView('packages');
+        return;
+      }
+      if (
+        target === '#eps_services' ||
+        target === 'eps_services' ||
+        target === '/eps-services'
+      ) {
+        openEpsService('all');
+        return;
+      }
+      if (
+        target === 'eps_registration' ||
+        target === '/eps-services/exam-registration' ||
+        target === '/eps-services/registration'
+      ) {
+        openEpsService('registration');
+        return;
+      }
+      if (target === 'eps_admission' || target === '/eps-services/admission') {
+        openEpsService('admission');
+        return;
+      }
+      if (
+        target === 'eps_dates' ||
+        target === '/eps-services/exam-dates' ||
+        target === '/eps-services/dates'
+      ) {
+        openEpsService('dates');
+        return;
+      }
+      if (target === 'eps_passport' || target === '/eps-services/passport') {
+        openEpsService('passport');
+        return;
+      }
+      if (
+        target === 'eps_news' ||
+        target === '/eps-services/eps-news' ||
+        target === '/eps-services/news'
+      ) {
+        openEpsService('news');
+        return;
+      }
+      if (target === 'checkout_premium' || target === 'checkout_gold' || target === 'checkout_silver' || target === 'checkout_video') {
+        const tier =
+          target === 'checkout_gold'
+            ? 'gold'
+            : target === 'checkout_silver'
+            ? 'silver'
+            : target === 'checkout_video'
+            ? 'video_course'
+            : 'premium';
+        setSelectedCheckoutPackage(tier);
+        setActiveView('checkout');
+        return;
+      }
+      if (target === 'checkout' || target === '/checkout') {
+        setSelectedCheckoutPackage('premium');
+        setActiveView('checkout');
+        return;
+      }
+      if (target === 'ubt_exam' || target === '/ubt-exam' || target === '/ubt-exams') {
+        setActiveView('ubt_exam');
+        return;
+      }
+      if (target === 'beginner' || target === '/beginner' || target === '/beginner-korean') {
+        setActiveView('beginner');
+        return;
+      }
+      if (target === 'questions' || target === '/questions' || target === '/question-bank') {
+        setActiveView('questions');
+        return;
+      }
+      if (target === 'dictionary' || target === '/dictionary') {
+        setActiveView('dictionary');
+        return;
+      }
+      if (target === 'books' || target === '/books' || target === '/books-and-audio') {
+        setActiveView('books');
+        return;
+      }
+      if (target === 'audio' || target === '/audio' || target === '/audio-pack') {
+        setActiveView('audio');
+        return;
+      }
+      if (target === 'videos' || target === '/videos' || target === '/video-courses') {
+        setActiveView('videos');
+        return;
+      }
+      if (target === 'support' || target === '/support') {
+        setActiveView('support');
+        return;
+      }
+      if (target.startsWith('#')) {
+        const isStu = currentUserRef.current?.role === 'student';
+        if (isStu) {
+          if (target === '#packages') {
+            setActiveView('packages');
+            return;
+          }
+          setActiveView('dashboard');
+          return;
+        }
+        if (target === '#packages') {
+          setActiveView('packages');
+          return;
+        }
+        setActiveView('home');
+        window.setTimeout(() => {
+          const el = document.querySelector(target);
+          el?.scrollIntoView({ behavior: 'smooth' });
+        }, 80);
+        return;
+      }
+      if (/^https?:\/\//i.test(target)) {
+        try {
+          const u = new URL(target);
+          if (u.protocol === 'https:' || u.protocol === 'http:') {
+            window.open(u.toString(), '_blank', 'noopener,noreferrer');
+          }
+        } catch {}
+        return;
+      }
+      setActiveView('notices');
+    },
+    [openEpsService, setActiveView]
+  );
 
   useEffect(() => {
     try {
@@ -2103,14 +2517,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         tierParam === 'video_course'
       ) {
         setSelectedCheckoutPackage(tierParam);
-        setActiveModal('checkout');
+        setActiveView('checkout');
         params.delete('checkout');
         const nextQs = params.toString();
         const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
         window.history.replaceState({}, '', nextUrl);
       }
     } catch {}
-  }, []);
+  }, [setActiveView]);
 
   // ==================== CLEANUP EXPIRED PAYMENT SLIPS (3 DAYS) & REJECTED ORDERS (7 DAYS) ====================
   const runExpiredSlipCleanup = useCallback(async (_existingOrders?: any[]): Promise<string[]> => {
@@ -2145,6 +2559,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const realtimeDebounceRef = useRef<number | null>(null);
   const lastSyncCompletedAtRef = useRef<number>(0);
   const syncFingerprintsRef = useRef<Record<string, string>>({});
+  const pendingWhatsappOverridesRef = useRef<
+    Map<string, { whatsappSentAt?: string; whatsappSentBy?: string; expiresAt: number }>
+  >(new Map());
 
   const commitIfChanged = useCallback(
     <T,>(key: string, nextValue: T, setter: React.Dispatch<React.SetStateAction<T>>) => {
@@ -2288,7 +2705,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       if (session?.role === 'admin' && Array.isArray(data.students)) {
-        const mappedStudents = data.students.map((row: any) => checkPackageExpired(mapStudentFromDb(row)).user);
+        const nowMs = Date.now();
+        pendingWhatsappOverridesRef.current.forEach((ov, sid) => {
+          if (ov.expiresAt <= nowMs) {
+            pendingWhatsappOverridesRef.current.delete(sid);
+          }
+        });
+        const mappedStudents = data.students.map((row: any) => {
+          const checked = checkPackageExpired(mapStudentFromDb(row)).user;
+          const ov = pendingWhatsappOverridesRef.current.get(checked.id);
+          if (ov && ov.expiresAt > nowMs) {
+            return {
+              ...checked,
+              whatsappSentAt: ov.whatsappSentAt,
+              whatsappSentBy: ov.whatsappSentBy,
+            };
+          }
+          return checked;
+        });
         commitIfChanged('users', mappedStudents, setUsers);
       } else if (session?.role === 'student' && data.selfStudent) {
         commitIfChanged('users', [checkPackageExpired(mapStudentFromDb(data.selfStudent)).user], setUsers);
@@ -3127,6 +3561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeView === 'lecturer_terms' ||
       activeView === 'lecturer_privacy' ||
       activeView === 'support' ||
+      activeView === 'checkout' ||
       activeModal === 'checkout'
     ) {
       void refreshData({ silent: true });
@@ -3170,14 +3605,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [setActiveView]);
 
-  // Prevent logged-in students or admins from landing on the public homepage
+  // Prevent logged-in students or admins from landing on public auth/home pages
   useEffect(() => {
-    if (currentUser?.role === 'student' && activeView === 'home') {
+    if (
+      currentUser?.role === 'student' &&
+      (activeView === 'home' || activeView === 'login' || activeView === 'register')
+    ) {
       setActiveView('dashboard');
-    } else if (currentUser?.role === 'admin' && activeView === 'home') {
+    } else if (
+      currentUser?.role === 'admin' &&
+      (activeView === 'home' || activeView === 'login' || activeView === 'register')
+    ) {
       setActiveView('admin');
     }
-  }, [currentUser, activeView]);
+  }, [currentUser, activeView, setActiveView]);
 
   // 72-Hour multi-layer session persistence (never wipe storage on initial null mount before async hydration)
   const prevPersistedUserRef = useRef<User | null>(currentUser);
@@ -3663,6 +4104,132 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     []
   );
+
+  const recordBeginnerChapterStep = useCallback(
+    async (
+      chapterId: 'chapter1' | 'chapter2' | 'chapter3' | 'chapter4' | 'chapter5',
+      step: {
+        visitedTab?: string;
+        completedSet?: 'set1' | 'set2' | 'set3';
+        setScore?: number;
+      }
+    ): Promise<void> => {
+      const stu = currentUserRef.current;
+      if (!stu || stu.role !== 'student' || stu.isActive !== true) {
+        return;
+      }
+
+      let didChangeLocally = false;
+      setCurrentUser((prev) => {
+        if (!prev) return null;
+        const prevProg = prev.studyProgress || mapStudyProgressFromDb(null);
+        const prevMap = { ...(prevProg.beginnerChapterProgress || {}) };
+        const curEntry: BeginnerChapterStepProgress = prevMap[chapterId] || {
+          visitedTabs: [],
+          completedSets: [],
+          setScores: {},
+        };
+        const nextVisited = [...curEntry.visitedTabs];
+        if (
+          step.visitedTab &&
+          !nextVisited.includes(step.visitedTab) &&
+          nextVisited.length < 15
+        ) {
+          nextVisited.push(step.visitedTab);
+          didChangeLocally = true;
+        }
+        const nextSets = [...curEntry.completedSets];
+        const nextScores = { ...curEntry.setScores };
+        if (step.completedSet) {
+          if (!nextSets.includes(step.completedSet)) {
+            nextSets.push(step.completedSet);
+            didChangeLocally = true;
+          }
+          const scoreVal = Math.max(0, Math.floor(Number(step.setScore ?? 0) || 0));
+          if (scoreVal > Number(nextScores[step.completedSet] ?? -1)) {
+            nextScores[step.completedSet] = scoreVal;
+            didChangeLocally = true;
+          }
+        }
+        if (!didChangeLocally) return prev;
+        prevMap[chapterId] = {
+          visitedTabs: nextVisited,
+          completedSets: nextSets,
+          setScores: nextScores,
+        };
+        return {
+          ...prev,
+          studyProgress: {
+            ...prevProg,
+            beginnerChapterProgress: prevMap,
+          },
+        };
+      });
+
+      const res = await callGateway<{ studyProgress?: StudentStudyProgress }>(
+        'record_beginner_chapter_step',
+        {
+          chapterId,
+          visitedTab: step.visitedTab,
+          completedSet: step.completedSet,
+          setScore: step.setScore,
+        }
+      );
+      if (res.ok && res.studyProgress) {
+        const mapped = mapStudyProgressFromDb(res.studyProgress);
+        setCurrentUser((u) => (u ? { ...u, studyProgress: mapped } : null));
+      }
+    },
+    []
+  );
+
+  const completeBeginnerChapter = useCallback(
+    async (
+      chapterId: 'chapter1' | 'chapter2' | 'chapter3' | 'chapter4' | 'chapter5'
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const stu = currentUserRef.current;
+      if (!stu || stu.role !== 'student' || stu.isActive !== true) {
+        return { ok: true };
+      }
+
+      const res = await callGateway<{ studyProgress?: StudentStudyProgress }>(
+        'complete_beginner_chapter',
+        { chapterId }
+      );
+      if (res.studyProgress) {
+        const mapped = mapStudyProgressFromDb(res.studyProgress);
+        setCurrentUser((u) => (u ? { ...u, studyProgress: mapped } : null));
+      }
+      if (!res.ok) {
+        return { ok: false, error: res.error || 'පාඩම සුරැකීමේ දෝෂයකි.' };
+      }
+      return { ok: true };
+    },
+    []
+  );
+
+  const acknowledgeBeginnerUnlock = useCallback(async (chapterId: string) => {
+    const stu = currentUserRef.current;
+    if (!stu || stu.role !== 'student') return;
+    setCurrentUser((prev) => {
+      if (!prev || !prev.studyProgress) return prev;
+      return {
+        ...prev,
+        studyProgress: {
+          ...prev.studyProgress,
+          beginnerSeenUnlockChapterId: chapterId,
+        },
+      };
+    });
+    const res = await callGateway<{ studyProgress?: StudentStudyProgress }>(
+      'ack_beginner_chapter_unlock',
+      { chapterId }
+    );
+    if (res.ok && res.studyProgress) {
+      const mapped = mapStudyProgressFromDb(res.studyProgress);
+      setCurrentUser((u) => (u ? { ...u, studyProgress: mapped } : null));
+    }
+  }, []);
 
   // Dynamic Question bank limits (aligned with 8:00 AM New section batch when active student)
   const canSolveQuestionToday = () => {
@@ -4470,6 +5037,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nowIso = new Date().toISOString();
     const adminName = currentUser.username || 'admin';
     const prevStudent = users.find((u) => u.id === studentId);
+    const prevOrders = orders;
+
+    pendingWhatsappOverridesRef.current.set(studentId, {
+      whatsappSentAt: sent ? nowIso : undefined,
+      whatsappSentBy: sent ? adminName : undefined,
+      expiresAt: Date.now() + 20_000,
+    });
 
     setUsers((prev) =>
       prev.map((u) =>
@@ -4484,7 +5058,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
     setOrders((prev) =>
       prev.map((o) =>
-        o.studentId === studentId && o.status === 'approved'
+        o.status === 'approved' &&
+        (o.studentId === studentId || (prevStudent ? doesStudentOwnOrder(prevStudent, o) : false))
           ? {
               ...o,
               credentialsSentAt: sent ? nowIso : undefined,
@@ -4505,13 +5080,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       if (!res.ok) throw new Error(res.error || 'Failed to mark WhatsApp sent');
 
+      const finalSentAt = res.whatsappSentAt || undefined;
+      const finalSentBy = res.whatsappSentBy || undefined;
+      pendingWhatsappOverridesRef.current.set(studentId, {
+        whatsappSentAt: finalSentAt,
+        whatsappSentBy: finalSentBy,
+        expiresAt: Date.now() + 12_000,
+      });
+
       setUsers((prev) =>
         prev.map((u) =>
           u.id === studentId
             ? {
                 ...u,
-                whatsappSentAt: res.whatsappSentAt || undefined,
-                whatsappSentBy: res.whatsappSentBy || undefined,
+                whatsappSentAt: finalSentAt,
+                whatsappSentBy: finalSentBy,
               }
             : u
         )
@@ -4523,9 +5106,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
       return true;
     } catch (err: any) {
+      pendingWhatsappOverridesRef.current.delete(studentId);
       if (prevStudent) {
         setUsers((prev) => prev.map((u) => (u.id === studentId ? prevStudent : u)));
       }
+      setOrders(prevOrders);
       setNotification(
         `ඩේටාබේස් යාවත්කාලීන කිරීම අසාර්ථකයි: ${err?.message || 'කරුණාකර නැවත උත්සාහ කරන්න.'}`
       );
@@ -4537,6 +5122,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const markPayHereCredentialsSent = async (orderId: string, sent: boolean = true): Promise<boolean> => {
     if (currentUser?.role !== 'admin') return false;
     const prevOrder = orders.find((o) => o.id === orderId);
+    const matchedStudent =
+      (prevOrder?.studentId ? users.find((u) => u.id === prevOrder.studentId) : undefined) ||
+      (prevOrder ? users.find((u) => doesStudentOwnOrder(u, prevOrder)) : undefined);
+    const matchedStudentId = matchedStudent?.id || prevOrder?.studentId || '';
+    const prevStudent = matchedStudent;
     const nowIso = new Date().toISOString();
     const adminName = currentUser.username || 'admin';
 
@@ -4551,15 +5141,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : o
       )
     );
-    if (prevOrder?.studentId) {
-      void markStudentWhatsAppSent(prevOrder.studentId, sent);
+    if (matchedStudentId) {
+      pendingWhatsappOverridesRef.current.set(matchedStudentId, {
+        whatsappSentAt: sent ? nowIso : undefined,
+        whatsappSentBy: sent ? adminName : undefined,
+        expiresAt: Date.now() + 20_000,
+      });
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === matchedStudentId
+            ? {
+                ...u,
+                whatsappSentAt: sent ? nowIso : undefined,
+                whatsappSentBy: sent ? adminName : undefined,
+              }
+            : u
+        )
+      );
     }
 
     try {
       const res = await callGateway<{
-        data?: { success?: boolean; credentials_sent_at?: string; credentials_sent_by?: string };
+        data?: {
+          success?: boolean;
+          credentials_sent_at?: string | null;
+          credentials_sent_by?: string | null;
+          studentId?: string;
+        };
       }>('admin_mark_payhere_credentials_sent', {
         orderId,
+        studentId: matchedStudentId || undefined,
         sent,
         nowIso,
       });
@@ -4568,16 +5179,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         throw new Error(res.error || 'Failed to update credentials status');
       }
 
-      if (res.data?.success) {
-        setOrders((prev) =>
-          prev.map((o) =>
-            o.id === orderId
+      const finalAt = res.data?.credentials_sent_at ?? (sent ? nowIso : null);
+      const finalBy = res.data?.credentials_sent_by ?? (sent ? adminName : null);
+      const resolvedStudentId = res.data?.studentId || matchedStudentId;
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                credentialsSentAt: finalAt || undefined,
+                credentialsSentBy: finalBy || undefined,
+              }
+            : o
+        )
+      );
+
+      if (resolvedStudentId) {
+        pendingWhatsappOverridesRef.current.set(resolvedStudentId, {
+          whatsappSentAt: finalAt || undefined,
+          whatsappSentBy: finalBy || undefined,
+          expiresAt: Date.now() + 12_000,
+        });
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === resolvedStudentId
               ? {
-                  ...o,
-                  credentialsSentAt: res.data?.credentials_sent_at || undefined,
-                  credentialsSentBy: res.data?.credentials_sent_by || undefined,
+                  ...u,
+                  whatsappSentAt: finalAt || undefined,
+                  whatsappSentBy: finalBy || undefined,
                 }
-              : o
+              : u
           )
         );
       }
@@ -4591,6 +5223,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (err: any) {
       if (prevOrder) {
         setOrders((prev) => prev.map((o) => (o.id === orderId ? prevOrder : o)));
+      }
+      if (matchedStudentId) {
+        pendingWhatsappOverridesRef.current.delete(matchedStudentId);
+        if (prevStudent) {
+          setUsers((prev) => prev.map((u) => (u.id === matchedStudentId ? prevStudent : u)));
+        }
       }
       setNotification(
         `ඩේටාබේස් යාවත්කාලීන කිරීම අසාර්ථකයි: ${err?.message || 'කරුණාකර නැවත උත්සාහ කරන්න.'}`
@@ -8341,6 +8979,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toggleVideoPackageActive,
         activeView,
         setActiveView,
+        selectedNoticeItem,
+        setSelectedNoticeItem,
+        openNoticeInPage,
+        selectedEpsServiceTab,
+        setSelectedEpsServiceTab,
+        openEpsService,
+        navigateBannerOrNoticeTarget,
         activeExamId,
         setActiveExamId,
         activeModal,
@@ -8366,6 +9011,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         packageUsageSummary,
         syncStudyProgress,
         recordStudyActivity,
+        targetBeginnerModule,
+        setTargetBeginnerModule,
+        recordBeginnerChapterStep,
+        completeBeginnerChapter,
+        acknowledgeBeginnerUnlock,
         canSolveQuestionToday,
         canStartUbtExamToday,
         recordQuestionSolved,

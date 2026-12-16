@@ -219,13 +219,15 @@ export async function callGateway<T = Record<string, unknown>>(
       controller && typeof window !== 'undefined'
         ? window.setTimeout(() => controller.abort(), 25000)
         : null;
+    const bodyStr = JSON.stringify({ action, payload });
     try {
       res = await fetch('/api/gateway', {
         method: 'POST',
         credentials: 'include',
         cache: 'no-store',
+        keepalive: bodyStr.length <= 60_000,
         headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ action, payload }),
+        body: bodyStr,
         signal: controller?.signal,
       });
       if (res.status >= 502 && res.status <= 504 && attempt < maxAttempts) {

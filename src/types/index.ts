@@ -65,6 +65,25 @@ export interface PackageUsageSummary {
   audio: PackageQuotaMetric;
 }
 
+export interface BeginnerChapterStepProgress {
+  visitedTabs: string[];
+  completedSets: string[];
+  setScores: Record<string, number>;
+}
+
+export type EpsServiceTabKey =
+  | 'all'
+  | 'registration'
+  | 'admission'
+  | 'dates'
+  | 'passport'
+  | 'news';
+
+export interface NoticeTargetSelection {
+  kind: 'notification' | 'banner' | 'popup';
+  id: string;
+}
+
 export interface StudentStudyProgress {
   ubtNewExamIds: string[];
   ubtCompletedExamIds: string[];
@@ -84,7 +103,59 @@ export interface StudentStudyProgress {
   dictSearchCycle?: string;
   dictSearchesToday?: string[];
   dailyActivityLog?: Record<string, DailySectionActivity>;
+  beginnerCompletedChapters?: Record<string, string>;
+  beginnerChapterProgress?: Record<string, BeginnerChapterStepProgress>;
+  beginnerUnlockedCount?: number;
+  beginnerNextUnlockAt?: string;
+  beginnerNewlyUnlockedChapterId?: string;
+  beginnerNewlyUnlockedAt?: string;
+  beginnerSeenUnlockChapterId?: string;
 }
+
+export type BeginnerTextbookChapterId =
+  | 'chapter1'
+  | 'chapter2'
+  | 'chapter3'
+  | 'chapter4'
+  | 'chapter5';
+
+export const BEGINNER_TEXTBOOK_CHAPTER_META: readonly {
+  id: BeginnerTextbookChapterId;
+  num: number;
+  shortTitleSi: string;
+  titleSi: string;
+}[] = [
+  {
+    id: 'chapter1',
+    num: 1,
+    shortTitleSi: '1 වන පාඩම (자기소개)',
+    titleSi: '1 වන පාඩම: 자기소개 (Self Introduction · තමන්ව හඳුන්වා දීම)',
+  },
+  {
+    id: 'chapter2',
+    num: 2,
+    shortTitleSi: '2 වන පාඩම (생활용품)',
+    titleSi: '2 වන පාඩම: 생활용품 (Daily Necessities · දෛනික අවශ්‍ය ද්‍රව්‍ය)',
+  },
+  {
+    id: 'chapter3',
+    num: 3,
+    shortTitleSi: '3 වන පාඩම (위치와 장소)',
+    titleSi: '3 වන පාඩම: 위치와 장소 (Locations & Places · ස්ථාන සහ පිහිටීම)',
+  },
+  {
+    id: 'chapter4',
+    num: 4,
+    shortTitleSi: '4 වන පාඩම (동작과 사물)',
+    titleSi: '4 වන පාඩම: 동작과 사물 (Actions & Objects · ක්‍රියාවන් සහ වස්තූන්)',
+  },
+  {
+    id: 'chapter5',
+    num: 5,
+    shortTitleSi: '5 වන පාඩම (날짜와 요일)',
+    titleSi: '5 වන පාඩම: 날짜와 요일 (Dates & Days · දින සහ සතියේ දවස්)',
+  },
+] as const;
 
 export interface User {
   id: string;

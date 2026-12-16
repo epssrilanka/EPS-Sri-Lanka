@@ -165,6 +165,12 @@ export const PackagesSection: React.FC = () => {
                         })()}
                       </strong>
                     </div>
+                    <div className="flex flex-wrap justify-between gap-1.5">
+                      <span>මුල සිට කොරියානු පාඩම්:</span>
+                      <strong className="font-bold">
+                        {isFree ? 'පැය 24කට 1 පාඩමක්' : 'Unlimited (ලොක් නොවේ)'}
+                      </strong>
+                    </div>
                   </div>
 
                   {/* Features List */}

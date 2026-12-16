@@ -889,7 +889,7 @@ export const INITIAL_PACKAGES: PackageConfig[] = [
     dailyDictionarySearchesLimit: 50,
     dailyAudioSearchesLimit: 10,
     features: [
-      'කොරියන් භාෂාව මුල සිට (සම්පූර්ණයෙන් නොමිලේ)',
+      'කොරියන් භාෂාව මුල සිට (පෙළපොත් පාඩම් පැය 24කට වරක් 1 බැගින්)',
       'ප්‍රශ්න 2,000+ බැංකුව: දිනකට ප්‍රශ්න 5 බැගින්',
       'UBT Exams 100+: දිනකට විභාග 1ක් සහ ක්ෂණික ප්‍රතිඵල',
       'Dictionary Search: දිනකට වචන 50ක් සෙවීම',
@@ -914,7 +914,7 @@ export const INITIAL_PACKAGES: PackageConfig[] = [
     dailyDictionarySearchesLimit: 100,
     dailyAudioSearchesLimit: 30,
     features: [
-      'කොරියන් භාෂාව මුල සිට (නොමිලේ)',
+      'කොරියන් භාෂාව මුල සිට: Unlimited (සියලුම පාඩම් ලොක් නොවී දිනකට ඇති තරම්)',
       'ප්‍රශ්න 2,000+ බැංකුව: දිනකට ප්‍රශ්න 20 බැගින්',
       'UBT Exams 100+: දිනකට විභාග 2ක් සහ ක්ෂණික ප්‍රතිඵල',
       'Dictionary Search: දිනකට වචන 100ක්',
@@ -939,7 +939,7 @@ export const INITIAL_PACKAGES: PackageConfig[] = [
     dailyDictionarySearchesLimit: 9999,
     dailyAudioSearchesLimit: 9999,
     features: [
-      'කොරියන් භාෂාව මුල සිට (නොමිලේ)',
+      'කොරියන් භාෂාව මුල සිට: Unlimited (සියලුම පාඩම් ලොක් නොවී දිනකට ඇති තරම්)',
       'ප්‍රශ්න 2,000+ බැංකුව: දිනකට ප්‍රශ්න 50 බැගින්',
       'UBT Exams 100+: දිනකට විභාග 3ක් සහ ක්ෂණික ප්‍රතිඵල',
       'Dictionary Search: Unlimited (සීමා රහිතව)',
@@ -964,7 +964,7 @@ export const INITIAL_PACKAGES: PackageConfig[] = [
     dailyDictionarySearchesLimit: 9999,
     dailyAudioSearchesLimit: 9999,
     features: [
-      'කොරියන් භාෂාව මුල සිට (නොමිලේ)',
+      'කොරියන් භාෂාව මුල සිට: Unlimited (සියලුම පාඩම් ලොක් නොවී දිනකට ඇති තරම්)',
       'ප්‍රශ්න 2,000+ බැංකුව: Unlimited ප්‍රශ්න',
       'UBT Exams 100+: Unlimited විභාග ගණනක්',
       'Dictionary Search: Unlimited (සීමා රහිතව)',

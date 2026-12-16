@@ -1,15 +1,19 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { AlertCircle, ArrowRight, Bell, CheckCircle2, Info, Sparkles, X } from 'lucide-react';
-import { formatGoogleDriveUrl, openSafeExternalLink } from '../utils/imageUtils';
+import { ArrowRight, Bell, X } from 'lucide-react';
+import { formatGoogleDriveUrl } from '../utils/imageUtils';
 
 export const NotificationAdBanner: React.FC = () => {
-  const { notificationAds, activeView, setActiveView } = useApp();
+  const {
+    notificationAds,
+    activeView,
+    openNoticeInPage,
+  } = useApp();
 
   const [dismissedIds, setDismissedIds] = useState<string[]>([]);
 
-  // Never render notification ads inside the Admin Panel
-  if (activeView === 'admin') return null;
+  // Never render notification ads inside the Admin Panel or while already viewing notices
+  if (activeView === 'admin' || activeView === 'notices') return null;
 
   // Filter active notification ads matching the placement rule
   const eligibleAds = notificationAds.filter((ad) => {
@@ -33,26 +37,8 @@ export const NotificationAdBanner: React.FC = () => {
 
   const currentAd = eligibleAds[0];
 
-  const handleAction = () => {
-    if (!currentAd.actionUrl) return;
-
-    if (currentAd.actionUrl === 'ubt_exam') {
-      setActiveView('ubt_exam');
-    } else if (currentAd.actionUrl === 'questions') {
-      setActiveView('questions');
-    } else if (currentAd.actionUrl === 'dictionary') {
-      setActiveView('dictionary');
-    } else if (currentAd.actionUrl === 'books') {
-      setActiveView('books');
-    } else if (currentAd.actionUrl.startsWith('#packages')) {
-      if (activeView !== 'home') setActiveView('home');
-      setTimeout(() => {
-        const el = document.getElementById('packages');
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
-    } else if (currentAd.actionUrl.startsWith('http')) {
-      openSafeExternalLink(currentAd.actionUrl);
-    }
+  const handleOpenInNoticesPage = () => {
+    openNoticeInPage({ kind: 'notification', id: currentAd.id });
   };
 
   const getThemeClasses = () => {
@@ -75,7 +61,12 @@ export const NotificationAdBanner: React.FC = () => {
     <div className={`w-full py-2 sm:py-2.5 px-3 sm:px-4 text-xs font-medium border-b shadow-xs relative transition-all ${getThemeClasses()}`}>
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-3">
         
-        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={handleOpenInNoticesPage}
+          className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 text-left cursor-pointer hover:opacity-90 transition-opacity"
+          title="Notification සම්පූර්ණ විස්තර කියවන්න"
+        >
           {adIconSrc ? (
             <img
               src={adIconSrc}
@@ -90,27 +81,28 @@ export const NotificationAdBanner: React.FC = () => {
             <span className="font-extrabold uppercase tracking-wide text-amber-200 shrink-0">
               {currentAd.title}:
             </span>
-            <span className="text-white/95 line-clamp-2 sm:line-clamp-1">
+            <span className="text-white/95 line-clamp-2 sm:line-clamp-1 underline-offset-2 hover:underline">
               {currentAd.message}
             </span>
           </div>
-        </div>
+        </button>
 
         <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
-          {currentAd.actionText && (
-            <button
-              type="button"
-              onClick={handleAction}
-              className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-white text-[#092B63] hover:bg-blue-50 font-bold text-[11px] flex items-center gap-1 transition-colors whitespace-nowrap shadow-2xs cursor-pointer"
-            >
-              <span>{currentAd.actionText}</span>
-              <ArrowRight className="w-3 h-3" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleOpenInNoticesPage}
+            className="px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg bg-white text-[#092B63] hover:bg-blue-50 font-bold text-[11px] flex items-center gap-1 transition-colors whitespace-nowrap shadow-2xs cursor-pointer"
+          >
+            <span>{currentAd.actionText || 'කියවන්න'}</span>
+            <ArrowRight className="w-3 h-3" />
+          </button>
 
           <button
             type="button"
-            onClick={() => setDismissedIds(prev => [...prev, currentAd.id])}
+            onClick={(e) => {
+              e.stopPropagation();
+              setDismissedIds(prev => [...prev, currentAd.id]);
+            }}
             className="p-1.5 text-white bg-white/15 hover:bg-white/25 rounded-md transition-colors cursor-pointer"
             title="Dismiss notice"
             aria-label="Dismiss notice"

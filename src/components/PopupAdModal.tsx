@@ -1,11 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { ArrowRight, Sparkles, X } from 'lucide-react';
-import { formatGoogleDriveUrl, openSafeExternalLink } from '../utils/imageUtils';
+import { formatGoogleDriveUrl } from '../utils/imageUtils';
 import { PopupAd } from '../types';
 
 export const PopupAdModal: React.FC = () => {
-  const { popupAds, activeView, setActiveView, setActiveModal, setSelectedCheckoutPackage } = useApp();
+  const {
+    popupAds,
+    activeView,
+    openNoticeInPage,
+    navigateBannerOrNoticeTarget,
+  } = useApp();
 
   const [visiblePopup, setVisiblePopup] = useState<PopupAd | null>(null);
   const [dismissedPopups, setDismissedPopups] = useState<string[]>(() => {
@@ -37,9 +42,10 @@ export const PopupAdModal: React.FC = () => {
   const eligiblePopupDelay = eligiblePopup?.delaySeconds || 3;
 
   useEffect(() => {
-    // Never show popups in Admin Panel or dedicated Legal Policy views
+    // Never show popups in Admin Panel, Notices page, or dedicated Legal Policy views
     if (
       activeView === 'admin' ||
+      activeView === 'notices' ||
       activeView === 'terms' ||
       activeView === 'privacy' ||
       activeView === 'refund'
@@ -75,28 +81,26 @@ export const PopupAdModal: React.FC = () => {
     setVisiblePopup(null);
   };
 
+  const handleOpenInPage = () => {
+    if (!visiblePopup) return;
+    const popupId = visiblePopup.id;
+    handleClose(true);
+    openNoticeInPage({ kind: 'popup', id: popupId });
+  };
+
   const handleCtaClick = () => {
     if (!visiblePopup) return;
     const url = visiblePopup.ctaUrl;
+    const popupId = visiblePopup.id;
 
     handleClose(true);
 
-    if (!url) return;
-
-    if (url.startsWith('#packages')) {
-      if (activeView !== 'home') setActiveView('home');
-      setTimeout(() => {
-        const el = document.getElementById('packages');
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
-      }, 100);
-    } else if (url === 'ubt_exam') {
-      setActiveView('ubt_exam');
-    } else if (url === 'checkout_premium') {
-      setSelectedCheckoutPackage('premium');
-      setActiveModal('checkout');
-    } else if (url.startsWith('http')) {
-      openSafeExternalLink(url);
+    if (!url) {
+      openNoticeInPage({ kind: 'popup', id: popupId });
+      return;
     }
+
+    navigateBannerOrNoticeTarget(url);
   };
 
   if (!visiblePopup) return null;
@@ -119,7 +123,10 @@ export const PopupAdModal: React.FC = () => {
 
         {/* Ad Image with Google Drive support */}
         {popupImgSrc && (
-          <div className="relative w-full max-h-[38vh] bg-slate-950 flex items-center justify-center overflow-hidden">
+          <div
+            onClick={handleOpenInPage}
+            className="relative w-full max-h-[38vh] bg-slate-950 flex items-center justify-center overflow-hidden cursor-pointer"
+          >
             <img
               src={popupImgSrc}
               alt={visiblePopup.title}
@@ -137,8 +144,8 @@ export const PopupAdModal: React.FC = () => {
 
         {/* Content */}
         <div className="p-4 sm:p-6 space-y-4">
-          <div className="space-y-1.5">
-            <h3 className="font-black text-lg sm:text-xl text-slate-900 leading-snug tracking-tight">
+          <div onClick={handleOpenInPage} className="space-y-1.5 cursor-pointer">
+            <h3 className="font-black text-lg sm:text-xl text-slate-900 leading-snug tracking-tight hover:text-[#092B63] transition-colors">
               {visiblePopup.title}
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-normal">
@@ -154,6 +161,14 @@ export const PopupAdModal: React.FC = () => {
             >
               <span>{visiblePopup.ctaText || 'දැන්ම සම්බන්ධ වන්න'}</span>
               <ArrowRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenInPage}
+              className="w-full py-2.5 rounded-xl text-xs bg-blue-50 text-[#092B63] hover:bg-blue-100 text-center font-bold transition-colors cursor-pointer"
+            >
+              සම්පූර්ණ නිවේදනය පිටුවෙන් බලන්න →
             </button>
 
             <button

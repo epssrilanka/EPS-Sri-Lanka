@@ -37,7 +37,7 @@ export interface PayHereRequestMeta {
 
 function cleanEnvString(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  let s = raw.trim();
+  let s = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
   if (
     s.length >= 2 &&
     ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
@@ -45,6 +45,10 @@ function cleanEnvString(raw: unknown): string {
     s = s.slice(1, -1).trim();
   }
   return s;
+}
+
+function cleanCredentialToken(raw: string): string {
+  return cleanEnvString(raw).replace(/\s+/g, '');
 }
 
 function readRuntimeEnv(key: string): string {
@@ -1139,6 +1143,18 @@ async function resolveAuthoritativePackagePrice(
     return CANONICAL_VIDEO_COURSE_PRICES[activeTier] ?? CANONICAL_VIDEO_COURSE_PRICES.free;
   }
 
+  const pkgConfigsRes = await supabaseRestFetch(
+    env,
+    `package_configs?tier=eq.${encodeURIComponent(packageTier)}&select=discounted_price&limit=1`
+  );
+  const pkgConfigRow = Array.isArray(pkgConfigsRes.data)
+    ? (pkgConfigsRes.data[0] as Record<string, unknown> | undefined)
+    : undefined;
+  const configPrice = Number(pkgConfigRow?.discounted_price ?? 0);
+  if (Number.isFinite(configPrice) && configPrice > 0) {
+    return configPrice;
+  }
+
   const pkgRes = await supabaseRestFetch(
     env,
     `packages?tier=eq.${encodeURIComponent(packageTier)}&select=discounted_price&limit=1`
@@ -1210,8 +1226,8 @@ export async function createPayHereCheckoutSession(
   env: PayHereEnv = {},
   requestMeta: PayHereRequestMeta = {}
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const merchantId = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID').replace(/\s+/g, '');
-  const merchantSecret = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET').replace(/\s+/g, '');
+  const merchantId = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID'));
+  const merchantSecret = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET'));
 
   if (!merchantId || !merchantSecret) {
     return {
@@ -1255,7 +1271,9 @@ export async function createPayHereCheckoutSession(
     currentHost = new URL(resolvedOrigin).hostname.toLowerCase();
   } catch {}
 
-  const wwwMerchantSecret = getPayHereEnvValue(env, 'PAYHERE_WWW_MERCHANT_SECRET').replace(/\s+/g, '');
+  const wwwMerchantSecret = cleanCredentialToken(
+    getPayHereEnvValue(env, 'PAYHERE_WWW_MERCHANT_SECRET')
+  );
   const envMode =
     getPayHereEnvValue(env, 'PAYHERE_ENV').toLowerCase() === 'sandbox' ? 'sandbox' : 'live';
   const isWwwMismatch = envMode === 'live' && currentHost === `www.${registeredDomain}`;
@@ -1385,14 +1403,21 @@ export async function createPayHereCheckoutSession(
     120
   );
 
-  const baseReturnUrl = `${resolvedOrigin}/thankyou`;
+  const canonicalLiveOrigin =
+    envMode === 'live'
+      ? isWwwMismatch && wwwMerchantSecret
+        ? `https://www.${registeredDomain}`
+        : `https://${registeredDomain}`
+      : resolvedOrigin;
+
+  const baseReturnUrl = `${canonicalLiveOrigin}/thankyou`;
   const returnParams = new URLSearchParams({
     intent: intentToken,
     order_id: orderId,
     tier: packageTier,
     amount: amountFormatted,
   });
-  const notifyUrl = `${resolvedOrigin}/api/payhere/notify`;
+  const notifyUrl = `${canonicalLiveOrigin}/api/payhere/notify`;
   const baseUrl = getPayHereApiBaseUrl(env);
   const liveSiteUrl = `https://${registeredDomain}/?checkout=${encodeURIComponent(packageTier)}`;
 
@@ -1475,8 +1500,16 @@ export async function handleAdminPayHereMerchantApi(
   const action = typeof rawBody.action === 'string' ? rawBody.action.trim() : 'status';
 
   if (action === 'status') {
-    const merchantIdVal = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID').replace(/\s+/g, '');
-    const merchantSecretVal = getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET').replace(/\s+/g, '');
+    const merchantIdVal = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID'));
+    const merchantSecretVal = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET'));
+    const wwwMerchantSecretVal = cleanCredentialToken(
+      getPayHereEnvValue(env, 'PAYHERE_WWW_MERCHANT_SECRET')
+    );
+    const appSecretVal = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_APP_SECRET'));
+    const envMode =
+      (getPayHereEnvValue(env, 'PAYHERE_ENV') || 'live').toLowerCase() === 'sandbox'
+        ? 'sandbox'
+        : 'live';
     const registeredDomain =
       normalizeHostToken(getPayHereEnvValue(env, 'PAYHERE_REGISTERED_DOMAIN')) || 'epssrilanka.lk';
     return {
@@ -1484,21 +1517,35 @@ export async function handleAdminPayHereMerchantApi(
       body: {
         ok: true,
         admin: verifyAdminData.admin_username || 'admin',
-        environment: (getPayHereEnvValue(env, 'PAYHERE_ENV') || 'live').toLowerCase() === 'sandbox' ? 'sandbox' : 'live',
+        environment: envMode,
         registeredDomain,
         configured: {
           merchantId: Boolean(merchantIdVal),
           merchantSecret: Boolean(merchantSecretVal),
+          wwwMerchantSecret: Boolean(wwwMerchantSecretVal),
           appId: Boolean(getPayHereEnvValue(env, 'PAYHERE_APP_ID')),
-          appSecret: Boolean(getPayHereEnvValue(env, 'PAYHERE_APP_SECRET')),
+          appSecret: Boolean(appSecretVal),
           serviceRoleKey: Boolean(getPayHereEnvValue(env, 'SUPABASE_SERVICE_ROLE_KEY')),
         },
         diagnostics: {
           merchantIdValue: merchantIdVal || null,
           merchantIdValid: /^\d{5,12}$/.test(merchantIdVal),
+          merchantIdLooksLikeSandbox: envMode === 'live' && /^12\d{5,}$/.test(merchantIdVal),
           merchantSecretLength: merchantSecretVal.length,
           merchantSecretFormatOk:
             merchantSecretVal.length >= 24 && /^[A-Za-z0-9+/=_-]+$/.test(merchantSecretVal),
+          merchantSecretMatchesAppSecret: Boolean(
+            merchantSecretVal && appSecretVal && timingSafeEqualAscii(merchantSecretVal, appSecretVal)
+          ),
+          merchantSecretLooksLikeMd5Hex: /^[a-f0-9]{32}$/i.test(merchantSecretVal),
+          merchantSecretFingerprint: merchantSecretVal
+            ? md5Hex(merchantSecretVal).toUpperCase().slice(0, 8)
+            : null,
+          wwwMerchantSecretConfigured: Boolean(wwwMerchantSecretVal),
+          wwwMerchantSecretLength: wwwMerchantSecretVal.length,
+          wwwMerchantSecretFingerprint: wwwMerchantSecretVal
+            ? md5Hex(wwwMerchantSecretVal).toUpperCase().slice(0, 8)
+            : null,
         },
         permissions: [
           'Payment Retrieval API',
@@ -1507,6 +1554,86 @@ export async function handleAdminPayHereMerchantApi(
           'Automatic Charging API',
           'Payment Capture API',
         ],
+      },
+    };
+  }
+
+  if (action === 'verify_merchant_secret') {
+    const candidateRaw = typeof rawBody.candidateSecret === 'string' ? rawBody.candidateSecret : '';
+    const candidate = cleanCredentialToken(candidateRaw);
+    if (!candidate) {
+      return {
+        status: 400,
+        body: { ok: false, error: 'පරීක්ෂා කිරීම සඳහා Merchant Secret අගය ඇතුළත් කරන්න.' },
+      };
+    }
+    const merchantSecretVal = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET'));
+    const wwwMerchantSecretVal = cleanCredentialToken(
+      getPayHereEnvValue(env, 'PAYHERE_WWW_MERCHANT_SECRET')
+    );
+    const appSecretVal = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_APP_SECRET'));
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        matchesPrimary: Boolean(merchantSecretVal && timingSafeEqualAscii(candidate, merchantSecretVal)),
+        matchesWww: Boolean(wwwMerchantSecretVal && timingSafeEqualAscii(candidate, wwwMerchantSecretVal)),
+        matchesAppSecret: Boolean(appSecretVal && timingSafeEqualAscii(candidate, appSecretVal)),
+        candidateLength: candidate.length,
+        candidateFingerprint: md5Hex(candidate).toUpperCase().slice(0, 8),
+        activePrimaryFingerprint: merchantSecretVal
+          ? md5Hex(merchantSecretVal).toUpperCase().slice(0, 8)
+          : null,
+        activeWwwFingerprint: wwwMerchantSecretVal
+          ? md5Hex(wwwMerchantSecretVal).toUpperCase().slice(0, 8)
+          : null,
+      },
+    };
+  }
+
+  if (action === 'preview_checkout_payload') {
+    const merchantIdVal = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_ID'));
+    const merchantSecretVal = cleanCredentialToken(getPayHereEnvValue(env, 'PAYHERE_MERCHANT_SECRET'));
+    const envMode =
+      (getPayHereEnvValue(env, 'PAYHERE_ENV') || 'live').toLowerCase() === 'sandbox'
+        ? 'sandbox'
+        : 'live';
+    const registeredDomain =
+      normalizeHostToken(getPayHereEnvValue(env, 'PAYHERE_REGISTERED_DOMAIN')) || 'epssrilanka.lk';
+    const canonicalOrigin = `https://${registeredDomain}`;
+    const baseUrl = getPayHereApiBaseUrl(env);
+    const sampleOrderId = `ORD-PREVIEW-${Date.now()}`;
+    const sampleIntent = `phi_preview_${Date.now()}`;
+    const sampleAmount = '4500.00';
+    const sampleCurrency = 'LKR';
+    const sampleHash =
+      merchantIdVal && merchantSecretVal
+        ? md5Hex(
+            merchantIdVal +
+              sampleOrderId +
+              sampleAmount +
+              sampleCurrency +
+              md5Hex(merchantSecretVal).toUpperCase()
+          ).toUpperCase()
+        : '';
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        environment: envMode,
+        registeredDomain,
+        checkoutUrl: `${baseUrl}/pay/checkout`,
+        payloadUrls: {
+          merchant_id: merchantIdVal || null,
+          return_url: `${canonicalOrigin}/thankyou?intent=${encodeURIComponent(sampleIntent)}&order_id=${encodeURIComponent(sampleOrderId)}&tier=gold&amount=${sampleAmount}`,
+          cancel_url: `${canonicalOrigin}/thankyou?intent=${encodeURIComponent(sampleIntent)}&status_code=-1`,
+          notify_url: `${canonicalOrigin}/api/payhere/notify`,
+          order_id: sampleOrderId,
+          amount: sampleAmount,
+          currency: sampleCurrency,
+          hashPrefix: sampleHash ? `${sampleHash.slice(0, 8)}...` : null,
+        },
       },
     };
   }

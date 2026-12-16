@@ -12,7 +12,8 @@ import { QuestionsPractice } from './components/QuestionsPractice';
 import { UBTExamSimulator } from './components/UBTExamSimulator';
 import { BeginnerKoreanSection } from './components/BeginnerKoreanSection';
 import { StudentDashboard } from './components/StudentDashboard';
-import { AuthModal } from './components/AuthModal';
+import { AuthPage } from './components/AuthPage';
+import { PackagesPage } from './components/PackagesPage';
 import { PackagePurchaseModal } from './components/PackagePurchaseModal';
 import { NotificationToast } from './components/NotificationToast';
 import { HomeBannerSlider } from './components/HomeBannerSlider';
@@ -23,6 +24,8 @@ import { Footer } from './components/Footer';
 import { LegalPolicyPage } from './components/LegalPolicyPage';
 import { SupportTicketPage } from './components/SupportTicketPage';
 import { PayHereReturnPage } from './components/PayHereReturnPage';
+import { NoticesAndAnnouncementsPage } from './components/NoticesAndAnnouncementsPage';
+import { EpsServicesHubPage } from './components/EpsServicesHubPage';
 import { StudentSupportChatWidget } from './components/StudentSupportChatWidget';
 import { PublisherSupportChatWidget } from './components/PublisherSupportChatWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -70,7 +73,12 @@ const MainContent: React.FC = () => {
     activeView === 'publisher_privacy' ||
     activeView === 'lecturer_terms' ||
     activeView === 'lecturer_privacy';
+  const isAuthView = activeView === 'login' || activeView === 'register';
+  const isPackagesView = activeView === 'packages';
   const isThankYouView = activeView === 'thankyou';
+  const isCheckoutView = activeView === 'checkout';
+  const isNoticesView = activeView === 'notices';
+  const isEpsServicesView = activeView === 'eps_services';
   const isPublisherView =
     activeView === 'publisher' ||
     activeView === 'publisher_register' ||
@@ -85,7 +93,7 @@ const MainContent: React.FC = () => {
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
       <Header />
-      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && !isLecturerView && <NotificationAdBanner />}
+      {!isLegalView && !isAuthView && !isThankYouView && !isCheckoutView && !isPublisherView && !isLecturerView && <NotificationAdBanner />}
 
       <main className="flex-1 w-full min-w-0">
         <ErrorBoundary resetKey={`${activeView}-${currentUser?.id || 'guest'}`}>
@@ -93,6 +101,14 @@ const MainContent: React.FC = () => {
             <LegalPolicyPage policyKey={activeView} />
           ) : isThankYouView ? (
             <PayHereReturnPage />
+          ) : isCheckoutView ? (
+            <PackagePurchaseModal />
+          ) : isPackagesView ? (
+            <PackagesPage />
+          ) : isNoticesView ? (
+            <NoticesAndAnnouncementsPage />
+          ) : isEpsServicesView ? (
+            <EpsServicesHubPage />
           ) : activeView === 'publisher_register' ? (
             <Suspense fallback={<AdminLoadingFallback />}>
               <PublisherRegisterPage />
@@ -105,6 +121,8 @@ const MainContent: React.FC = () => {
             <Suspense fallback={<AdminLoadingFallback />}>
               <LecturerPortalPage />
             </Suspense>
+          ) : isAuthView && !currentUser ? (
+            <AuthPage mode={activeView} />
           ) : isStudent ? (
             <StudentDashboard />
           ) : (
@@ -133,7 +151,7 @@ const MainContent: React.FC = () => {
 
               {activeView === 'dictionary' && <DictionarySection />}
 
-              {activeView === 'books' && <FreeResourcesSection />}
+              {(activeView === 'books' || activeView === 'audio') && <FreeResourcesSection />}
 
               {activeView === 'videos' && (
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -165,20 +183,18 @@ const MainContent: React.FC = () => {
         </ErrorBoundary>
       </main>
 
-      {(!isStudent || isLegalView || isThankYouView || isPublisherView || isLecturerView || activeView === 'support') && <Footer />}
+      {(!isStudent || isLegalView || isAuthView || isPackagesView || isThankYouView || isCheckoutView || isNoticesView || isEpsServicesView || isPublisherView || isLecturerView || activeView === 'support') && <Footer />}
 
-      {/* Global Modals, Live Chat & Notifications */}
-      <AuthModal />
-      <PackagePurchaseModal />
+      {/* Live Chat & Notifications */}
       <NotificationToast />
       {isPublisherView ? <PublisherSupportChatWidget /> : <StudentSupportChatWidget />}
-      {!isStudent && !isLegalView && !isThankYouView && !isPublisherView && !isLecturerView && activeView !== 'support' && <PopupAdModal />}
+      {!isLegalView && !isAuthView && !isThankYouView && !isCheckoutView && !isNoticesView && !isPublisherView && !isLecturerView && activeView !== 'support' && activeView !== 'admin' && <PopupAdModal />}
     </div>
   );
 };
 
 const AuthRequiredGate: React.FC<{ mode: 'student' | 'admin' }> = ({ mode }) => {
-  const { setActiveModal, setActiveView } = useApp();
+  const { setActiveView } = useApp();
   return (
     <div className="max-w-lg mx-auto my-20 px-4">
       <div className="bg-white rounded-3xl border border-slate-200 shadow-lg p-8 text-center space-y-5">
@@ -200,11 +216,18 @@ const AuthRequiredGate: React.FC<{ mode: 'student' | 'admin' }> = ({ mode }) => 
         <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
           <button
             type="button"
-            onClick={() => setActiveModal('login')}
+            onClick={() => setActiveView('login')}
             className="px-6 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] shadow-xs flex items-center gap-1.5 cursor-pointer"
           >
             <LogIn className="w-4 h-4" />
             <span>ගිණුමට පිවිසෙන්න (Login)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('register')}
+            className="px-5 py-2.5 rounded-xl text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 cursor-pointer"
+          >
+            Register වන්න
           </button>
           <button
             type="button"

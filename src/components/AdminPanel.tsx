@@ -37,6 +37,7 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Database,
   DollarSign,
   Download,
   Edit,
@@ -1190,11 +1191,50 @@ export const AdminPanel: React.FC = () => {
     diagnostics?: {
       merchantIdValue?: string | null;
       merchantIdValid?: boolean;
+      merchantIdLooksLikeSandbox?: boolean;
       merchantSecretLength?: number;
       merchantSecretFormatOk?: boolean;
+      merchantSecretMatchesAppSecret?: boolean;
+      merchantSecretLooksLikeMd5Hex?: boolean;
+      merchantSecretFingerprint?: string | null;
+      wwwMerchantSecretConfigured?: boolean;
+      wwwMerchantSecretLength?: number;
+      wwwMerchantSecretFingerprint?: string | null;
     };
     error?: string;
   }>({ checked: false, loading: false });
+  const [verifySecretInput, setVerifySecretInput] = useState('');
+  const [showVerifySecret, setShowVerifySecret] = useState(false);
+  const [verifySecretLoading, setVerifySecretLoading] = useState(false);
+  const [verifySecretResult, setVerifySecretResult] = useState<{
+    ok?: boolean;
+    matchesPrimary?: boolean;
+    matchesWww?: boolean;
+    matchesAppSecret?: boolean;
+    candidateLength?: number;
+    candidateFingerprint?: string | null;
+    activePrimaryFingerprint?: string | null;
+    activeWwwFingerprint?: string | null;
+    error?: string;
+  } | null>(null);
+  const [payloadPreviewLoading, setPayloadPreviewLoading] = useState(false);
+  const [payloadPreviewResult, setPayloadPreviewResult] = useState<{
+    ok?: boolean;
+    environment?: string;
+    registeredDomain?: string;
+    checkoutUrl?: string;
+    payloadUrls?: {
+      merchant_id?: string | null;
+      return_url?: string;
+      cancel_url?: string;
+      notify_url?: string;
+      order_id?: string;
+      amount?: string;
+      currency?: string;
+      hashPrefix?: string | null;
+    };
+    error?: string;
+  } | null>(null);
   const [copiedPortalUrlKey, setCopiedPortalUrlKey] = useState<string | null>(null);
   const [togglingPaymentMethod, setTogglingPaymentMethod] = useState<'payhere' | 'bank' | 'qr' | null>(null);
 
@@ -1766,10 +1806,12 @@ export const AdminPanel: React.FC = () => {
   const [justActivatedWhatsApp, setJustActivatedWhatsApp] = useState<{
     kind: 'student' | 'order';
     id: string;
+    studentId?: string;
     name: string;
     phone: string;
     message: string;
   } | null>(null);
+  const [showWhatsAppSqlBox, setShowWhatsAppSqlBox] = useState(false);
   const [copiedAdminCred, setCopiedAdminCred] = useState<string | null>(null);
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
@@ -2016,8 +2058,15 @@ export const AdminPanel: React.FC = () => {
           (res.diagnostics as {
             merchantIdValue?: string | null;
             merchantIdValid?: boolean;
+            merchantIdLooksLikeSandbox?: boolean;
             merchantSecretLength?: number;
             merchantSecretFormatOk?: boolean;
+            merchantSecretMatchesAppSecret?: boolean;
+            merchantSecretLooksLikeMd5Hex?: boolean;
+            merchantSecretFingerprint?: string | null;
+            wwwMerchantSecretConfigured?: boolean;
+            wwwMerchantSecretLength?: number;
+            wwwMerchantSecretFingerprint?: string | null;
           }) || undefined,
       });
     } else {
@@ -2025,6 +2074,76 @@ export const AdminPanel: React.FC = () => {
         checked: true,
         loading: false,
         error: res.error || 'Server status check failed',
+      });
+    }
+  };
+
+  const handleVerifyPayHereSecret = async () => {
+    const cleaned = verifySecretInput.trim();
+    if (!cleaned) {
+      setVerifySecretResult({
+        ok: false,
+        error: 'PayHere Portal හි epssrilanka.lk පේළියෙන් copy කළ Merchant Secret එක මෙහි paste කරන්න.',
+      });
+      return;
+    }
+    setVerifySecretLoading(true);
+    setVerifySecretResult(null);
+    const res = await invokeAdminPayHereApi({
+      action: 'verify_merchant_secret',
+      candidateSecret: cleaned,
+    });
+    setVerifySecretLoading(false);
+    if (res.ok) {
+      setVerifySecretResult({
+        ok: true,
+        matchesPrimary: Boolean(res.matchesPrimary),
+        matchesWww: Boolean(res.matchesWww),
+        matchesAppSecret: Boolean(res.matchesAppSecret),
+        candidateLength: Number(res.candidateLength ?? 0),
+        candidateFingerprint:
+          typeof res.candidateFingerprint === 'string' ? res.candidateFingerprint : null,
+        activePrimaryFingerprint:
+          typeof res.activePrimaryFingerprint === 'string' ? res.activePrimaryFingerprint : null,
+        activeWwwFingerprint:
+          typeof res.activeWwwFingerprint === 'string' ? res.activeWwwFingerprint : null,
+      });
+    } else {
+      setVerifySecretResult({
+        ok: false,
+        error: res.error || 'Secret පරීක්ෂාව අසාර්ථක විය.',
+      });
+    }
+  };
+
+  const handlePreviewPayHerePayloadUrls = async () => {
+    setPayloadPreviewLoading(true);
+    setPayloadPreviewResult(null);
+    const res = await invokeAdminPayHereApi({ action: 'preview_checkout_payload' });
+    setPayloadPreviewLoading(false);
+    if (res.ok) {
+      setPayloadPreviewResult({
+        ok: true,
+        environment: String(res.environment || 'live'),
+        registeredDomain:
+          typeof res.registeredDomain === 'string' ? res.registeredDomain : 'epssrilanka.lk',
+        checkoutUrl: typeof res.checkoutUrl === 'string' ? res.checkoutUrl : undefined,
+        payloadUrls:
+          (res.payloadUrls as {
+            merchant_id?: string | null;
+            return_url?: string;
+            cancel_url?: string;
+            notify_url?: string;
+            order_id?: string;
+            amount?: string;
+            currency?: string;
+            hashPrefix?: string | null;
+          }) || undefined,
+      });
+    } else {
+      setPayloadPreviewResult({
+        ok: false,
+        error: res.error || 'Payload පරීක්ෂාව අසාර්ථක විය.',
       });
     }
   };
@@ -2054,6 +2173,7 @@ export const AdminPanel: React.FC = () => {
           setJustActivatedWhatsApp({
             kind: 'order',
             id: res.order.id,
+            studentId: res.student?.id || res.order.studentId,
             name: res.order.fullName || notif.orderId,
             phone: res.order.whatsapp,
             message: buildPayHereWhatsAppCredsMessage(res.order),
@@ -2930,6 +3050,7 @@ export const AdminPanel: React.FC = () => {
                                 setJustActivatedWhatsApp({
                                   kind: 'order',
                                   id: ord.id,
+                                  studentId: ord.studentId,
                                   name: ord.fullName,
                                   phone: ord.whatsapp,
                                   message: msg,
@@ -2980,6 +3101,7 @@ export const AdminPanel: React.FC = () => {
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => {
+                        void handleTogglePayHereCredentialsSent(justActivatedWhatsApp.id, true);
                         openWhatsAppBusinessDirect(
                           justActivatedWhatsApp.phone,
                           justActivatedWhatsApp.message,
@@ -3202,12 +3324,12 @@ export const AdminPanel: React.FC = () => {
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => {
+                                void handleTogglePayHereCredentialsSent(ord.id, true);
                                 openWhatsAppBusinessDirect(
                                   ord.whatsapp,
                                   buildPayHereWhatsAppCredsMessage(ord),
                                   e
                                 );
-                                void handleTogglePayHereCredentialsSent(ord.id, true);
                               }}
                               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
                             >
@@ -3418,7 +3540,10 @@ export const AdminPanel: React.FC = () => {
                             href={formatWhatsAppDirectUrl(ord.whatsapp, ordMsg)}
                             target="_blank"
                             rel="noopener noreferrer"
-                            onClick={(e) => openWhatsAppBusinessDirect(ord.whatsapp, ordMsg, e)}
+                            onClick={(e) => {
+                              void handleTogglePayHereCredentialsSent(ord.id, true);
+                              openWhatsAppBusinessDirect(ord.whatsapp, ordMsg, e);
+                            }}
                             className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg text-xs font-bold transition-colors"
                             title="WhatsApp Business හරහා Login තොරතුරු යවන්න"
                           >
@@ -4535,12 +4660,12 @@ export const AdminPanel: React.FC = () => {
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={(e) => {
+                        void handleToggleStudentWhatsAppSent(justActivatedWhatsApp.id, true);
                         openWhatsAppBusinessDirect(
                           justActivatedWhatsApp.phone,
                           justActivatedWhatsApp.message,
                           e
                         );
-                        void handleToggleStudentWhatsAppSent(justActivatedWhatsApp.id, true);
                         setJustActivatedWhatsApp(null);
                       }}
                       className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
@@ -4582,8 +4707,89 @@ export const AdminPanel: React.FC = () => {
                   <span className="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2.5 py-1 rounded-xl tabular-nums">
                     WhatsApp Sent: <strong>{totalSentWhatsAppStudentsCount}</strong>
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowWhatsAppSqlBox((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 font-bold cursor-pointer transition-colors"
+                  >
+                    <Database className="w-3.5 h-3.5 text-[#092B63]" />
+                    <span>{showWhatsAppSqlBox ? 'SQL වසන්න' : 'Supabase SQL'}</span>
+                  </button>
                 </div>
               </div>
+
+              {showWhatsAppSqlBox && (
+                <div className="rounded-2xl border border-slate-200 bg-slate-900 text-slate-100 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-amber-300">
+                      Supabase SQL Editor හි Run කළ යුතු SQL කේතය (Live WhatsApp Sent Sync):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopyAdminCredential(
+                          'wa-sync-sql',
+                          `ALTER TABLE public.students\n  ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT false,\n  ADD COLUMN IF NOT EXISTS approval_status TEXT DEFAULT 'pending',\n  ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS whatsapp_sent_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS whatsapp_sent_by TEXT;\n\nALTER TABLE public.payment_orders\n  ADD COLUMN IF NOT EXISTS student_id TEXT,\n  ADD COLUMN IF NOT EXISTS credentials_sent_at TIMESTAMPTZ,\n  ADD COLUMN IF NOT EXISTS credentials_sent_by TEXT;\n\nCREATE INDEX IF NOT EXISTS idx_students_whatsapp_sent_at ON public.students (whatsapp_sent_at);\nCREATE INDEX IF NOT EXISTS idx_payment_orders_student_id ON public.payment_orders (student_id);\n\nUPDATE public.payment_orders po\nSET student_id = s.id\nFROM public.students s\nWHERE po.student_id IS NULL\n  AND (\n    (po.assigned_username IS NOT NULL AND LOWER(TRIM(po.assigned_username)) = LOWER(TRIM(s.username)))\n    OR (po.whatsapp IS NOT NULL AND REGEXP_REPLACE(po.whatsapp, '\\D', '', 'g') = REGEXP_REPLACE(s.whatsapp, '\\D', '', 'g'))\n    OR (po.email IS NOT NULL AND LOWER(TRIM(po.email)) = LOWER(TRIM(s.email)))\n  );\n\nUPDATE public.students s\nSET\n  whatsapp_sent_at = po.credentials_sent_at,\n  whatsapp_sent_by = COALESCE(po.credentials_sent_by, 'admin')\nFROM public.payment_orders po\nWHERE s.whatsapp_sent_at IS NULL\n  AND po.status = 'approved'\n  AND po.credentials_sent_at IS NOT NULL\n  AND (\n    po.student_id = s.id\n    OR (po.assigned_username IS NOT NULL AND LOWER(TRIM(po.assigned_username)) = LOWER(TRIM(s.username)))\n  );\n\nNOTIFY pgrst, 'reload schema';`
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black cursor-pointer"
+                    >
+                      {copiedAdminCred === 'wa-sync-sql' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Copied!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy SQL</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <pre className="text-[11px] font-mono text-emerald-300 overflow-x-auto whitespace-pre leading-relaxed">
+{`ALTER TABLE public.students
+  ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT false,
+  ADD COLUMN IF NOT EXISTS approval_status TEXT DEFAULT 'pending',
+  ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS whatsapp_sent_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS whatsapp_sent_by TEXT;
+
+ALTER TABLE public.payment_orders
+  ADD COLUMN IF NOT EXISTS student_id TEXT,
+  ADD COLUMN IF NOT EXISTS credentials_sent_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS credentials_sent_by TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_students_whatsapp_sent_at ON public.students (whatsapp_sent_at);
+CREATE INDEX IF NOT EXISTS idx_payment_orders_student_id ON public.payment_orders (student_id);
+
+UPDATE public.payment_orders po
+SET student_id = s.id
+FROM public.students s
+WHERE po.student_id IS NULL
+  AND (
+    (po.assigned_username IS NOT NULL AND LOWER(TRIM(po.assigned_username)) = LOWER(TRIM(s.username)))
+    OR (po.whatsapp IS NOT NULL AND REGEXP_REPLACE(po.whatsapp, '\\D', '', 'g') = REGEXP_REPLACE(s.whatsapp, '\\D', '', 'g'))
+    OR (po.email IS NOT NULL AND LOWER(TRIM(po.email)) = LOWER(TRIM(s.email)))
+  );
+
+UPDATE public.students s
+SET
+  whatsapp_sent_at = po.credentials_sent_at,
+  whatsapp_sent_by = COALESCE(po.credentials_sent_by, 'admin')
+FROM public.payment_orders po
+WHERE s.whatsapp_sent_at IS NULL
+  AND po.status = 'approved'
+  AND po.credentials_sent_at IS NOT NULL
+  AND (
+    po.student_id = s.id
+    OR (po.assigned_username IS NOT NULL AND LOWER(TRIM(po.assigned_username)) = LOWER(TRIM(s.username)))
+  );
+
+NOTIFY pgrst, 'reload schema';`}
+                  </pre>
+                </div>
+              )}
 
               {/* Section A: 1. නව ගිණුම් (WhatsApp යැවීමට ඇති) */}
               <div className="space-y-3">
@@ -4702,12 +4908,12 @@ export const AdminPanel: React.FC = () => {
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => {
+                                void handleToggleStudentWhatsAppSent(u.id, true);
                                 openWhatsAppBusinessDirect(
                                   u.whatsapp,
                                   buildUnifiedStudentWhatsAppMessage(u),
                                   e
                                 );
-                                void handleToggleStudentWhatsAppSent(u.id, true);
                               }}
                               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs transition-colors"
                             >
@@ -5915,45 +6121,72 @@ export const AdminPanel: React.FC = () => {
                               {[
                                 { key: 'merchantId', label: 'PAYHERE_MERCHANT_ID' },
                                 { key: 'merchantSecret', label: 'PAYHERE_MERCHANT_SECRET' },
+                                { key: 'wwwMerchantSecret', label: 'PAYHERE_WWW_MERCHANT_SECRET (Optional)' },
                                 { key: 'serviceRoleKey', label: 'SUPABASE_SERVICE_ROLE_KEY' },
                               ].map((item) => {
                                 const ok = Boolean(integrationsStatus.configured?.[item.key]);
+                                const isOptional = item.key === 'wwwMerchantSecret';
                                 return (
                                   <span
                                     key={item.key}
                                     className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-mono font-bold ${
                                       ok
                                         ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                        : isOptional
+                                        ? 'bg-slate-50 border-slate-200 text-slate-600'
                                         : 'bg-rose-50 border-rose-200 text-rose-700'
                                     }`}
                                   >
-                                    {ok ? '✓' : '✕'} {item.label}
+                                    {ok ? '✓' : isOptional ? '○' : '✕'} {item.label}
                                   </span>
                                 );
                               })}
                             </div>
                             {integrationsStatus.diagnostics && (
-                              <div className="flex flex-wrap gap-2 text-[10px] text-slate-700 font-mono">
-                                <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
-                                  ID: {integrationsStatus.diagnostics.merchantIdValue || '—'} (
-                                  {integrationsStatus.diagnostics.merchantIdValid ? 'Valid' : 'Invalid'})
-                                </span>
-                                <span
-                                  className={`px-2 py-0.5 rounded border ${
-                                    integrationsStatus.diagnostics.merchantSecretFormatOk
-                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                                      : 'bg-amber-50 border-amber-200 text-amber-900'
-                                  }`}
-                                >
-                                  Secret Length: {integrationsStatus.diagnostics.merchantSecretLength ?? 0} chars (
-                                  {integrationsStatus.diagnostics.merchantSecretFormatOk
-                                    ? 'Format OK'
-                                    : 'Check Secret'}
-                                  )
-                                </span>
-                                <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900">
-                                  Domain: {integrationsStatus.registeredDomain || 'epssrilanka.lk'}
-                                </span>
+                              <div className="space-y-2">
+                                <div className="flex flex-wrap gap-2 text-[10px] text-slate-700 font-mono">
+                                  <span className="px-2 py-0.5 rounded bg-slate-100 border border-slate-200">
+                                    ID: {integrationsStatus.diagnostics.merchantIdValue || '—'} (
+                                    {integrationsStatus.diagnostics.merchantIdValid ? 'Valid' : 'Invalid'})
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded border ${
+                                      integrationsStatus.diagnostics.merchantSecretFormatOk
+                                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                                    }`}
+                                  >
+                                    Secret: {integrationsStatus.diagnostics.merchantSecretLength ?? 0} chars
+                                    {integrationsStatus.diagnostics.merchantSecretFingerprint
+                                      ? ` · Hash#${integrationsStatus.diagnostics.merchantSecretFingerprint}`
+                                      : ''}{' '}
+                                    ({integrationsStatus.diagnostics.merchantSecretFormatOk ? 'Format OK' : 'Check Secret'})
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-900">
+                                    Domain: {integrationsStatus.registeredDomain || 'epssrilanka.lk'}
+                                  </span>
+                                </div>
+                                {(integrationsStatus.diagnostics.merchantSecretMatchesAppSecret ||
+                                  integrationsStatus.diagnostics.merchantSecretLooksLikeMd5Hex ||
+                                  integrationsStatus.diagnostics.merchantIdLooksLikeSandbox) && (
+                                  <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5 text-[11px] text-rose-900 font-bold space-y-1">
+                                    {integrationsStatus.diagnostics.merchantSecretMatchesAppSecret && (
+                                      <p>
+                                        ⚠ දෝෂය: ඔබ Cloudflare හි PAYHERE_MERCHANT_SECRET සඳහා Business App හි APP SECRET එක යොදා ඇත! PayHere Portal හි Domain Integration පේළියේ ඇති Merchant Secret එක යොදන්න.
+                                      </p>
+                                    )}
+                                    {integrationsStatus.diagnostics.merchantSecretLooksLikeMd5Hex && (
+                                      <p>
+                                        ⚠ දෝෂය: PAYHERE_MERCHANT_SECRET ලෙස 32-char MD5 hash එකක් යොදා ඇති බව පෙනේ — PayHere Portal හි පෙන්වන සම්පූර්ණ Merchant Secret එක එලෙසම යොදන්න.
+                                      </p>
+                                    )}
+                                    {integrationsStatus.diagnostics.merchantIdLooksLikeSandbox && (
+                                      <p>
+                                        ⚠ දෝෂය: LIVE MODE හිදී Sandbox Merchant ID (12...) භාවිතා වේ. Live Merchant ID (උදා: 265735) යොදන්න.
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
@@ -5963,6 +6196,80 @@ export const AdminPanel: React.FC = () => {
                           </p>
                         )}
                       </div>
+                    </div>
+
+                    {/* Interactive Merchant Secret Match Verifier (Never exposes or saves secret) */}
+                    <div className="bg-white border border-indigo-200/80 rounded-xl p-3.5 space-y-2.5 text-xs">
+                      <div className="flex items-center gap-1.5 font-extrabold text-indigo-950 text-[11px]">
+                        <KeyRound className="w-3.5 h-3.5 text-indigo-700" />
+                        <span>Cloudflare Merchant Secret ගැළපුම් පරීක්ෂාව (PH-0014 Secret Mismatch Tester)</span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 leading-relaxed">
+                        PayHere Portal → Integrations හි <code>epssrilanka.lk</code> (Domain type) පේළියෙන් <strong>Merchant Secret</strong> එක copy කර පහතින් paste කර Cloudflare Pages Server හි දැනට deploy වී ඇති Secret එක සමඟ 100% ගැළපේදැයි පරීක්ෂා කරන්න (මෙය save නොවේ).
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <input
+                            type={showVerifySecret ? 'text' : 'password'}
+                            value={verifySecretInput}
+                            onChange={(e) => setVerifySecretInput(e.target.value)}
+                            placeholder="PayHere Merchant Secret මෙහි paste කරන්න..."
+                            className="w-full pl-3 pr-9 py-2 rounded-lg border border-slate-300 font-mono text-xs bg-slate-50 focus:bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowVerifySecret((v) => !v)}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            aria-label="Toggle secret visibility"
+                          >
+                            {showVerifySecret ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={verifySecretLoading}
+                          onClick={() => void handleVerifyPayHereSecret()}
+                          className="px-4 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-xs shrink-0 cursor-pointer disabled:opacity-60 inline-flex items-center justify-center gap-1.5"
+                        >
+                          {verifySecretLoading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                          )}
+                          <span>Secret සසඳන්න</span>
+                        </button>
+                      </div>
+                      {verifySecretResult && (
+                        <div
+                          className={`rounded-lg p-2.5 text-[11px] font-bold border ${
+                            verifySecretResult.error
+                              ? 'bg-amber-50 border-amber-200 text-amber-900'
+                              : verifySecretResult.matchesPrimary
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                              : 'bg-rose-50 border-rose-200 text-rose-900'
+                          }`}
+                        >
+                          {verifySecretResult.error ? (
+                            <p>{verifySecretResult.error}</p>
+                          ) : verifySecretResult.matchesPrimary ? (
+                            <p>
+                              ✓ ගැළපේ! ඔබ ඇතුළත් කළ Secret එක Cloudflare Production හි <code>PAYHERE_MERCHANT_SECRET</code> සමඟ 100% සමානයි (Hash#{verifySecretResult.candidateFingerprint}).
+                            </p>
+                          ) : verifySecretResult.matchesWww ? (
+                            <p>
+                              ✓ මෙය Cloudflare හි <code>PAYHERE_WWW_MERCHANT_SECRET</code> සමඟ ගැළපේ (Hash#{verifySecretResult.candidateFingerprint}).
+                            </p>
+                          ) : verifySecretResult.matchesAppSecret ? (
+                            <p>
+                              ✕ අවවාදයයි: ඔබ paste කර ඇත්තේ <code>PAYHERE_APP_SECRET</code> එකකි! PayHere Checkout සඳහා Domain Integration හි Merchant Secret භාවිතා කළ යුතුය.
+                            </p>
+                          ) : (
+                            <p>
+                              ✕ නොගැළපේ! ඔබගේ PayHere Merchant Secret (Hash#{verifySecretResult.candidateFingerprint}, {verifySecretResult.candidateLength} chars) සහ දැනට Cloudflare හි active <code>PAYHERE_MERCHANT_SECRET</code> (Hash#{verifySecretResult.activePrimaryFingerprint || 'NONE'}) වෙනස්ය! Cloudflare Pages → Settings → Environment Variables හි Secret එක update කර <strong>Retry deployment</strong> කරන්න.
+                            </p>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
@@ -6016,16 +6323,83 @@ export const AdminPanel: React.FC = () => {
                       ))}
                     </div>
 
-                    <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-950 space-y-1">
+                    {/* Live Checkout Payload URLs Inspector */}
+                    <div className="bg-white border border-indigo-200/80 rounded-xl p-3.5 space-y-2.5 text-xs">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="font-extrabold text-indigo-950 text-[11px]">
+                            PayHere Checkout Payload URLs පරීක්ෂාව (Return / Cancel / Notify URLs)
+                          </div>
+                          <p className="text-[11px] text-slate-600">
+                            Live ගෙවීම් වලදී PayHere වෙත යවන <code>return_url</code>, <code>cancel_url</code> සහ <code>notify_url</code> සියල්ල <code>https://epssrilanka.lk</code> ලෙසම යවන බව තහවුරු කරන්න.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={payloadPreviewLoading}
+                          onClick={() => void handlePreviewPayHerePayloadUrls()}
+                          className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs shrink-0 cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5 self-start"
+                        >
+                          {payloadPreviewLoading ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          )}
+                          <span>Payload URLs පරීක්ෂා කරන්න</span>
+                        </button>
+                      </div>
+                      {payloadPreviewResult && (
+                        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5 font-mono text-[11px] text-slate-800">
+                          {payloadPreviewResult.error ? (
+                            <p className="text-rose-700 font-bold">{payloadPreviewResult.error}</p>
+                          ) : (
+                            <>
+                              <div>
+                                <span className="font-bold text-indigo-800">checkoutUrl:</span>{' '}
+                                <span className="break-all">{payloadPreviewResult.checkoutUrl}</span>
+                              </div>
+                              <div>
+                                <span className="font-bold text-indigo-800">return_url:</span>{' '}
+                                <span className="break-all">{payloadPreviewResult.payloadUrls?.return_url}</span>
+                              </div>
+                              <div>
+                                <span className="font-bold text-indigo-800">cancel_url:</span>{' '}
+                                <span className="break-all">{payloadPreviewResult.payloadUrls?.cancel_url}</span>
+                              </div>
+                              <div>
+                                <span className="font-bold text-indigo-800">notify_url:</span>{' '}
+                                <span className="break-all">{payloadPreviewResult.payloadUrls?.notify_url}</span>
+                              </div>
+                              <div>
+                                <span className="font-bold text-indigo-800">merchant_id:</span>{' '}
+                                {payloadPreviewResult.payloadUrls?.merchant_id || '—'} ·{' '}
+                                <span className="font-bold text-indigo-800">env:</span>{' '}
+                                {payloadPreviewResult.environment} ·{' '}
+                                <span className="font-bold text-indigo-800">hashPrefix:</span>{' '}
+                                {payloadPreviewResult.payloadUrls?.hashPrefix || '—'}
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-3.5 text-[11px] text-amber-950 space-y-1.5">
                       <p className="font-extrabold">
-                        PH-0013 (Unauthorized payment request) වැළැක්වීමේ පරීක්ෂාව:
+                        PH-0013 / PH-0014 (Unauthorized payment request) ස්ථිර විසඳුම් පරීක්ෂාව:
                       </p>
-                      <ul className="list-disc pl-4 space-y-0.5 leading-relaxed">
+                      <ul className="list-disc pl-4 space-y-1 leading-relaxed">
                         <li>
-                          Live PayHere ගෙවීම් අනිවාර්යයෙන්ම <code className="font-mono font-bold">https://epssrilanka.lk</code> මගින් පමණක් ආරම්භ කළ යුතුය (AI Studio Preview, <code className="font-mono">pages.dev</code>, හෝ <code className="font-mono">www.</code> මත PayHere Live Mode ප්‍රතික්ෂේප කෙරේ).
+                          PayHere Merchant Portal → Integrations හි <strong>Domain</strong> type යටතේ <strong><code className="font-mono font-bold">epssrilanka.lk</code></strong> ලෙස පමණක් (https:// හෝ / නොමැතිව) තබා එහි Status එක <strong className="text-emerald-800">Approved</strong> දැයි බලන්න (<code className="font-mono">Pending</code> නම් PayHere අනුමත කරන තෙක් <code className="font-mono font-bold">PH-0013</code> එයි).
                         </li>
                         <li>
-                          Cloudflare Pages Production Secrets හි <code className="font-mono font-bold">PAYHERE_MERCHANT_ID=265735</code>, PayHere Portal හි <code className="font-mono font-bold">epssrilanka.lk</code> පේළියට අදාළ නිවැරදි <code className="font-mono font-bold">PAYHERE_MERCHANT_SECRET</code> (අතිරික්ත හිස්තැන් නොමැතිව), සහ <code className="font-mono font-bold">PAYHERE_ENV=live</code> සැකසී ඇත්දැයි තහවුරු කරන්න.
+                          <strong>APP</strong> type යටතේ සෑදූ <code className="font-mono font-bold">www.epssrilanka.lk</code> වැනි අමතර entries ඇත්නම් ඒවා <strong>Delete</strong> කරන්න.
+                        </li>
+                        <li>
+                          PayHere Portal හි <code className="font-mono font-bold">epssrilanka.lk</code> (Domain) පේළියට අදාළ <strong>Merchant Secret</strong> එක Cloudflare Pages → Production Secrets හි <code className="font-mono font-bold">PAYHERE_MERCHANT_SECRET</code> ලෙස save කර, අනිවාර්යයෙන්ම <strong>Retry deployment / Redeploy</strong> කරන්න.
+                        </li>
+                        <li>
+                          සැමවිටම <code className="font-mono font-bold">https://epssrilanka.lk</code> වෙතින් ගෙවීම් පරීක්ෂා කරන්න (<code className="font-mono">pages.dev</code> හෝ AI Studio preview වෙතින් Live PayHere ගෙවීම් ප්‍රතික්ෂේප වේ; <code className="font-mono">www.epssrilanka.lk</code> ස්වයංක්‍රීයව <code className="font-mono">epssrilanka.lk</code> වෙත 301 Redirect වේ).
                         </li>
                       </ul>
                     </div>

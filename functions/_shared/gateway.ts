@@ -839,6 +839,12 @@ type StudyActivitySection =
   | 'dictionary'
   | 'books_audio_video';
 
+interface BeginnerChapterStepProgressData {
+  visitedTabs: string[];
+  completedSets: string[];
+  setScores: Record<string, number>;
+}
+
 interface StudentStudyProgressData {
   ubtNewExamIds: string[];
   ubtCompletedExamIds: string[];
@@ -858,6 +864,13 @@ interface StudentStudyProgressData {
   dictSearchCycle: string;
   dictSearchesToday: string[];
   dailyActivityLog: Record<string, DailySectionActivityData>;
+  beginnerCompletedChapters: Record<string, string>;
+  beginnerChapterProgress: Record<string, BeginnerChapterStepProgressData>;
+  beginnerUnlockedCount: number;
+  beginnerNextUnlockAt?: string;
+  beginnerNewlyUnlockedChapterId?: string;
+  beginnerNewlyUnlockedAt?: string;
+  beginnerSeenUnlockChapterId?: string;
 }
 
 function createEmptyStudyProgress(now: Date = new Date()): StudentStudyProgressData {
@@ -877,6 +890,9 @@ function createEmptyStudyProgress(now: Date = new Date()): StudentStudyProgressD
     dictSearchCycle: cycle,
     dictSearchesToday: [],
     dailyActivityLog: {},
+    beginnerCompletedChapters: {},
+    beginnerChapterProgress: {},
+    beginnerUnlockedCount: 1,
   };
 }
 
@@ -954,7 +970,140 @@ function parseStudyProgress(raw: unknown, now: Date = new Date()): StudentStudyP
     dictSearchCycle,
     dictSearchesToday: strArr(r.dictSearchesToday),
     dailyActivityLog: sanitizeDailyActivityLog(r.dailyActivityLog),
+    beginnerCompletedChapters: (() => {
+      const out: Record<string, string> = {};
+      if (r.beginnerCompletedChapters && typeof r.beginnerCompletedChapters === 'object') {
+        for (const [k, v] of Object.entries(r.beginnerCompletedChapters as Record<string, unknown>)) {
+          if (/^chapter[1-5]$/.test(k) && typeof v === 'string' && !Number.isNaN(Date.parse(v))) {
+            out[k] = v;
+          }
+        }
+      }
+      return out;
+    })(),
+    beginnerChapterProgress: (() => {
+      const out: Record<string, BeginnerChapterStepProgressData> = {};
+      if (r.beginnerChapterProgress && typeof r.beginnerChapterProgress === 'object') {
+        for (const [k, v] of Object.entries(r.beginnerChapterProgress as Record<string, unknown>)) {
+          if (!/^chapter[1-5]$/.test(k) || !v || typeof v !== 'object') continue;
+          const item = v as Record<string, unknown>;
+          const visitedTabs = Array.isArray(item.visitedTabs)
+            ? Array.from(
+                new Set(
+                  item.visitedTabs
+                    .map((t) => String(t || '').trim())
+                    .filter((t) => /^[a-z0-9_]{1,32}$/i.test(t))
+                )
+              ).slice(0, 15)
+            : [];
+          const completedSets = Array.isArray(item.completedSets)
+            ? Array.from(
+                new Set(
+                  item.completedSets
+                    .map((s) => String(s || '').trim())
+                    .filter((s) => s === 'set1' || s === 'set2' || s === 'set3')
+                )
+              )
+            : [];
+          const setScores: Record<string, number> = {};
+          if (item.setScores && typeof item.setScores === 'object') {
+            for (const [sk, sv] of Object.entries(item.setScores as Record<string, unknown>)) {
+              if (sk === 'set1' || sk === 'set2' || sk === 'set3') {
+                setScores[sk] = Math.max(0, Math.floor(Number(sv ?? 0) || 0));
+              }
+            }
+          }
+          out[k] = { visitedTabs, completedSets, setScores };
+        }
+      }
+      return out;
+    })(),
+    beginnerUnlockedCount: Math.max(
+      1,
+      Math.min(5, Math.floor(Number(r.beginnerUnlockedCount ?? 1) || 1))
+    ),
+    beginnerNextUnlockAt:
+      typeof r.beginnerNextUnlockAt === 'string' && !Number.isNaN(Date.parse(r.beginnerNextUnlockAt))
+        ? r.beginnerNextUnlockAt
+        : undefined,
+    beginnerNewlyUnlockedChapterId:
+      typeof r.beginnerNewlyUnlockedChapterId === 'string' &&
+      /^chapter[1-5]$/.test(r.beginnerNewlyUnlockedChapterId)
+        ? r.beginnerNewlyUnlockedChapterId
+        : undefined,
+    beginnerNewlyUnlockedAt:
+      typeof r.beginnerNewlyUnlockedAt === 'string' &&
+      !Number.isNaN(Date.parse(r.beginnerNewlyUnlockedAt))
+        ? r.beginnerNewlyUnlockedAt
+        : undefined,
+    beginnerSeenUnlockChapterId:
+      typeof r.beginnerSeenUnlockChapterId === 'string' &&
+      /^chapter[1-5]$/.test(r.beginnerSeenUnlockChapterId)
+        ? r.beginnerSeenUnlockChapterId
+        : undefined,
   };
+}
+
+const BEGINNER_DRIP_MS = 24 * 60 * 60 * 1000;
+
+function evaluateBeginnerChapterUnlocks(
+  prog: StudentStudyProgressData,
+  now: Date = new Date()
+): boolean {
+  let changed = false;
+  if (!prog.beginnerCompletedChapters || typeof prog.beginnerCompletedChapters !== 'object') {
+    prog.beginnerCompletedChapters = {};
+    changed = true;
+  }
+  let unlocked = Math.max(1, Math.min(5, Math.floor(Number(prog.beginnerUnlockedCount ?? 1) || 1)));
+  if (prog.beginnerUnlockedCount !== unlocked) {
+    prog.beginnerUnlockedCount = unlocked;
+    changed = true;
+  }
+
+  const nowMs = now.getTime();
+  while (unlocked < 5) {
+    const currentId = `chapter${unlocked}`;
+    const completedIso = prog.beginnerCompletedChapters[currentId];
+    if (!completedIso) {
+      if (prog.beginnerNextUnlockAt) {
+        prog.beginnerNextUnlockAt = undefined;
+        changed = true;
+      }
+      break;
+    }
+    const completedMs = Date.parse(completedIso);
+    if (Number.isNaN(completedMs)) {
+      break;
+    }
+    const unlockAtMs = completedMs + BEGINNER_DRIP_MS;
+    if (nowMs >= unlockAtMs) {
+      unlocked += 1;
+      const newChapterId = `chapter${unlocked}`;
+      prog.beginnerUnlockedCount = unlocked;
+      prog.beginnerNextUnlockAt = undefined;
+      prog.beginnerNewlyUnlockedChapterId = newChapterId;
+      prog.beginnerNewlyUnlockedAt = new Date(unlockAtMs).toISOString();
+      if (prog.beginnerSeenUnlockChapterId === newChapterId) {
+        prog.beginnerSeenUnlockChapterId = undefined;
+      }
+      changed = true;
+    } else {
+      const nextIso = new Date(unlockAtMs).toISOString();
+      if (prog.beginnerNextUnlockAt !== nextIso) {
+        prog.beginnerNextUnlockAt = nextIso;
+        changed = true;
+      }
+      break;
+    }
+  }
+
+  if (unlocked >= 5 && prog.beginnerNextUnlockAt) {
+    prog.beginnerNextUnlockAt = undefined;
+    changed = true;
+  }
+
+  return changed;
 }
 
 function ensureDailyCycleReset(
@@ -1182,9 +1331,14 @@ function syncStudentStudyProgress(params: {
     audioSearchesToday: [...params.progress.audioSearchesToday],
     dictSearchesToday: [...(params.progress.dictSearchesToday || [])],
     dailyActivityLog: { ...(params.progress.dailyActivityLog || {}) },
+    beginnerCompletedChapters: { ...(params.progress.beginnerCompletedChapters || {}) },
+    beginnerChapterProgress: { ...(params.progress.beginnerChapterProgress || {}) },
   };
 
   let changed = ensureDailyCycleReset(next, now);
+  if (evaluateBeginnerChapterUnlocks(next, now)) {
+    changed = true;
+  }
 
   if (!isActive) {
     return { progress: next, changed };
@@ -1343,22 +1497,41 @@ async function saveNotificationJsonStore(
   rowId: string,
   title: string,
   value: unknown
-): Promise<void> {
-  await sbRest(env, 'notification_ads', {
+): Promise<{ ok: boolean; error?: string }> {
+  const payloadStr = JSON.stringify(value);
+  let res = await sbRest(env, 'notification_ads', {
     method: 'POST',
-    prefer: 'resolution=merge-duplicates',
+    prefer: 'resolution=merge-duplicates,return=representation',
     body: {
       id: rowId,
       title,
-      message: JSON.stringify(value),
+      message: payloadStr,
       image_url: null,
       action_text: null,
       action_url: null,
-      target_placement: 'all',
+      target_placement: 'home',
       type: 'info',
       is_active: false,
     },
   });
+  if (!res.ok) {
+    res = await sbRest(env, 'notification_ads', {
+      method: 'POST',
+      prefer: 'resolution=merge-duplicates,return=representation',
+      body: {
+        id: rowId,
+        title,
+        message: payloadStr,
+        image_url: null,
+        action_text: null,
+        action_url: null,
+        target_placement: 'all',
+        type: 'info',
+        is_active: false,
+      },
+    });
+  }
+  return { ok: res.ok, error: res.error };
 }
 
 async function loadStudentProgressMap(
@@ -1427,14 +1600,75 @@ async function saveStudentProgressRecord(
   void patchRes;
 }
 
+type StudentWhatsappSentMapEntry = {
+  sentAt: string | null;
+  sentBy: string | null;
+  updatedAt?: string;
+};
+
 async function loadStudentWhatsappSentMap(
   env: GatewayEnv
-): Promise<Record<string, { sentAt: string; sentBy: string }>> {
-  return loadNotificationJsonStore<Record<string, { sentAt: string; sentBy: string }>>(
+): Promise<Record<string, StudentWhatsappSentMapEntry>> {
+  return loadNotificationJsonStore<Record<string, StudentWhatsappSentMapEntry>>(
     env,
     'eps_student_whatsapp_sent_store',
     {}
   );
+}
+
+async function persistStudentWhatsappSentState(
+  env: GatewayEnv,
+  targetId: string,
+  sent: boolean,
+  nowIso: string | null,
+  sentBy: string | null
+): Promise<{ ok: boolean; studentColumnUpdated: boolean; storeUpdated: boolean; error?: string }> {
+  const stuPatchRes = await sbRest<Record<string, unknown>[]>(
+    env,
+    `students?id=eq.${encodeURIComponent(targetId)}`,
+    {
+      method: 'PATCH',
+      prefer: 'return=representation',
+      body: {
+        whatsapp_sent_at: nowIso,
+        whatsapp_sent_by: sentBy,
+      },
+    }
+  );
+  const studentColumnUpdated = Boolean(
+    stuPatchRes.ok && Array.isArray(stuPatchRes.data) && stuPatchRes.data.length > 0
+  );
+
+  const map = await loadStudentWhatsappSentMap(env);
+  if (sent && nowIso) {
+    map[targetId] = {
+      sentAt: nowIso,
+      sentBy: sentBy || 'admin',
+      updatedAt: new Date().toISOString(),
+    };
+  } else if (studentColumnUpdated) {
+    delete map[targetId];
+  } else {
+    map[targetId] = {
+      sentAt: null,
+      sentBy: null,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const storeRes = await saveNotificationJsonStore(
+    env,
+    'eps_student_whatsapp_sent_store',
+    'EPS Student WhatsApp Sent Store',
+    map
+  );
+
+  return {
+    ok: studentColumnUpdated || storeRes.ok,
+    studentColumnUpdated,
+    storeUpdated: storeRes.ok,
+    error: !studentColumnUpdated && !storeRes.ok ? stuPatchRes.error || storeRes.error : undefined,
+  };
 }
 
 function normalizeStudentRowForClient(row: Record<string, unknown>): Record<string, unknown> {
@@ -1812,6 +2046,7 @@ export async function handleGatewayBootstrap(
   let normalizedAdminStudents: Record<string, unknown>[] = [];
   if (isAdmin && adminStudentsRes?.ok && Array.isArray(adminStudentsRes.data)) {
     const waSentMap = await loadStudentWhatsappSentMap(env);
+    const adminOrderRows = Array.isArray(adminOrdersRes?.data) ? adminOrdersRes.data : [];
     normalizedAdminStudents = adminStudentsRes.data.map((row) => {
       const norm = normalizeStudentRowForClient(row);
       if (norm.__expired && row.id) {
@@ -1822,9 +2057,26 @@ export async function handleGatewayBootstrap(
       }
       delete norm.__expired;
       const sid = String(norm.id || '');
-      if (!norm.whatsapp_sent_at && waSentMap[sid]) {
-        norm.whatsapp_sent_at = waSentMap[sid].sentAt;
-        norm.whatsapp_sent_by = waSentMap[sid].sentBy;
+      const storeEntry = waSentMap[sid];
+      if (storeEntry !== undefined) {
+        if (storeEntry.sentAt === null) {
+          norm.whatsapp_sent_at = null;
+          norm.whatsapp_sent_by = null;
+        } else if (!norm.whatsapp_sent_at && storeEntry.sentAt) {
+          norm.whatsapp_sent_at = storeEntry.sentAt;
+          norm.whatsapp_sent_by = storeEntry.sentBy;
+        }
+      } else if (!norm.whatsapp_sent_at && adminOrderRows.length > 0) {
+        const matchedSentOrder = adminOrderRows.find(
+          (o) =>
+            o.status === 'approved' &&
+            Boolean(o.credentials_sent_at) &&
+            doesStudentRowOwnOrderRow(norm, o)
+        );
+        if (matchedSentOrder) {
+          norm.whatsapp_sent_at = matchedSentOrder.credentials_sent_at;
+          norm.whatsapp_sent_by = matchedSentOrder.credentials_sent_by || 'admin';
+        }
       }
       return norm;
     });
@@ -4290,6 +4542,206 @@ export async function handleGatewayAction(
       return { status: 200, body: { ok: true, studyProgress: prog } };
     }
 
+    case 'record_beginner_chapter_step': {
+      const denied = requireStudentOrAdmin();
+      if (denied) return denied;
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true } };
+      }
+      const chapterId = String(payload.chapterId || '').trim();
+      const match = /^chapter([1-5])$/.exec(chapterId);
+      if (!match) {
+        return { status: 400, body: { ok: false, error: 'Invalid chapterId' } };
+      }
+      const chapterNum = Number(match[1]);
+      const visitedTab =
+        typeof payload.visitedTab === 'string' && /^[a-z0-9_]{1,32}$/i.test(payload.visitedTab.trim())
+          ? payload.visitedTab.trim()
+          : '';
+      const completedSet =
+        payload.completedSet === 'set1' || payload.completedSet === 'set2' || payload.completedSet === 'set3'
+          ? String(payload.completedSet)
+          : '';
+      const setScore = Math.max(0, Math.floor(Number(payload.setScore ?? 0) || 0));
+
+      const studentId = claims.userId;
+      const stuRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+      );
+      const rawStu = stuRes.data?.[0];
+      if (!rawStu) return { status: 200, body: { ok: false, error: 'Student not found' } };
+      const stu = normalizeStudentRowForClient(rawStu);
+      if (stu.is_active !== true) {
+        return { status: 200, body: { ok: false, error: 'Account pending activation' } };
+      }
+
+      const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+      const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+      const now = new Date();
+      ensureDailyCycleReset(prog, now);
+      evaluateBeginnerChapterUnlocks(prog, now);
+
+      const tier = String(stu.package_tier || 'free').toLowerCase();
+      const isPaidUnlimited = ['silver', 'gold', 'premium'].includes(tier);
+      if (!isPaidUnlimited && chapterNum > (prog.beginnerUnlockedCount || 1)) {
+        return {
+          status: 200,
+          body: {
+            ok: false,
+            error: 'පෙර පාඩම අවසන් කර පැය 24ක් ගතවීමෙන් පසුව මෙම පාඩම විවෘත වේ.',
+            studyProgress: prog,
+          },
+        };
+      }
+
+      if (!prog.beginnerChapterProgress || typeof prog.beginnerChapterProgress !== 'object') {
+        prog.beginnerChapterProgress = {};
+      }
+      const prevEntry = prog.beginnerChapterProgress[chapterId] || {
+        visitedTabs: [],
+        completedSets: [],
+        setScores: {},
+      };
+      const nextVisited = [...prevEntry.visitedTabs];
+      let stepChanged = false;
+      if (visitedTab && !nextVisited.includes(visitedTab) && nextVisited.length < 15) {
+        nextVisited.push(visitedTab);
+        stepChanged = true;
+      }
+      const nextSets = [...prevEntry.completedSets];
+      const nextScores = { ...prevEntry.setScores };
+      if (completedSet) {
+        if (!nextSets.includes(completedSet)) {
+          nextSets.push(completedSet);
+          stepChanged = true;
+        }
+        const prevScore = Number(nextScores[completedSet] ?? -1);
+        if (setScore > prevScore) {
+          nextScores[completedSet] = setScore;
+          stepChanged = true;
+        }
+      }
+
+      prog.beginnerChapterProgress[chapterId] = {
+        visitedTabs: nextVisited,
+        completedSets: nextSets,
+        setScores: nextScores,
+      };
+
+      if (stepChanged) {
+        await saveStudentProgressRecord(env, studentId, prog);
+      }
+
+      return { status: 200, body: { ok: true, studyProgress: prog } };
+    }
+
+    case 'complete_beginner_chapter': {
+      const denied = requireStudentOrAdmin();
+      if (denied) return denied;
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true } };
+      }
+      const chapterId = String(payload.chapterId || '').trim();
+      const match = /^chapter([1-5])$/.exec(chapterId);
+      if (!match) {
+        return { status: 400, body: { ok: false, error: 'Invalid chapterId' } };
+      }
+      const chapterNum = Number(match[1]);
+      const studentId = claims.userId;
+      const stuRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+      );
+      const rawStu = stuRes.data?.[0];
+      if (!rawStu) return { status: 200, body: { ok: false, error: 'Student not found' } };
+      const stu = normalizeStudentRowForClient(rawStu);
+      if (stu.is_active !== true) {
+        return { status: 200, body: { ok: false, error: 'Account pending activation' } };
+      }
+
+      const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+      const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+      const now = new Date();
+      ensureDailyCycleReset(prog, now);
+      evaluateBeginnerChapterUnlocks(prog, now);
+
+      const tier = String(stu.package_tier || 'free').toLowerCase();
+      const isPaidUnlimited = ['silver', 'gold', 'premium'].includes(tier);
+      if (!isPaidUnlimited && chapterNum > (prog.beginnerUnlockedCount || 1)) {
+        return {
+          status: 200,
+          body: {
+            ok: false,
+            error: 'පෙර පාඩම අවසන් කර පැය 24ක් ගතවීමෙන් පසුව මෙම පාඩම විවෘත වේ.',
+            studyProgress: prog,
+          },
+        };
+      }
+
+      const stepProg = prog.beginnerChapterProgress?.[chapterId];
+      const visitedCount = Array.isArray(stepProg?.visitedTabs) ? stepProg.visitedTabs.length : 0;
+      const completedSetsArr = Array.isArray(stepProg?.completedSets) ? stepProg.completedSets : [];
+      const hasAllSets = (['set1', 'set2', 'set3'] as const).every((s) =>
+        completedSetsArr.includes(s)
+      );
+      if (!isPaidUnlimited && (visitedCount < 9 || !hasAllSets)) {
+        return {
+          status: 200,
+          body: {
+            ok: false,
+            error:
+              'මෙම පාඩමේ සියලුම කොටස් (9/9) අධ්‍යයනය කර පැවරුම් කට්ටල 3ම සම්පූර්ණ කළ පසුව පමණක් ඊළඟ පාඩම පැය 24කින් අන්ලොක් වේ.',
+            studyProgress: prog,
+          },
+        };
+      }
+
+      if (!prog.beginnerCompletedChapters[chapterId]) {
+        prog.beginnerCompletedChapters[chapterId] = now.toISOString();
+      }
+      if (prog.beginnerNewlyUnlockedChapterId === chapterId) {
+        prog.beginnerSeenUnlockChapterId = chapterId;
+      }
+      evaluateBeginnerChapterUnlocks(prog, now);
+
+      const deltaMeta = incrementDailyActivityLog(prog, 'beginner', 1, 0, now);
+      await saveStudentProgressRecord(env, studentId, prog, {
+        date: deltaMeta.date,
+        cycleKey: deltaMeta.cycleKey,
+        section: 'beginner',
+        amount: 1,
+      });
+
+      return { status: 200, body: { ok: true, studyProgress: prog } };
+    }
+
+    case 'ack_beginner_chapter_unlock': {
+      const denied = requireStudentOrAdmin();
+      if (denied) return denied;
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true } };
+      }
+      const studentId = claims.userId;
+      const stuRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+      );
+      const rawStu = stuRes.data?.[0];
+      if (!rawStu) return { status: 200, body: { ok: false, error: 'Student not found' } };
+      const stu = normalizeStudentRowForClient(rawStu);
+      const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+      const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+      const targetChapter = String(
+        payload.chapterId || prog.beginnerNewlyUnlockedChapterId || ''
+      ).trim();
+      if (/^chapter[1-5]$/.test(targetChapter)) {
+        prog.beginnerSeenUnlockChapterId = targetChapter;
+        await saveStudentProgressRecord(env, studentId, prog);
+      }
+      return { status: 200, body: { ok: true, studyProgress: prog } };
+    }
+
     case 'record_question_solved': {
       const denied = requireStudentOrAdmin();
       if (denied) return denied;
@@ -4668,35 +5120,21 @@ export async function handleGatewayAction(
     case 'admin_mark_student_whatsapp_sent': {
       const denied = requireAdmin();
       if (denied) return denied;
-      const targetId = String(payload.studentId || '');
+      const targetId = String(payload.studentId || '').trim();
       const sent = payload.sent !== false;
       if (!targetId) return { status: 400, body: { ok: false, error: 'Missing studentId' } };
 
       const nowIso = sent ? String(payload.nowIso || new Date().toISOString()) : null;
       const sentBy = sent ? claims?.username || 'admin' : null;
 
-      await sbRest(env, `students?id=eq.${encodeURIComponent(targetId)}`, {
-        method: 'PATCH',
-        body: {
-          whatsapp_sent_at: nowIso,
-          whatsapp_sent_by: sentBy,
-        },
-      }).catch(() => {});
-
-      const map = await loadStudentWhatsappSentMap(env);
-      if (sent && nowIso) {
-        map[targetId] = { sentAt: nowIso, sentBy: sentBy || 'admin' };
-      } else {
-        delete map[targetId];
-      }
-      await saveNotificationJsonStore(
-        env,
-        'eps_student_whatsapp_sent_store',
-        'EPS Student WhatsApp Sent Store',
-        map
-      );
+      const persistRes = await persistStudentWhatsappSentState(env, targetId, sent, nowIso, sentBy);
 
       // Sync any approved payment_orders belonging to this student so both consoles stay aligned
+      const stuLookup = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=id,username,whatsapp,email&id=eq.${encodeURIComponent(targetId)}&limit=1`
+      );
+      const stuRow = Array.isArray(stuLookup.data) ? stuLookup.data[0] : null;
       await sbRest(
         env,
         `payment_orders?student_id=eq.${encodeURIComponent(targetId)}&status=eq.approved`,
@@ -4709,6 +5147,32 @@ export async function handleGatewayAction(
         }
       ).catch(() => {});
 
+      if (stuRow?.username) {
+        await sbRest(
+          env,
+          `payment_orders?assigned_username=eq.${encodeURIComponent(String(stuRow.username))}&status=eq.approved`,
+          {
+            method: 'PATCH',
+            body: {
+              credentials_sent_at: nowIso,
+              credentials_sent_by: sentBy,
+            },
+          }
+        ).catch(() => {});
+      }
+
+      if (!persistRes.ok) {
+        return {
+          status: 200,
+          body: {
+            ok: false,
+            error:
+              persistRes.error ||
+              'ඩේටාබේස් යාවත්කාලීන කිරීම අසාර්ථකයි. කරුණාකර Supabase SQL කේතය ක්‍රියාත්මක කර නැවත උත්සාහ කරන්න.',
+          },
+        };
+      }
+
       return {
         status: 200,
         body: {
@@ -4716,6 +5180,8 @@ export async function handleGatewayAction(
           studentId: targetId,
           whatsappSentAt: nowIso,
           whatsappSentBy: sentBy,
+          studentColumnUpdated: persistRes.studentColumnUpdated,
+          storeUpdated: persistRes.storeUpdated,
         },
       };
     }
@@ -5331,26 +5797,97 @@ export async function handleGatewayAction(
     case 'admin_mark_payhere_credentials_sent': {
       const denied = requireAdmin();
       if (denied) return denied;
-      const orderId = String(payload.orderId || '');
+      const orderId = String(payload.orderId || '').trim();
       const sent = Boolean(payload.sent);
+      const nowIso = sent ? String(payload.nowIso || new Date().toISOString()) : null;
+      const sentBy = sent ? claims?.username || 'admin' : null;
+
+      let orderUpdated = false;
+      let rpcData: Record<string, unknown> | null = null;
+      let orderErr: string | undefined;
+
       if (claims?.adminPaymentToken) {
-        const rpcRes = await sbRpc(env, 'admin_mark_payhere_credentials_sent', {
+        const rpcRes = await sbRpc<Record<string, unknown>>(env, 'admin_mark_payhere_credentials_sent', {
           p_admin_token: claims.adminPaymentToken,
           p_order_id: orderId,
           p_sent: sent,
         });
         if (rpcRes.ok && (rpcRes.data as { success?: boolean })?.success) {
-          return { status: 200, body: { ok: true, data: rpcRes.data } };
+          orderUpdated = true;
+          rpcData = rpcRes.data;
+        } else {
+          orderErr = rpcRes.error;
         }
       }
-      const res = await sbRest(env, `payment_orders?id=eq.${encodeURIComponent(orderId)}`, {
-        method: 'PATCH',
+
+      if (!orderUpdated) {
+        const res = await sbRest<Record<string, unknown>[]>(
+          env,
+          `payment_orders?id=eq.${encodeURIComponent(orderId)}`,
+          {
+            method: 'PATCH',
+            prefer: 'return=representation',
+            body: {
+              credentials_sent_at: nowIso,
+              credentials_sent_by: sentBy,
+            },
+          }
+        );
+        orderUpdated = res.ok;
+        if (!res.ok) orderErr = res.error;
+      }
+
+      // Also resolve the owning student and persist student WhatsApp sent state in live DB
+      let matchedStudentId = String(payload.studentId || '').trim();
+      const ordLookup = await sbRest<Record<string, unknown>[]>(
+        env,
+        `payment_orders?select=id,student_id,assigned_username,nic,whatsapp,email&id=eq.${encodeURIComponent(orderId)}&limit=1`
+      );
+      const ordRow = Array.isArray(ordLookup.data) ? ordLookup.data[0] : null;
+      if (!matchedStudentId && ordRow?.student_id) {
+        matchedStudentId = String(ordRow.student_id).trim();
+      }
+      if (!matchedStudentId && ordRow) {
+        const stuRes = await sbRest<Record<string, unknown>[]>(env, 'students?select=id,username,whatsapp,email');
+        if (stuRes.ok && Array.isArray(stuRes.data)) {
+          const found = stuRes.data.find((s) => doesStudentRowOwnOrderRow(s, ordRow));
+          if (found?.id) {
+            matchedStudentId = String(found.id);
+          }
+        }
+      }
+
+      const resolvedAt = sent
+        ? String(rpcData?.credentials_sent_at || nowIso || new Date().toISOString())
+        : null;
+      const resolvedBy = sent ? String(rpcData?.credentials_sent_by || sentBy || 'admin') : null;
+
+      let studentSyncOk = false;
+      if (matchedStudentId) {
+        const stuSync = await persistStudentWhatsappSentState(
+          env,
+          matchedStudentId,
+          sent,
+          resolvedAt,
+          resolvedBy
+        );
+        studentSyncOk = stuSync.ok;
+      }
+
+      return {
+        status: 200,
         body: {
-          credentials_sent_at: sent ? payload.nowIso : null,
-          credentials_sent_by: sent ? claims?.username || 'admin' : null,
+          ok: orderUpdated || studentSyncOk,
+          error: orderUpdated || studentSyncOk ? undefined : orderErr,
+          data: {
+            ...(rpcData || {}),
+            success: orderUpdated || studentSyncOk,
+            credentials_sent_at: resolvedAt,
+            credentials_sent_by: resolvedBy,
+            studentId: matchedStudentId || undefined,
+          },
         },
-      });
-      return { status: 200, body: { ok: res.ok, error: res.error } };
+      };
     }
 
     case 'admin_update_package_config': {

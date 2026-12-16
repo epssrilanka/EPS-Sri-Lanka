@@ -1,27 +1,39 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
+  Bell,
   BookOpen,
+  CalendarDays,
   ChevronDown,
+  ClipboardCheck,
+  Compass,
+  FileBadge2,
   FileQuestion,
   GraduationCap,
+  Headphones,
   Home,
+  IdCard,
   Languages,
   LayoutDashboard,
   LifeBuoy,
   LogIn,
   LogOut,
   Menu,
+  Newspaper,
   Package,
   Search,
   ShieldCheck,
-  UserCheck,
+  UserPlus,
   Video,
   X,
 } from 'lucide-react';
+import type { EpsServiceTabKey } from '../types';
 
 type HeaderNavTarget =
   | 'home'
+  | 'login'
+  | 'register'
+  | 'packages'
   | 'beginner'
   | 'ubt_exam'
   | 'dashboard'
@@ -31,17 +43,19 @@ type HeaderNavTarget =
   | 'books'
   | 'audio'
   | 'videos'
+  | 'notices'
+  | 'eps_services'
   | 'support';
 
-type DropdownGroupKey = 'learn' | 'practice';
+type DropdownGroupKey = 'learn' | 'practice' | 'eps';
 
 export const Header: React.FC = () => {
   const {
     currentUser,
     activeView,
     setActiveView,
-    setActiveModal,
-    setSelectedCheckoutPackage,
+    selectedEpsServiceTab,
+    openEpsService,
     logout,
   } = useApp();
 
@@ -99,28 +113,20 @@ export const Header: React.FC = () => {
     setOpenDropdown(null);
   };
 
-  const handleScrollToPackages = (e?: React.MouseEvent) => {
-    setMobileMenuOpen(false);
-    setOpenDropdown(null);
-    if (activeView !== 'home') {
-      e?.preventDefault();
-      setActiveView('home');
-      window.setTimeout(() => {
-        document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth' });
-      }, 120);
-    } else {
-      e?.preventDefault();
-      document.getElementById('packages')?.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
-
   const isLearnGroupActive = ['beginner', 'books', 'audio', 'dictionary', 'videos'].includes(
     activeView
   );
   const isPracticeGroupActive = ['ubt_exam', 'questions'].includes(activeView);
+  const isEpsGroupActive = ['notices', 'eps_services'].includes(activeView);
+
+  const handleOpenEpsTab = (tab: EpsServiceTabKey) => {
+    openEpsService(tab);
+    setMobileMenuOpen(false);
+    setOpenDropdown(null);
+  };
 
   const navBtnClass = (isActive: boolean) =>
-    `nav-item-animated px-3 py-2 rounded-xl text-[13px] font-bold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+    `nav-item-animated px-2.5 xl:px-3 py-2 rounded-xl text-[13px] font-bold transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
       isActive
         ? 'text-[#092B63] font-extrabold bg-blue-50/80'
         : 'text-slate-700 hover:text-[#092B63] hover:bg-slate-50'
@@ -147,9 +153,15 @@ export const Header: React.FC = () => {
     },
     {
       target: 'books',
-      title: 'පොත් සහ ශබ්ද පට',
-      subtitle: 'EPS පොත් 1 & 2 (PDF) සහ Audio Pack',
+      title: 'පොත් 1 & 2 (PDF)',
+      subtitle: 'නිල EPS-TOPIK පෙළ පොත් සහ අත්පොත්',
       icon: <BookOpen className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />,
+    },
+    {
+      target: 'audio',
+      title: 'ශබ්ද පට (Audio Pack)',
+      subtitle: 'Listening & Audio පුහුණු පට',
+      icon: <Headphones className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />,
     },
     {
       target: 'dictionary',
@@ -182,6 +194,64 @@ export const Header: React.FC = () => {
       title: 'ප්‍රශ්න බැංකුව 2000+',
       subtitle: 'සිංහල විවරණ සහිත දෛනික පුහුණුව',
       icon: <FileQuestion className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />,
+    },
+  ];
+
+  const epsServiceMenuItems: Array<{
+    key: string;
+    title: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    onSelect: () => void;
+    isActive: boolean;
+  }> = [
+    {
+      key: 'notices',
+      title: 'Notifications සහ නිවේදන',
+      subtitle: 'නවතම Notifications සහ විශේෂ දැන්වීම්',
+      icon: <Bell className="w-4 h-4 text-[#C51D3A] shrink-0 mt-0.5" />,
+      onSelect: () => handleNav('notices'),
+      isActive: activeView === 'notices',
+    },
+    {
+      key: 'registration',
+      title: 'විභාග ලියාපදිංචිය (Register)',
+      subtitle: 'SLBFE EPS-TOPIK විභාගයට ලියාපදිංචි වීම',
+      icon: <ClipboardCheck className="w-4 h-4 text-[#092B63] shrink-0 mt-0.5" />,
+      onSelect: () => handleOpenEpsTab('registration'),
+      isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'registration',
+    },
+    {
+      key: 'admission',
+      title: 'Admission ලබා ගැනීම',
+      subtitle: 'SLBFE Korean Exam Admission Portal',
+      icon: <FileBadge2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />,
+      onSelect: () => handleOpenEpsTab('admission'),
+      isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'admission',
+    },
+    {
+      key: 'dates',
+      title: 'විභාග දින ලබා ගැනීම',
+      subtitle: 'විභාග කාලසටහන් සහ දින පරීක්ෂාව',
+      icon: <CalendarDays className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />,
+      onSelect: () => handleOpenEpsTab('dates'),
+      isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'dates',
+    },
+    {
+      key: 'passport',
+      title: 'පාස්පෝට් සකස් කරගැනීම',
+      subtitle: 'ආගමන විගමන නිල සේවා සහ උපදෙස්',
+      icon: <IdCard className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />,
+      onSelect: () => handleOpenEpsTab('passport'),
+      isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'passport',
+    },
+    {
+      key: 'news',
+      title: 'EPS NEWS & Updates',
+      subtitle: 'SLBFE Official Latest NEWS',
+      icon: <Newspaper className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />,
+      onSelect: () => handleOpenEpsTab('news'),
+      isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'news',
     },
   ];
 
@@ -347,12 +417,70 @@ export const Header: React.FC = () => {
             )}
           </div>
 
-          {/* Category 4: Packages (Non-student or quick compare) */}
+          {/* Category 4: EPS Exam Services & Notices Dropdown */}
+          <div
+            className="relative"
+            onMouseEnter={() => handleGroupMouseEnter('eps')}
+            onMouseLeave={handleGroupMouseLeave}
+          >
+            <button
+              type="button"
+              data-active={isEpsGroupActive}
+              aria-expanded={openDropdown === 'eps'}
+              aria-haspopup="menu"
+              onClick={() =>
+                setOpenDropdown((prev) => (prev === 'eps' ? null : 'eps'))
+              }
+              className={navBtnClass(isEpsGroupActive || openDropdown === 'eps')}
+            >
+              <Compass className="w-4 h-4 text-emerald-700" />
+              <span>EPS සේවා &amp; නිවේදන</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                  openDropdown === 'eps' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {openDropdown === 'eps' && (
+              <div className="absolute left-0 top-full pt-2 w-76 z-50">
+                <div
+                  role="menu"
+                  className="nav-dropdown-enter bg-white rounded-2xl border border-slate-200 shadow-xl p-2 space-y-1"
+                >
+                  {epsServiceMenuItems.map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      role="menuitem"
+                      onClick={item.onSelect}
+                      className={dropdownItemClass(item.isActive)}
+                    >
+                      {item.icon}
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold">{item.title}</div>
+                        <div className="text-[11px] text-slate-500 font-normal leading-snug">
+                          {item.subtitle}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Category 5: Packages (Dedicated Page) */}
           {currentUser?.role !== 'student' && (
             <a
-              href="#packages"
-              onClick={handleScrollToPackages}
-              className={navBtnClass(false)}
+              href="/packages"
+              data-active={activeView === 'packages'}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                handleNav('packages');
+              }}
+              className={navBtnClass(activeView === 'packages')}
             >
               <Package className="w-4 h-4 text-amber-600" />
               <span>පැකේජ</span>
@@ -426,26 +554,38 @@ export const Header: React.FC = () => {
             </div>
           ) : (
             <div className="flex items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={() => setActiveModal('login')}
-                className="px-2.5 sm:px-3.5 py-2 text-xs font-bold text-[#092B63] bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Login</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedCheckoutPackage('premium');
-                  setActiveModal('checkout');
+              <a
+                href="/login"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  handleNav('login');
                 }}
-                className="px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-xs flex items-center gap-1 sm:gap-1.5 cursor-pointer"
+                className={`px-2.5 sm:px-3.5 py-2 text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 flex items-center gap-1 cursor-pointer ${
+                  activeView === 'login'
+                    ? 'bg-[#092B63] text-white shadow-xs'
+                    : 'text-[#092B63] bg-slate-100 hover:bg-slate-200'
+                }`}
               >
-                <UserCheck className="w-3.5 h-3.5 text-amber-300" />
-                <span>පැකේජ</span>
-                <span className="hidden sm:inline">ලබාගන්න</span>
-              </button>
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
+                <span>Login</span>
+              </a>
+              <a
+                href="/register"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                  e.preventDefault();
+                  handleNav('register');
+                }}
+                className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-bold rounded-xl transition-colors whitespace-nowrap shrink-0 shadow-xs flex items-center gap-1 sm:gap-1.5 cursor-pointer ${
+                  activeView === 'register'
+                    ? 'bg-[#C51D3A] text-white'
+                    : 'text-white bg-[#092B63] hover:bg-[#164B9B]'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Register</span>
+              </a>
             </div>
           )}
 
@@ -565,11 +705,55 @@ export const Header: React.FC = () => {
             )}
           </div>
 
+          {/* Mobile Accordion Group 3: EPS Exam Services & Notices */}
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+            <button
+              type="button"
+              onClick={() =>
+                setMobileOpenGroup((prev) => (prev === 'eps' ? null : 'eps'))
+              }
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-black text-slate-900 cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Compass className="w-4 h-4 text-emerald-700" />
+                <span>EPS සේවා &amp; නිවේදන</span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
+                  mobileOpenGroup === 'eps' ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {mobileOpenGroup === 'eps' && (
+              <div className="px-2 pb-2 space-y-1 border-t border-slate-200/80 pt-1.5 bg-white">
+                {epsServiceMenuItems.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={item.onSelect}
+                    className={`w-full text-left px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-bold ${
+                      item.isActive
+                        ? 'bg-blue-50 text-[#092B63]'
+                        : 'text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.title}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           {currentUser?.role !== 'student' && (
             <button
               type="button"
-              onClick={() => handleScrollToPackages()}
-              className="w-full text-left px-3.5 py-2.5 font-bold text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 text-xs"
+              onClick={() => handleNav('packages')}
+              className={`w-full text-left px-3.5 py-2.5 font-bold rounded-xl flex items-center gap-2.5 text-xs ${
+                activeView === 'packages'
+                  ? 'bg-blue-50 text-[#092B63]'
+                  : 'text-slate-800 hover:bg-slate-50'
+              }`}
             >
               <Package className="w-4 h-4 text-amber-600 shrink-0" />
               <span>පැකේජ සහ මිල ගණන්</span>
@@ -579,11 +763,44 @@ export const Header: React.FC = () => {
           <button
             type="button"
             onClick={() => handleNav('support')}
-            className="w-full text-left px-3.5 py-2.5 font-bold text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 text-xs"
+            className={`w-full text-left px-3.5 py-2.5 font-bold rounded-xl flex items-center gap-2.5 text-xs ${
+              activeView === 'support'
+                ? 'bg-blue-50 text-[#092B63]'
+                : 'text-slate-800 hover:bg-slate-50'
+            }`}
           >
             <LifeBuoy className="w-4 h-4 text-rose-600 shrink-0" />
             <span>සහය &amp; Support</span>
           </button>
+
+          {!currentUser && (
+            <div className="pt-2 border-t border-slate-100 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => handleNav('login')}
+                className={`px-3 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  activeView === 'login'
+                    ? 'bg-[#092B63] text-white'
+                    : 'bg-slate-100 text-[#092B63] hover:bg-slate-200'
+                }`}
+              >
+                <LogIn className="w-3.5 h-3.5 shrink-0" />
+                <span>Login</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNav('register')}
+                className={`px-3 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  activeView === 'register'
+                    ? 'bg-[#C51D3A] text-white'
+                    : 'bg-[#092B63] text-white hover:bg-[#164B9B]'
+                }`}
+              >
+                <UserPlus className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span>Register</span>
+              </button>
+            </div>
+          )}
 
           {currentUser && (
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">

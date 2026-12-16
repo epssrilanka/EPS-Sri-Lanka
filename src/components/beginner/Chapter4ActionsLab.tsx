@@ -1,4 +1,4 @@
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import { lazyWithRetry } from '../../utils/lazyWithRetry';
 import { useApp } from '../../context/AppContext';
 import {
@@ -47,6 +47,11 @@ const PdfViewerModal = lazyWithRetry(
 interface Chapter4ActionsLabProps {
   bestAssignmentScore?: number;
   onSaveAssignmentScore: (score: number, total: number) => void;
+  visitedTabs?: string[];
+  completedSets?: string[];
+  savedSetScores?: Record<string, number>;
+  onVisitTab?: (tabId: string) => void;
+  onCompleteAssignmentSet?: (setKey: 'set1' | 'set2' | 'set3', score: number) => void;
 }
 
 type Chapter4Tab =
@@ -83,6 +88,11 @@ const TAB_ORDER: {
 export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
   bestAssignmentScore,
   onSaveAssignmentScore,
+  visitedTabs = [],
+  completedSets = [],
+  savedSetScores,
+  onVisitTab,
+  onCompleteAssignmentSet,
 }) => {
   const { setActiveExamId, setActiveView } = useApp();
   const [activeTab, setActiveTab] = useState<Chapter4Tab>('overview');
@@ -100,11 +110,26 @@ export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
   const [selfChecks, setSelfChecks] = useState<Record<number, boolean>>({ 0: false, 1: false, 2: false });
   const [activeAssignmentSet, setActiveAssignmentSet] = useState<AssignmentSetKey>('set1');
   const [assignmentSetScores, setAssignmentSetScores] = useState<Record<AssignmentSetKey, number>>({
-    set1: 0,
-    set2: 0,
-    set3: 0,
+    set1: Number(savedSetScores?.set1 ?? 0),
+    set2: Number(savedSetScores?.set2 ?? 0),
+    set3: Number(savedSetScores?.set3 ?? 0),
   });
   const [showTextbookPdfModal, setShowTextbookPdfModal] = useState(false);
+
+  useEffect(() => {
+    if (!savedSetScores) return;
+    setAssignmentSetScores((prev) => ({
+      set1: Math.max(prev.set1, Number(savedSetScores.set1 ?? 0)),
+      set2: Math.max(prev.set2, Number(savedSetScores.set2 ?? 0)),
+      set3: Math.max(prev.set3, Number(savedSetScores.set3 ?? 0)),
+    }));
+  }, [savedSetScores]);
+
+  useEffect(() => {
+    if (!visitedTabs.includes(activeTab)) {
+      onVisitTab?.(activeTab);
+    }
+  }, [activeTab, visitedTabs, onVisitTab]);
 
   const { playingKey, activeSegmentIdx, playKorean, playTeacherSequence, stopAudio } = useKoreanAudio();
 
@@ -115,6 +140,7 @@ export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
   const handleTabChange = (next: Chapter4Tab) => {
     stopAudio();
     setActiveTab(next);
+    onVisitTab?.(next);
   };
 
   const handleSaveSubAssignment = (setKey: AssignmentSetKey, score: number) => {
@@ -123,6 +149,7 @@ export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
       [setKey]: Math.max(assignmentSetScores[setKey] || 0, score),
     };
     setAssignmentSetScores(nextMap);
+    onCompleteAssignmentSet?.(setKey, score);
     const totalEarned = nextMap.set1 + nextMap.set2 + nextMap.set3;
     const totalCount =
       CHAPTER4_ASSIGNMENT_SET_1.length +
@@ -258,6 +285,7 @@ export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
           {TAB_ORDER.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
+            const visited = visitedTabs.includes(t.id);
             return (
               <button
                 key={t.id}
@@ -266,6 +294,8 @@ export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
                 className={`px-3 py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border ${
                   active
                     ? 'bg-[#092B63] text-white border-[#092B63]'
+                    : visited
+                    ? 'bg-emerald-50/70 text-emerald-950 border-emerald-200 hover:bg-white hover:border-[#092B63]'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-[#092B63]'
                 }`}
               >
@@ -277,6 +307,9 @@ export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
                 <span className={`text-[10px] tabular-nums ${active ? 'text-blue-200' : 'text-slate-400'}`}>
                   ({t.pageLabel})
                 </span>
+                {visited && (
+                  <CheckCircle2 className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-emerald-300' : 'text-emerald-600'}`} />
+                )}
               </button>
             );
           })}
@@ -1564,7 +1597,7 @@ export const Chapter4ActionsLab: React.FC<Chapter4ActionsLabProps> = ({
                         ප්‍රශ්න {s.count} · ලකුණු: {sc}/{s.count}
                       </div>
                     </div>
-                    {sc >= Math.ceil(s.count * 0.7) && (
+                    {(completedSets.includes(s.id) || sc > 0) && (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                     )}
                   </button>

@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
-import { formatGoogleDriveUrl, openSafeExternalLink } from '../utils/imageUtils';
+import { ArrowRight, ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
+import { formatGoogleDriveUrl } from '../utils/imageUtils';
 
 export const HomeBannerSlider: React.FC = () => {
-  const { bannerAds, setActiveView } = useApp();
+  const { bannerAds, openNoticeInPage } = useApp();
 
   const activeBanners = bannerAds.filter(b => b.isActive).sort((a, b) => a.order - b.order);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -25,18 +25,7 @@ export const HomeBannerSlider: React.FC = () => {
   const currentBanner = activeBanners[currentIndex] || activeBanners[0];
 
   const handleBannerClick = (banner: typeof currentBanner) => {
-    if (!banner.targetUrl) return;
-
-    if (banner.targetUrl.startsWith('#packages')) {
-      const el = document.getElementById('packages');
-      if (el) el.scrollIntoView({ behavior: 'smooth' });
-    } else if (banner.targetUrl.startsWith('#free_resources') || banner.targetUrl === 'books') {
-      setActiveView('books');
-    } else if (banner.targetUrl === 'ubt_exam') {
-      setActiveView('ubt_exam');
-    } else if (banner.targetUrl.startsWith('http')) {
-      openSafeExternalLink(banner.targetUrl);
-    }
+    openNoticeInPage({ kind: 'banner', id: banner.id });
   };
 
   const bannerSrc = formatGoogleDriveUrl(currentBanner.imageUrl);
@@ -51,7 +40,15 @@ export const HomeBannerSlider: React.FC = () => {
         <div className="relative rounded-2xl overflow-hidden shadow-2xl bg-slate-950 aspect-[16/9] sm:aspect-[21/9] lg:aspect-[3/1] min-h-[170px] sm:min-h-[240px] md:min-h-[300px] max-h-[420px] group">
           {/* Banner Image with Google Drive URL handler */}
           <div
+            role="button"
+            tabIndex={0}
             onClick={() => handleBannerClick(currentBanner)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleBannerClick(currentBanner);
+              }
+            }}
             className="w-full h-full relative cursor-pointer overflow-hidden flex items-center justify-center"
           >
             {bannerSrc && (
@@ -86,6 +83,10 @@ export const HomeBannerSlider: React.FC = () => {
                   {currentBanner.subtitle}
                 </p>
               )}
+              <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold text-amber-300 group-hover:translate-x-0.5 transition-transform w-fit">
+                <span>විස්තර පිටුවෙන් බලන්න</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </div>
             </div>
           </div>
 

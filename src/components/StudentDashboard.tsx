@@ -11,11 +11,13 @@ import { StudentProgressAnalyticsHero } from './StudentProgressAnalyticsHero';
 import { formatLkrCurrency, getSaleExpiryStatus } from '../utils/lecturerUtils';
 import {
   ArrowRight,
+  Bell,
   BookOpen,
   Calendar,
   CheckCircle2,
   ChevronRight,
   Clock,
+  Compass,
   CreditCard,
   FileQuestion,
   Film,
@@ -30,12 +32,18 @@ import {
   ShieldCheck,
   Sparkles,
   Star,
+  Timer,
   TrendingUp,
+  Unlock,
   Video,
   X,
   Languages,
 } from 'lucide-react';
-import { PackageTier, VIDEO_COURSE_PRICES } from '../types';
+import {
+  BEGINNER_TEXTBOOK_CHAPTER_META,
+  PackageTier,
+  VIDEO_COURSE_PRICES,
+} from '../types';
 
 type DashboardCategory = 'overview' | 'beginner' | 'ubt_exam' | 'questions' | 'dictionary' | 'books' | 'videos' | 'package' | 'reviews' | 'support';
 
@@ -61,9 +69,14 @@ export const StudentDashboard: React.FC = () => {
     lecturerSales,
     activeView,
     setActiveView,
+    openEpsService,
     setActiveExamId,
     setActiveModal,
     setSelectedCheckoutPackage,
+    studentStudyProgress,
+    syncStudyProgress,
+    setTargetBeginnerModule,
+    acknowledgeBeginnerUnlock,
     packageUsageSummary,
     hasVideoPackageAccess,
     hasPendingVideoOrder,
@@ -172,6 +185,72 @@ export const StudentDashboard: React.FC = () => {
           validUntil !== 'expired' &&
           validUntil !== 'pending'))
   );
+
+  // Free Student Beginner 24-Hour Drip Unlock Status & Live Countdown
+  const [dashNowMs, setDashNowMs] = useState<number>(() => Date.now());
+  const dashSyncedUnlockRef = useRef<string>('');
+  const isFreeActiveStudent = Boolean(
+    currentUser?.role === 'student' && !isInactiveStudent && !hasPaidExamResultAccess
+  );
+  const beginnerCompletedMap = studentStudyProgress?.beginnerCompletedChapters || {};
+  const beginnerUnlockedCount = Math.max(
+    1,
+    Math.min(5, studentStudyProgress?.beginnerUnlockedCount || 1)
+  );
+  const beginnerNextUnlockIso = studentStudyProgress?.beginnerNextUnlockAt || null;
+  const beginnerNextUnlockMs = beginnerNextUnlockIso ? Date.parse(beginnerNextUnlockIso) : NaN;
+  const hasBeginnerCountdown =
+    isFreeActiveStudent && beginnerUnlockedCount < 5 && !Number.isNaN(beginnerNextUnlockMs);
+  const beginnerMsRemaining = hasBeginnerCountdown
+    ? Math.max(0, beginnerNextUnlockMs - dashNowMs)
+    : 0;
+
+  useEffect(() => {
+    if (!hasBeginnerCountdown) return;
+    setDashNowMs(Date.now());
+    const timerId = window.setInterval(() => {
+      setDashNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timerId);
+  }, [hasBeginnerCountdown]);
+
+  useEffect(() => {
+    if (!hasBeginnerCountdown || !beginnerNextUnlockIso) return;
+    if (dashNowMs >= beginnerNextUnlockMs && dashSyncedUnlockRef.current !== beginnerNextUnlockIso) {
+      dashSyncedUnlockRef.current = beginnerNextUnlockIso;
+      void syncStudyProgress();
+    }
+  }, [hasBeginnerCountdown, beginnerNextUnlockIso, dashNowMs, beginnerNextUnlockMs, syncStudyProgress]);
+
+  const beginnerNewlyUnlockedChapterId =
+    isFreeActiveStudent &&
+    studentStudyProgress?.beginnerNewlyUnlockedChapterId &&
+    studentStudyProgress.beginnerSeenUnlockChapterId !==
+      studentStudyProgress.beginnerNewlyUnlockedChapterId &&
+    !beginnerCompletedMap[studentStudyProgress.beginnerNewlyUnlockedChapterId]
+      ? studentStudyProgress.beginnerNewlyUnlockedChapterId
+      : isFreeActiveStudent &&
+        beginnerUnlockedCount > 1 &&
+        !beginnerCompletedMap[`chapter${beginnerUnlockedCount}`]
+      ? `chapter${beginnerUnlockedCount}`
+      : null;
+
+  const beginnerNewlyUnlockedMeta = beginnerNewlyUnlockedChapterId
+    ? BEGINNER_TEXTBOOK_CHAPTER_META.find((m) => m.id === beginnerNewlyUnlockedChapterId)
+    : null;
+
+  const beginnerWaitingChapterMeta =
+    hasBeginnerCountdown && beginnerUnlockedCount < 5
+      ? BEGINNER_TEXTBOOK_CHAPTER_META.find((m) => m.num === beginnerUnlockedCount + 1)
+      : null;
+
+  const formatDashCountdown = (ms: number) => {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+  };
 
   // Free students get Dashboard Progress Charts visible for 7 days from account activation
   const freeChartWindow = useMemo(() => {
@@ -595,6 +674,30 @@ export const StudentDashboard: React.FC = () => {
 
               <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500">
                 <a
+                  href="/notifications"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    setActiveView('notices');
+                  }}
+                  className="font-semibold text-[#092B63] hover:underline"
+                >
+                  Notifications
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
+                  href="/eps-services"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                    e.preventDefault();
+                    openEpsService('all');
+                  }}
+                  className="font-semibold text-[#092B63] hover:underline"
+                >
+                  EPS සේවා
+                </a>
+                <span aria-hidden="true">·</span>
+                <a
                   href="/terms"
                   onClick={(e) => {
                     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -900,6 +1003,70 @@ export const StudentDashboard: React.FC = () => {
                   )}
                 </div>
 
+                {/* Free Student Beginner Lesson Unlock Notification / 24h Countdown */}
+                {isFreeActiveStudent && beginnerNewlyUnlockedMeta && (
+                  <div className="bg-emerald-50 border-2 border-emerald-400 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                        <Unlock className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-[11px] font-black uppercase tracking-wider text-emerald-800">
+                          නව කොරියානු පාඩම අන්ලොක් විය!
+                        </div>
+                        <h2 className="text-sm sm:text-base font-black text-emerald-950">
+                          {beginnerNewlyUnlockedMeta.titleSi} දැන් අන්ලොක් වී ඇත!
+                        </h2>
+                        <p className="text-xs text-emerald-900 leading-relaxed">
+                          ඔබගේ පැය 24 කාලසීමාව සම්පූර්ණ වී මෙම පාඩම විවෘත කර ඇත. දැන්ම එම පාඩම කරන්න.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTargetBeginnerModule(beginnerNewlyUnlockedMeta.id);
+                        void acknowledgeBeginnerUnlock(beginnerNewlyUnlockedMeta.id);
+                        handleSelectCategory('beginner');
+                      }}
+                      className="w-full sm:w-auto px-5 py-3 rounded-xl text-xs font-black text-white bg-emerald-700 hover:bg-emerald-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      එම පාඩම දැන්ම කරන්න →
+                    </button>
+                  </div>
+                )}
+
+                {isFreeActiveStudent && hasBeginnerCountdown && beginnerWaitingChapterMeta && (
+                  <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-[#092B63] text-white flex items-center justify-center shrink-0">
+                        <Timer className="w-5 h-5 text-amber-300" />
+                      </div>
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-black text-[#092B63]">
+                          මුල සිට කොරියානු · ඊළඟ පාඩම අන්ලොක් වීමට ඉතිරි කාලය
+                        </div>
+                        <p className="text-xs text-slate-700">
+                          <strong>{beginnerWaitingChapterMeta.shortTitleSi}</strong> පැය 24කින් ස්වයංක්‍රීයව විවෘත වේ:{' '}
+                          <span className="font-mono font-black text-sm text-[#092B63] tabular-nums ml-1">
+                            {formatDashCountdown(beginnerMsRemaining)}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedCheckoutPackage('silver');
+                        setActiveModal('checkout');
+                      }}
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs font-extrabold text-white bg-[#092B63] hover:bg-[#164B9B] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Unlimited පාඩම් විවෘත කරන්න →
+                    </button>
+                  </div>
+                )}
+
                 {/* Top-of-Dashboard Multi-Section Student Progress Analytics */}
                 <StudentProgressAnalyticsHero
                   onNavigateCategory={(cat) => handleSelectCategory(cat)}
@@ -1027,7 +1194,13 @@ export const StudentDashboard: React.FC = () => {
                         <div className="w-10 h-10 rounded-xl bg-rose-50 text-[#C51D3A] flex items-center justify-center">
                           <Languages className="w-5 h-5" />
                         </div>
-                        <span className="text-xs font-bold text-emerald-700">100% Free</span>
+                        <span className="text-xs font-bold text-emerald-700">
+                          {hasPaidExamResultAccess
+                            ? 'Unlimited ✓'
+                            : beginnerNewlyUnlockedMeta
+                            ? 'නව පාඩමක් විවෘතයි!'
+                            : 'පැය 24 Unlock'}
+                        </span>
                       </div>
                       <div>
                         <div className="text-sm font-extrabold text-slate-900 group-hover:text-[#C51D3A] transition-colors">
@@ -1171,6 +1344,48 @@ export const StudentDashboard: React.FC = () => {
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
                           ගැටලු, දෝෂ වාර්තා හෝ Screenshot / PDF යොමු කරන්න.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setActiveView('notices')}
+                      className="bg-white border border-slate-200 hover:border-amber-500 rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                          <Bell className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-amber-700">Live Notifications</span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-amber-700 transition-colors">
+                          Notifications සහ විශේෂ දැන්වීම්
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          නවතම Notifications, විශේෂ නිවේදන සහ පැකේජ දීමනා කියවන්න.
+                        </p>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openEpsService('all')}
+                      className="bg-white border border-slate-200 hover:border-emerald-600 rounded-2xl p-5 text-left transition-colors group cursor-pointer flex flex-col justify-between gap-4"
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                          <Compass className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-bold text-emerald-700">SLBFE &amp; HRD</span>
+                      </div>
+                      <div>
+                        <div className="text-sm font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors">
+                          EPS විභාග සේවා, Admission &amp; NEWS
+                        </div>
+                        <p className="text-xs text-slate-500 mt-1">
+                          ලියාපදිංචිය, Admission, විභාග දින, Passport සේවා සහ SLBFE NEWS.
                         </p>
                       </div>
                     </button>
@@ -1369,7 +1584,7 @@ export const StudentDashboard: React.FC = () => {
                             <span className="text-emerald-700 tabular-nums">
                               {canViewDashboardProgressCharts
                                 ? `${Math.min(100, Math.round(((currentUser?.totalQuestionsSolved || 0) / 100) * 100))}%`
-                                : '������'}
+                                : '🔒'}
                             </span>
                           </div>
                           <div className="h-2 bg-slate-100 rounded-full overflow-hidden">

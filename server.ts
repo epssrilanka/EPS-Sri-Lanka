@@ -36,6 +36,7 @@ import {
   resolveRequestClaims,
   type GatewayEnv,
 } from './functions/_shared/gateway';
+import { getSlbfeLatestNews, getSlbfeNewsArticle } from './functions/_shared/slbfeNews';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1527,6 +1528,24 @@ async function createApp() {
     res.json({ ok: true, databaseConfigured: Boolean(sbUrl && sbKey) });
   });
 
+  app.get('/api/slbfe-news', async (req, res) => {
+    try {
+      const articleParam = String(req.query.article || '').trim();
+      if (articleParam) {
+        const result = await getSlbfeNewsArticle(articleParam);
+        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.status(result.status).json(result.body);
+        return;
+      }
+      const refresh = String(req.query.refresh || '') === '1';
+      const feed = await getSlbfeLatestNews(refresh);
+      res.setHeader('Cache-Control', refresh ? 'no-store' : 'public, max-age=180');
+      res.json(feed);
+    } catch {
+      res.status(502).json({ ok: false, error: 'Failed to load SLBFE NEWS feed' });
+    }
+  });
+
   const resolveRuntimeFallbackSecret = (): string => {
     const existing = (
       process.env.GATEWAY_SESSION_SECRET ||
@@ -1714,6 +1733,7 @@ async function createApp() {
       const result = await handleAdminPayHereMerchantApi(rawBody, effectiveToken, {
         PAYHERE_MERCHANT_ID: process.env.PAYHERE_MERCHANT_ID,
         PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+        PAYHERE_WWW_MERCHANT_SECRET: process.env.PAYHERE_WWW_MERCHANT_SECRET,
         PAYHERE_APP_ID: process.env.PAYHERE_APP_ID,
         PAYHERE_APP_SECRET: process.env.PAYHERE_APP_SECRET,
         PAYHERE_ENV: process.env.PAYHERE_ENV,
