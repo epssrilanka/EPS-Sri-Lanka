@@ -6,6 +6,7 @@ import {
   clearPendingPayHereIntentCookie,
   getCheckoutPackageDisplayName,
   getPendingPayHereIntentCookie,
+  PayHereCheckoutPackageTier,
   PENDING_PAYHERE_SESSION_KEY,
   PendingPayHereCheckoutContext,
 } from '../utils/payhereUtils';
@@ -63,7 +64,7 @@ export const PayHereReturnPage: React.FC = () => {
   const [urlPaymentId, setUrlPaymentId] = useState('');
   const [urlStatusCode, setUrlStatusCode] = useState<number | null>(null);
   const [cookieIntentToken, setCookieIntentToken] = useState('');
-  const [fallbackTier, setFallbackTier] = useState<CheckoutPackageSelection>('premium');
+  const [fallbackTier, setFallbackTier] = useState<PayHereCheckoutPackageTier>('premium');
   const [pendingContext, setPendingContext] = useState<PendingPayHereCheckoutContext | null>(null);
   const [liveStatus, setLiveStatus] = useState<LivePayHereStatus | null>(null);
   const [receiptData, setReceiptData] = useState<PayHereReceiptData | null>(null);
@@ -109,7 +110,7 @@ export const PayHereReturnPage: React.FC = () => {
   };
 
   const getPackagePrice = useCallback(
-    (tier: CheckoutPackageSelection, ctx?: PendingPayHereCheckoutContext | null): number => {
+    (tier: PayHereCheckoutPackageTier, ctx?: PendingPayHereCheckoutContext | null): number => {
       const targetCtx = ctx ?? pendingContext;
       if (targetCtx && targetCtx.packageTier === tier && targetCtx.amount > 0) {
         return targetCtx.amount;
@@ -117,6 +118,9 @@ export const PayHereReturnPage: React.FC = () => {
       if (tier === 'video_course') {
         const userTier = currentUser?.packageTier || 'free';
         return VIDEO_COURSE_PRICES[userTier];
+      }
+      if (tier === 'lecturer_course') {
+        return targetCtx?.amount && targetCtx.amount > 0 ? targetCtx.amount : 0;
       }
       const found = packages.find((p) => p.tier === tier);
       if (found) return found.discountedPrice;
@@ -132,7 +136,7 @@ export const PayHereReturnPage: React.FC = () => {
       statusCode?: number | null;
       ctx?: PendingPayHereCheckoutContext | null;
       fallbackIntentToken?: string;
-      tier?: CheckoutPackageSelection;
+      tier?: PayHereCheckoutPackageTier;
       attempt?: number;
       allowPolling?: boolean;
     }) => {
@@ -196,7 +200,7 @@ export const PayHereReturnPage: React.FC = () => {
           data.pending_admin_approval === true || (data.verified === true && data.activated !== true);
 
         if (isVerifiedPendingApproval || data.activated === true) {
-          const tierResolved = ((data.package_tier as string) || effectiveTier) as CheckoutPackageSelection;
+          const tierResolved = ((data.package_tier as string) || effectiveTier) as PayHereCheckoutPackageTier;
           const amountResolved =
             typeof data.amount === 'number' && Number.isFinite(data.amount)
               ? data.amount
@@ -326,7 +330,7 @@ export const PayHereReturnPage: React.FC = () => {
       const oid = (params.get('order_id') || '').trim();
       const pid = (params.get('payment_id') || '').trim();
       const scRaw = params.get('status_code');
-      const pkgParam = params.get('package') as CheckoutPackageSelection | null;
+      const pkgParam = params.get('package') as PayHereCheckoutPackageTier | null;
 
       setUrlOrderId(oid);
       setUrlPaymentId(pid);
@@ -337,12 +341,13 @@ export const PayHereReturnPage: React.FC = () => {
         setUrlStatusCode(parsedStatus);
       }
 
-      let tierToUse: CheckoutPackageSelection = 'premium';
+      let tierToUse: PayHereCheckoutPackageTier = 'premium';
       if (
         pkgParam === 'silver' ||
         pkgParam === 'gold' ||
         pkgParam === 'premium' ||
-        pkgParam === 'video_course'
+        pkgParam === 'video_course' ||
+        pkgParam === 'lecturer_course'
       ) {
         tierToUse = pkgParam;
         setFallbackTier(pkgParam);
@@ -412,6 +417,10 @@ export const PayHereReturnPage: React.FC = () => {
 
   const handleRetryPayment = () => {
     const targetTier = pendingContext?.packageTier || fallbackTier || 'premium';
+    if (targetTier === 'lecturer_course') {
+      setActiveView('videos');
+      return;
+    }
     setSelectedCheckoutPackage(targetTier);
     setActiveView('home');
     setActiveModal('checkout');

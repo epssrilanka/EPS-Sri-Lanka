@@ -30,6 +30,8 @@ import { StudentSupportChatWidget } from './components/StudentSupportChatWidget'
 import { PublisherSupportChatWidget } from './components/PublisherSupportChatWidget';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
+import { getSeasonalSchedule } from './utils/seasonalTheme';
+import { GlobalPageSnowfallCanvas } from './components/SeasonalDecorations';
 import { Loader2, Lock, LogIn } from 'lucide-react';
 
 import { VideoPackageSection } from './components/VideoPackageSection';
@@ -55,6 +57,11 @@ const LecturerPortalPage = lazyWithRetry(
   'LecturerPortalPage'
 );
 
+const LecturerPromoPage = lazyWithRetry(
+  () => import('./components/LecturerPromoPage').then((m) => ({ default: m.LecturerPromoPage })),
+  'LecturerPromoPage'
+);
+
 const AdminLoadingFallback: React.FC = () => (
   <div className="min-h-[60vh] flex flex-col items-center justify-center gap-3 p-8 text-center">
     <Loader2 className="w-8 h-8 text-[#092B63] animate-spin" />
@@ -65,6 +72,7 @@ const AdminLoadingFallback: React.FC = () => (
 const MainContent: React.FC = () => {
   const { activeView, currentUser } = useApp();
   const isStudent = currentUser?.role === 'student';
+  const { heroLoginSeason, packagesSeason } = getSeasonalSchedule();
   const isLegalView =
     activeView === 'terms' ||
     activeView === 'privacy' ||
@@ -89,11 +97,19 @@ const MainContent: React.FC = () => {
     activeView === 'lecturer_register' ||
     activeView === 'lecturer_terms' ||
     activeView === 'lecturer_privacy';
+  const isLecturerPromoView = activeView === 'lecturer_promo';
+  const showFixedSnow =
+    (activeView === 'home' && !isStudent) || isAuthView || isPackagesView;
 
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-white text-slate-900 font-sans selection:bg-blue-100 selection:text-[#092B63]">
+      {showFixedSnow && (
+        <GlobalPageSnowfallCanvas
+          phase={isPackagesView ? packagesSeason : heroLoginSeason}
+        />
+      )}
       <Header />
-      {!isLegalView && !isAuthView && !isThankYouView && !isCheckoutView && !isPublisherView && !isLecturerView && <NotificationAdBanner />}
+      {!isLegalView && !isAuthView && !isThankYouView && !isCheckoutView && !isPublisherView && !isLecturerView && !isLecturerPromoView && <NotificationAdBanner />}
 
       <main className="flex-1 w-full min-w-0">
         <ErrorBoundary resetKey={`${activeView}-${currentUser?.id || 'guest'}`}>
@@ -116,6 +132,10 @@ const MainContent: React.FC = () => {
           ) : isPublisherView ? (
             <Suspense fallback={<AdminLoadingFallback />}>
               <PublisherPortalPage />
+            </Suspense>
+          ) : isLecturerPromoView ? (
+            <Suspense fallback={<AdminLoadingFallback />}>
+              <LecturerPromoPage />
             </Suspense>
           ) : isLecturerView ? (
             <Suspense fallback={<AdminLoadingFallback />}>
@@ -183,12 +203,12 @@ const MainContent: React.FC = () => {
         </ErrorBoundary>
       </main>
 
-      {(!isStudent || isLegalView || isAuthView || isPackagesView || isThankYouView || isCheckoutView || isNoticesView || isEpsServicesView || isPublisherView || isLecturerView || activeView === 'support') && <Footer />}
+      {(!isStudent || isLegalView || isAuthView || isPackagesView || isThankYouView || isCheckoutView || isNoticesView || isEpsServicesView || isPublisherView || isLecturerView || isLecturerPromoView || activeView === 'support') && <Footer />}
 
       {/* Live Chat & Notifications */}
       <NotificationToast />
       {isPublisherView ? <PublisherSupportChatWidget /> : <StudentSupportChatWidget />}
-      {!isLegalView && !isAuthView && !isThankYouView && !isCheckoutView && !isNoticesView && !isPublisherView && !isLecturerView && activeView !== 'support' && activeView !== 'admin' && <PopupAdModal />}
+      {!isLegalView && !isAuthView && !isThankYouView && !isCheckoutView && !isNoticesView && !isPublisherView && !isLecturerView && !isLecturerPromoView && activeView !== 'support' && activeView !== 'admin' && <PopupAdModal />}
     </div>
   );
 };

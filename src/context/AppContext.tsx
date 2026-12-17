@@ -29,12 +29,16 @@ import {
   StudyResource,
   VideoPackage,
   SupportTicket,
+  LecturerCourseModule,
   LecturerCoursePackage,
   LecturerDashboardPayload,
+  LecturerLessonProgressRecord,
   LecturerNotification,
   LecturerPayoutSettings,
   LecturerProfile,
+  LecturerPurchaseScope,
   LecturerSaleRecord,
+  LecturerVideoCartItem,
   LecturerWithdrawal,
   LecturerWithdrawalStatus,
   StudentStudyProgress,
@@ -82,7 +86,6 @@ import {
   LecturerPortalStoreSnapshot,
   resolveEffectiveValidityDays,
   roundLkr,
-  STUDENT_LECTURER_UNLOCKS_KEY,
 } from '../utils/lecturerUtils';
 import {
   computeDeterministicLiveOnlineCount,
@@ -151,6 +154,7 @@ export type AppViewType =
   | 'publisher_terms'
   | 'publisher_privacy'
   | 'lecturer'
+  | 'lecturer_promo'
   | 'lecturer_register'
   | 'lecturer_terms'
   | 'lecturer_privacy'
@@ -171,6 +175,7 @@ interface RegisterPayload {
   whatsapp: string;
   email?: string;
   password?: string;
+  skipRedirect?: boolean;
 }
 
 interface SubmitOrderPayload {
@@ -365,6 +370,7 @@ interface AppContextType {
   lecturerWithdrawals: LecturerWithdrawal[];
   lecturerNotifications: LecturerNotification[];
   lecturerPayoutSettings: LecturerPayoutSettings;
+  lecturerLessonProgress: Record<string, LecturerLessonProgressRecord>;
   loggedInLecturerId: string | null;
   isLecturerLoggedIn: boolean;
   loginLecturer: (email: string, nic: string) => Promise<{ success: boolean; error?: string }>;
@@ -388,6 +394,7 @@ interface AppContextType {
   saveAdminLecturer: (
     payload: Omit<LecturerProfile, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }
   ) => Promise<{ ok: boolean; lecturer?: LecturerProfile; error?: string }>;
+  toggleAdminLecturerPublish: (lecturerId: string, isPublished: boolean) => Promise<boolean>;
   acceptRejectLecturer: (
     lecturerId: string,
     decision: 'approved' | 'rejected',
@@ -414,11 +421,20 @@ interface AppContextType {
     adminNote?: string
   ) => Promise<{ ok: boolean; error?: string }>;
   markLecturerNotificationsRead: (lecturerId?: string) => Promise<void>;
+  saveLecturerLessonProgress: (params: {
+    courseId: string;
+    lessonId: string;
+    watched?: boolean;
+    watchedSeconds?: number;
+    durationSeconds?: number;
+    lastPositionSeconds?: number;
+  }) => Promise<void>;
   submitLecturerCourseOrder: (payload: {
     lecturerId?: string;
     courseId?: string;
+    moduleId?: string;
     lessonId?: string;
-    purchaseScope: 'year_package' | 'full_package' | 'single_lesson';
+    purchaseScope: LecturerPurchaseScope;
     studentName: string;
     studentWhatsapp: string;
     studentEmail: string;
@@ -429,18 +445,40 @@ interface AppContextType {
   }) => Promise<{ success: boolean; sale?: LecturerSaleRecord; error?: string }>;
   approveLecturerSaleOrder: (saleId: string) => Promise<boolean>;
   rejectLecturerSaleOrder: (saleId: string) => Promise<boolean>;
-  hasLecturerItemAccess: (courseId: string, lessonId?: string, lecturerId?: string) => boolean;
+  hasLecturerItemAccess: (
+    courseId: string,
+    lessonId?: string,
+    lecturerId?: string,
+    moduleId?: string
+  ) => boolean;
   getLecturerItemAccessStatus: (
     courseId: string,
     lessonId?: string,
-    lecturerId?: string
+    lecturerId?: string,
+    moduleId?: string,
+    nowMs?: number
   ) => {
     hasAccess: boolean;
-    scope?: 'year_package' | 'full_package' | 'single_lesson' | 'free_preview' | 'admin';
+    scope?: LecturerPurchaseScope | 'free_preview' | 'admin';
     daysRemaining: number | null;
     expiresAtIso: string | null;
     isExpired: boolean;
   };
+  lecturerVideoCart: LecturerVideoCartItem[];
+  addToLecturerVideoCart: (item: Omit<LecturerVideoCartItem, 'addedAt'>) => void;
+  removeFromLecturerVideoCart: (key: string) => void;
+  clearLecturerVideoCart: () => void;
+  isInLecturerVideoCart: (key: string) => boolean;
+  submitLecturerVideoCartOrders: (payload: {
+    items: LecturerVideoCartItem[];
+    studentName: string;
+    studentWhatsapp: string;
+    studentEmail: string;
+    paymentMethod: 'payhere' | 'bank' | 'qr';
+    transactionId: string;
+    slipUrl?: string;
+    slipRawFile?: File | null;
+  }) => Promise<{ success: boolean; sales?: LecturerSaleRecord[]; cartBatchId?: string; error?: string }>;
 
   // Package Configuration & Limits
   packages: PackageConfig[];
@@ -522,6 +560,7 @@ interface AppContextType {
     | 'publisher_terms'
     | 'publisher_privacy'
     | 'lecturer'
+    | 'lecturer_promo'
     | 'lecturer_register'
     | 'lecturer_terms'
     | 'lecturer_privacy'
@@ -553,6 +592,7 @@ interface AppContextType {
       | 'publisher_terms'
       | 'publisher_privacy'
       | 'lecturer'
+      | 'lecturer_promo'
       | 'lecturer_register'
       | 'lecturer_terms'
       | 'lecturer_privacy'
@@ -653,7 +693,13 @@ interface AppContextType {
   approvePaymentOrder: (orderId: string, assignedUsername?: string) => Promise<void>;
   acceptPayHereWebhookSignature: (
     notif: PayHereNotificationRecord
-  ) => Promise<{ success: boolean; order?: PaymentOrder; student?: User; error?: string }>;
+  ) => Promise<{
+    success: boolean;
+    order?: PaymentOrder;
+    student?: User;
+    isLecturerCourseOrder?: boolean;
+    error?: string;
+  }>;
   rejectPaymentOrder: (orderId: string, reason?: string) => Promise<void>;
   markPayHereCredentialsSent: (orderId: string, sent?: boolean) => Promise<boolean>;
   markStudentWhatsAppSent: (studentId: string, sent?: boolean) => Promise<boolean>;
@@ -1030,6 +1076,25 @@ const mapStudyProgressFromDb = (raw: any): StudentStudyProgress => {
       /^chapter[1-5]$/.test(raw.beginnerSeenUnlockChapterId)
         ? raw.beginnerSeenUnlockChapterId
         : undefined,
+    lecturerWatchedLessons: (() => {
+      const out: Record<string, string> = {};
+      if (raw.lecturerWatchedLessons && typeof raw.lecturerWatchedLessons === 'object') {
+        for (const [k, v] of Object.entries(raw.lecturerWatchedLessons as Record<string, unknown>)) {
+          if (typeof v === 'string' && v) out[k] = v;
+        }
+      }
+      return out;
+    })(),
+    lecturerLessonPositions: (() => {
+      const out: Record<string, number> = {};
+      if (raw.lecturerLessonPositions && typeof raw.lecturerLessonPositions === 'object') {
+        for (const [k, v] of Object.entries(raw.lecturerLessonPositions as Record<string, unknown>)) {
+          const n = Math.floor(Number(v));
+          if (Number.isFinite(n) && n >= 0) out[k] = n;
+        }
+      }
+      return out;
+    })(),
   };
 };
 
@@ -2096,20 +2161,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   lecturerStoreRef.current = lecturerStore;
   const hasDedicatedLecturerTablesRef = useRef<boolean>(false);
 
-  const initialLecturerSession = readPersistedLecturerSync();
-  const [loggedInLecturerId, setLoggedInLecturerId] = useState<string | null>(
-    () => initialLecturerSession?.lecturerId || null
+  const [lecturerLessonProgress, setLecturerLessonProgress] = useState<
+    Record<string, LecturerLessonProgressRecord>
+  >({});
+  const lecturerLessonProgressRef = useRef<Record<string, LecturerLessonProgressRecord>>(
+    lecturerLessonProgress
   );
+  lecturerLessonProgressRef.current = lecturerLessonProgress;
 
-  const [studentLecturerUnlocks, setStudentLecturerUnlocks] = useState<string[]>(() => {
+  const [lecturerVideoCart, setLecturerVideoCart] = useState<LecturerVideoCartItem[]>(() => {
     try {
-      const raw = localStorage.getItem(STUDENT_LECTURER_UNLOCKS_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+      const raw = localStorage.getItem('eps_lecturer_video_cart_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   });
+  const lecturerVideoCartRef = useRef<LecturerVideoCartItem[]>(lecturerVideoCart);
+  lecturerVideoCartRef.current = lecturerVideoCart;
+
+  const initialLecturerSession = readPersistedLecturerSync();
+  const [loggedInLecturerId, setLoggedInLecturerId] = useState<string | null>(
+    () => initialLecturerSession?.lecturerId || null
+  );
 
   const getEpsServicePath = (tab: EpsServiceTabKey): string => {
     switch (tab) {
@@ -2194,6 +2270,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return '/publisher/terms';
       case 'publisher_privacy':
         return '/publisher/privacy';
+      case 'lecturer_promo':
+        return '/lecturer/join';
       case 'lecturer_register':
         return '/lecturer/register';
       case 'lecturer_terms':
@@ -2239,6 +2317,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (normalized === '/publisher/terms') return 'publisher_terms';
       if (normalized === '/publisher/privacy') return 'publisher_privacy';
       if (normalized === '/publisher' || normalized.startsWith('/publisher/')) return 'publisher';
+      if (normalized === '/lecturer/join' || normalized === '/lecturer/promo' || normalized === '/lecturers-join') return 'lecturer_promo';
       if (normalized === '/lecturer/register') return 'lecturer_register';
       if (normalized === '/lecturer/terms') return 'lecturer_terms';
       if (normalized === '/lecturer/privacy') return 'lecturer_privacy';
@@ -2665,6 +2744,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const mappedSelf = mapStudentFromDb(data.selfStudent);
         const { user: checkedSelf } = checkPackageExpired(mappedSelf);
         commitIfChanged<User | null>('currentUser', checkedSelf, setCurrentUser);
+
+        // Merge lecturer lesson watched progress from dedicated table + study_progress fallback
+        const nextProgressMap: Record<string, LecturerLessonProgressRecord> = {};
+        const watchedMap = checkedSelf.studyProgress?.lecturerWatchedLessons || {};
+        const posMap = checkedSelf.studyProgress?.lecturerLessonPositions || {};
+        for (const [lid, completedAt] of Object.entries(watchedMap)) {
+          nextProgressMap[lid] = {
+            lessonId: lid,
+            courseId: '',
+            watched: true,
+            watchedSeconds: 0,
+            durationSeconds: 0,
+            lastPositionSeconds: posMap[lid] || 0,
+            completedAt,
+            updatedAt: completedAt || new Date().toISOString(),
+          };
+        }
+        for (const [lid, pos] of Object.entries(posMap)) {
+          if (!nextProgressMap[lid]) {
+            nextProgressMap[lid] = {
+              lessonId: lid,
+              courseId: '',
+              watched: false,
+              watchedSeconds: 0,
+              durationSeconds: 0,
+              lastPositionSeconds: pos,
+              updatedAt: new Date().toISOString(),
+            };
+          }
+        }
+        if (Array.isArray(data.lecturerLessonProgress)) {
+          for (const row of data.lecturerLessonProgress) {
+            const lid = String(row.lesson_id || '');
+            if (!lid) continue;
+            const prev = nextProgressMap[lid];
+            nextProgressMap[lid] = {
+              lessonId: lid,
+              courseId: String(row.course_id || prev?.courseId || ''),
+              watched: Boolean(row.watched || prev?.watched),
+              watchedSeconds: Math.max(Number(row.watched_seconds ?? 0), prev?.watchedSeconds ?? 0),
+              durationSeconds: Math.max(Number(row.duration_seconds ?? 0), prev?.durationSeconds ?? 0),
+              lastPositionSeconds: Number(row.last_position_seconds ?? prev?.lastPositionSeconds ?? 0),
+              completedAt: row.completed_at || prev?.completedAt || undefined,
+              updatedAt: String(row.updated_at || prev?.updatedAt || new Date().toISOString()),
+            };
+          }
+        }
+        commitIfChanged('lecturerLessonProgress', nextProgressMap, setLecturerLessonProgress);
       } else if (session?.role === 'admin') {
         const nextAdmin: User =
           currentUserRef.current?.role === 'admin'
@@ -2690,6 +2817,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           clearGatewayToken();
         }
         clearPersistedUser();
+        commitIfChanged<Record<string, LecturerLessonProgressRecord>>(
+          'lecturerLessonProgress',
+          {},
+          setLecturerLessonProgress
+        );
         if (currentUserRef.current) {
           syncFingerprintsRef.current['currentUser'] = 'null';
           setCurrentUser(null);
@@ -3116,18 +3248,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } catch {}
         }
 
+        const isLegacySparseLecturerDoc = (
+          key: LegalPolicyKey,
+          enDoc?: LegalPolicyDocument | null,
+          siDoc?: LegalPolicyDocument | null
+        ) => {
+          if (key !== 'lecturer_terms' && key !== 'lecturer_privacy') return false;
+          const minSections = key === 'lecturer_terms' ? 6 : 5;
+          const enCount = Array.isArray(enDoc?.sections) ? enDoc!.sections.length : 0;
+          const siCount = Array.isArray(siDoc?.sections) ? siDoc!.sections.length : 0;
+          return enCount < minSections || siCount < minSections;
+        };
+
         const presentLegalIds = new Set<string>();
         if (Array.isArray(data.legalPolicies) && data.legalPolicies.length > 0) {
           for (const row of data.legalPolicies) {
             const k = row?.id as LegalPolicyKey;
             if (ALL_LEGAL_POLICY_KEYS.includes(k) && row.en_doc && row.si_doc) {
-              presentLegalIds.add(k);
-              nextLegal[k] = {
-                en: row.en_doc as LegalPolicyDocument,
-                si: row.si_doc as LegalPolicyDocument,
-                updatedAt: row.updated_at || undefined,
-              };
-              hasRemoteLegal = true;
+              const enDoc = row.en_doc as LegalPolicyDocument;
+              const siDoc = row.si_doc as LegalPolicyDocument;
+              if (!isLegacySparseLecturerDoc(k, enDoc, siDoc)) {
+                presentLegalIds.add(k);
+                nextLegal[k] = {
+                  en: enDoc,
+                  si: siDoc,
+                  updatedAt: row.updated_at || undefined,
+                };
+                hasRemoteLegal = true;
+              }
             }
           }
         }
@@ -3279,6 +3427,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 fbL?.fullYearPackagePayhereCode ||
                 undefined,
               isActive: Boolean(r.isActive ?? r.is_active),
+              isPublished:
+                r.isPublished !== undefined
+                  ? Boolean(r.isPublished)
+                  : r.is_published !== undefined
+                  ? Boolean(r.is_published)
+                  : fbL?.isPublished !== undefined
+                  ? Boolean(fbL.isPublished)
+                  : true,
               approvalStatus: (r.approvalStatus || r.approval_status || 'approved') as any,
               termsAccepted: Boolean(r.termsAccepted ?? r.terms_accepted ?? true),
               privacyAccepted: Boolean(r.privacyAccepted ?? r.privacy_accepted ?? true),
@@ -3288,6 +3444,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             };
           })
         : [];
+      const dbModulesByCourse = new Map<string, LecturerCourseModule[]>();
+      for (const m of Array.isArray(data.lecturerModules) ? data.lecturerModules : []) {
+        const cid = String(m.course_id);
+        const list = dbModulesByCourse.get(cid) || [];
+        list.push({
+          id: String(m.id),
+          courseId: cid,
+          moduleNumber: Number(m.module_number ?? list.length + 1),
+          title: String(m.title || ''),
+          description: m.description || undefined,
+          price: Number(m.price ?? 0),
+          isFree: Boolean(m.is_free),
+          validityDays: m.validity_days !== undefined && m.validity_days !== null ? Number(m.validity_days) : -1,
+          payhereUrl: m.payhere_url || undefined,
+          payhereCode: m.payhere_code || undefined,
+          isActive: m.is_active !== false,
+        });
+        dbModulesByCourse.set(cid, list);
+      }
       const dbLessonsByCourse = new Map<string, any[]>();
       for (const l of Array.isArray(data.lecturerLessons) ? data.lecturerLessons : []) {
         const cid = String(l.course_id);
@@ -3297,6 +3472,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         list.push({
           id: String(l.id),
           courseId: cid,
+          moduleId: l.module_id ? String(l.module_id) : fbLesson?.moduleId || undefined,
           lessonNumber: Number(l.lesson_number ?? 1),
           title: String(l.title || ''),
           description: l.description || fbLesson?.description || undefined,
@@ -3318,6 +3494,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const dbCourses: LecturerCoursePackage[] = Array.isArray(data.lecturerCourses)
         ? data.lecturerCourses.map((c: any) => {
             const fbCourse = fbCourseMap.get(String(c.id));
+            const rawModules = dbModulesByCourse.get(String(c.id)) || fbCourse?.modules || [];
+            const rawLessons = (dbLessonsByCourse.get(String(c.id)) || []).sort(
+              (a, b) => a.lessonNumber - b.lessonNumber
+            );
             return {
               id: String(c.id),
               lecturerId: String(c.lecturer_id),
@@ -3332,6 +3512,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               batchYear: c.batch_year || fbCourse?.batchYear || undefined,
               subject: c.subject || fbCourse?.subject || undefined,
               packagePrice: Number(c.package_price ?? 0),
+              isFree: Boolean(c.is_free ?? fbCourse?.isFree ?? false),
               validityDays:
                 c.validity_days !== undefined && c.validity_days !== null
                   ? Number(c.validity_days)
@@ -3341,7 +3522,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               payhereCode: c.payhere_code || undefined,
               allowSingleLessonPurchase: Boolean(c.allow_single_lesson_purchase ?? true),
               isActive: Boolean(c.is_active ?? true),
-              lessons: dbLessonsByCourse.get(String(c.id)) || [],
+              modules: [...rawModules].sort((a, b) => a.moduleNumber - b.moduleNumber),
+              lessons: rawLessons,
               createdAt: String(c.created_at || new Date().toISOString()),
               updatedAt: c.updated_at || undefined,
             };
@@ -3362,19 +3544,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const fbSale = fbSaleMap.get(String(s.id));
             const scope =
               fbSale?.purchaseScope ||
-              (s.purchase_scope === 'year_package' || s.purchase_scope === 'single_lesson'
+              (s.purchase_scope === 'year_package' ||
+              s.purchase_scope === 'single_lesson' ||
+              s.purchase_scope === 'module_package'
                 ? s.purchase_scope
                 : 'full_package');
             return {
               id: String(s.id),
               orderId: String(s.order_id || ''),
+              cartBatchId: s.cart_batch_id || fbSale?.cartBatchId || undefined,
               lecturerId: String(s.lecturer_id),
               courseId: s.course_id || fbSale?.courseId || undefined,
               courseTitle: String(s.course_title || fbSale?.courseTitle || ''),
+              moduleId: s.module_id || fbSale?.moduleId || undefined,
+              moduleTitle: s.module_title || fbSale?.moduleTitle || undefined,
               lessonId: s.lesson_id || fbSale?.lessonId || undefined,
               lessonTitle: s.lesson_title || fbSale?.lessonTitle || undefined,
               batchYear: s.batch_year || fbSale?.batchYear || undefined,
-              purchaseScope: scope as any,
+              purchaseScope: scope as LecturerPurchaseScope,
               validityDays:
                 s.validity_days !== undefined && s.validity_days !== null
                   ? Number(s.validity_days)
@@ -3472,13 +3659,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           notifications: Array.isArray(fbStore.notifications) ? fbStore.notifications : [],
           payoutSettings: (fbStore.payoutSettings as LecturerPayoutSettings) || DEFAULT_LECTURER_PAYOUT_SETTINGS,
         };
-        const nextHash = JSON.stringify(nextSnapCore);
-        if (syncFingerprintsRef.current['lecturerStore'] !== nextHash) {
-          syncFingerprintsRef.current['lecturerStore'] = nextHash;
-          setLecturerStore({
-            ...nextSnapCore,
-            updatedAt: fbStore.updatedAt || new Date().toISOString(),
-          });
+          const nextHash = JSON.stringify(nextSnapCore);
+          if (syncFingerprintsRef.current['lecturerStore'] !== nextHash) {
+            syncFingerprintsRef.current['lecturerStore'] = nextHash;
+            setLecturerStore({
+              ...nextSnapCore,
+              updatedAt: fbStore.updatedAt || new Date().toISOString(),
+            });
+          }
+        }
+
+      if (session?.role === 'student' && Array.isArray(data.lecturerVideoCart)) {
+        const dbCartRows = data.lecturerVideoCart as any[];
+        if (dbCartRows.length > 0) {
+          const lecLookup = new Map<string, LecturerProfile>();
+          for (const l of dbLecturers) lecLookup.set(l.id, l);
+          const courseLookup = new Map<string, LecturerCoursePackage>();
+          for (const c of dbCourses) courseLookup.set(c.id, c);
+
+          const hydratedCart: LecturerVideoCartItem[] = dbCartRows
+            .filter((row) => row && row.item_key && row.lecturer_id)
+            .map((row) => {
+              const lecObj = lecLookup.get(String(row.lecturer_id));
+              const cObj = row.course_id ? courseLookup.get(String(row.course_id)) : undefined;
+              const mObj =
+                cObj && row.module_id
+                  ? (cObj.modules || []).find((m) => m.id === String(row.module_id))
+                  : undefined;
+              const lObj =
+                cObj && row.lesson_id
+                  ? cObj.lessons.find((l) => l.id === String(row.lesson_id))
+                  : undefined;
+              const scope = (row.purchase_scope || 'full_package') as LecturerPurchaseScope;
+              return {
+                key: String(row.item_key),
+                lecturerId: String(row.lecturer_id),
+                lecturerName: lecObj?.fullName || 'EPS Lecturer',
+                courseId: row.course_id ? String(row.course_id) : undefined,
+                courseTitle:
+                  scope === 'year_package'
+                    ? lecObj?.fullYearPackageTitle || `${lecObj?.fullName || 'Teacher'} Year Package`
+                    : cObj?.title || 'Video Course',
+                moduleId: row.module_id ? String(row.module_id) : undefined,
+                moduleTitle: mObj ? `Unit ${String(mObj.moduleNumber).padStart(2, '0')} — ${mObj.title}` : undefined,
+                lessonId: row.lesson_id ? String(row.lesson_id) : undefined,
+                lessonTitle: lObj ? `#${String(lObj.lessonNumber).padStart(2, '0')} ${lObj.title}` : undefined,
+                scope,
+                price: Number(row.unit_price ?? 0),
+                validityDays: Number(row.validity_days ?? -1),
+                payhereRaw:
+                  scope === 'year_package'
+                    ? lecObj?.fullYearPackagePayhereUrl || lecObj?.fullYearPackagePayhereCode
+                    : scope === 'module_package'
+                    ? mObj?.payhereUrl || mObj?.payhereCode
+                    : scope === 'single_lesson'
+                    ? lObj?.payhereUrl || lObj?.payhereCode
+                    : cObj?.payhereUrl || cObj?.payhereCode,
+                thumbnailUrl: cObj?.thumbnailUrl || lecObj?.photoUrl,
+                addedAt: String(row.created_at || new Date().toISOString()),
+              };
+            });
+
+          const localCart = lecturerVideoCartRef.current;
+          const seenKeys = new Set(hydratedCart.map((i) => i.key));
+          const mergedCart = [
+            ...hydratedCart,
+            ...localCart.filter((li) => !seenKeys.has(li.key)),
+          ];
+          const cartHash = JSON.stringify(mergedCart.map((i) => i.key));
+          if (syncFingerprintsRef.current['lecturerVideoCart'] !== cartHash) {
+            syncFingerprintsRef.current['lecturerVideoCart'] = cartHash;
+            setLecturerVideoCart(mergedCart);
+            try {
+              localStorage.setItem('eps_lecturer_video_cart_v1', JSON.stringify(mergedCart));
+            } catch {}
+          }
         }
       }
       lastSyncCompletedAtRef.current = Date.now();
@@ -4620,7 +4875,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         savePersistedUser(newStudent);
         setUsers((prev) => [newStudent, ...prev]);
         setCurrentUser(newStudent);
-        setActiveView('dashboard');
+        if (!payload.skipRedirect) {
+          setActiveView('dashboard');
+        }
         setNotification(
           `ලියාපදිංචිය සම්පූර්ණයි, ${newStudent.name}! Admin විසින් ඔබගේ ගිණුම සක්‍රිය කළ පසු සියලු පහසුකම් විවෘත වනු ඇත.`
         );
@@ -4651,6 +4908,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSupportTickets([]);
     setUsers([]);
     setOrders([]);
+    setLecturerLessonProgress({});
     clearPersistedUser();
     setCurrentUser(null);
     setActiveView('home');
@@ -4897,7 +5155,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (isVideoCourseOrder) {
       setNotification(
-        `ගෙවීම අනුමත විය! පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Lifetime Access) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
+        `ගෙවීම අනුමත විය! සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය (Lifetime Access) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
       );
     } else {
       const durationDisplay = validity === 'unlimited' ? 'සදාකාලිකව (Lifetime)' : `${validity} දක්වා (දින ${durationDays})`;
@@ -4910,15 +5168,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ==================== ACCEPT PAYHERE WEBHOOK SIGNATURE -> AUTO-ACTIVATE STUDENT PACKAGE ====================
   const acceptPayHereWebhookSignature = async (
     notif: PayHereNotificationRecord
-  ): Promise<{ success: boolean; order?: PaymentOrder; student?: User; error?: string }> => {
-    const matchedOrder = orders.find(
-      (o) =>
-        o.id === notif.orderId ||
-        o.id === `ord_ph_${notif.orderId}` ||
-        o.transactionId === notif.orderId ||
-        (notif.paymentId &&
-          (o.transactionId === notif.paymentId || o.payherePaymentId === notif.paymentId))
+  ): Promise<{
+    success: boolean;
+    order?: PaymentOrder;
+    student?: User;
+    isLecturerCourseOrder?: boolean;
+    error?: string;
+  }> => {
+    const matchedLecturerSales = lecturerStoreRef.current.sales.filter(
+      (s) =>
+        s.orderId === notif.orderId ||
+        s.cartBatchId === notif.orderId ||
+        s.transactionId === notif.orderId ||
+        (notif.paymentId && s.transactionId === notif.paymentId)
     );
+    const isLecturerOrder =
+      matchedLecturerSales.length > 0 ||
+      String(notif.custom2 || '').toLowerCase() === 'lecturer_course';
+
+    const matchedOrder = !isLecturerOrder
+      ? orders.find(
+          (o) =>
+            o.id === notif.orderId ||
+            o.id === `ord_ph_${notif.orderId}` ||
+            o.transactionId === notif.orderId ||
+            (notif.paymentId &&
+              (o.transactionId === notif.paymentId || o.payherePaymentId === notif.paymentId))
+        )
+      : undefined;
 
     if (matchedOrder && matchedOrder.status === 'pending') {
       await approvePaymentOrder(matchedOrder.id);
@@ -4938,6 +5215,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       order?: any;
       student?: any;
       isNewStudent?: boolean;
+      isLecturerCourseOrder?: boolean;
+      approvedLecturerSales?: any[];
       error?: string;
     }>('admin_accept_payhere_signature', {
       orderId: notif.orderId,
@@ -4955,18 +5234,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: msg };
     }
 
-    const mappedOrder = res.order ? mapOrderFromDb(res.order) : matchedOrder;
     const mappedStudent = res.student ? mapStudentFromDb(res.student) : undefined;
-
-    if (mappedOrder) {
-      setOrders((prev) => {
-        const exists = prev.some((o) => o.id === mappedOrder.id);
-        return exists
-          ? prev.map((o) => (o.id === mappedOrder.id ? mappedOrder : o))
-          : [mappedOrder, ...prev];
-      });
-    }
-
     if (mappedStudent) {
       setUsers((prev) => {
         const exists = prev.some((u) => u.id === mappedStudent.id);
@@ -4979,8 +5247,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
+    if (res.isLecturerCourseOrder || isLecturerOrder) {
+      await refreshData(true);
+      setNotification(
+        'PayHere Signature තහවුරු වී අනුමත කරන ලදී! සිසුවාගේ ගුරු වීඩියෝ පාඨමාලා ප්‍රවේශය සක්‍රිය කෙරුණි.'
+      );
+      return { success: true, isLecturerCourseOrder: true, student: mappedStudent };
+    }
+
+    const mappedOrder = res.order ? mapOrderFromDb(res.order) : matchedOrder;
+
+    if (mappedOrder) {
+      setOrders((prev) => {
+        const exists = prev.some((o) => o.id === mappedOrder.id);
+        return exists
+          ? prev.map((o) => (o.id === mappedOrder.id ? mappedOrder : o))
+          : [mappedOrder, ...prev];
+      });
+    }
+
     const tierLabel = mappedOrder?.packageTier === 'video_course'
-      ? 'පාඩම් 60 වීඩියෝ පැකේජය (Lifetime)'
+      ? 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Lifetime)'
       : `${String(mappedOrder?.packageTier || 'silver').toUpperCase()} පැකේජය`;
     setNotification(
       `PayHere Signature තහවුරු වී අනුමත කරන ලදී! සිසුවාගේ ගිණුමට ${tierLabel} ස්වයංක්‍රීයව සක්‍රිය කරන ලදී.`
@@ -6095,6 +6382,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!clean) {
         return { valid: false, error: 'කරුණාකර Promo Code එක ඇතුළත් කරන්න.' };
       }
+      if (pkg !== 'silver' && pkg !== 'gold' && pkg !== 'premium') {
+        return {
+          valid: false,
+          error: 'Promo Code වලංගු වන්නේ Silver, Gold සහ Premium පැකේජ සඳහා පමණි.',
+        };
+      }
       try {
         const res = await callGateway<{ data?: any }>('validate_promo_code', {
           code: clean,
@@ -6964,6 +7257,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fullYearPackagePayhereUrl: payload.fullYearPackagePayhereUrl?.trim() || undefined,
         fullYearPackagePayhereCode: payload.fullYearPackagePayhereCode?.trim() || undefined,
         isActive: Boolean(payload.isActive),
+        isPublished: payload.isPublished !== false,
         approvalStatus: payload.approvalStatus || 'approved',
         createdAt: existing?.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -7006,6 +7300,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             full_year_package_payhere_url: saved.fullYearPackagePayhereUrl || null,
             full_year_package_payhere_code: saved.fullYearPackagePayhereCode || null,
             is_active: saved.isActive,
+            is_published: saved.isPublished !== false,
             approval_status: saved.approvalStatus,
           },
           fallbackStoreSnapshot: nextSnap,
@@ -7018,6 +7313,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : `Lecturer "${saved.fullName}" added successfully.`
       );
       return { ok: true, lecturer: saved };
+    },
+    [persistLecturerStore]
+  );
+
+  const toggleAdminLecturerPublish = useCallback(
+    async (lecturerId: string, isPublished: boolean): Promise<boolean> => {
+      const target = lecturerStoreRef.current.lecturers.find((l) => l.id === lecturerId);
+      if (!target) return false;
+      const nowIso = new Date().toISOString();
+      const nextLecturers = lecturerStoreRef.current.lecturers.map((l) =>
+        l.id === lecturerId ? { ...l, isPublished, updatedAt: nowIso } : l
+      );
+      const nextSnap: LecturerPortalStoreSnapshot = {
+        ...lecturerStoreRef.current,
+        lecturers: nextLecturers,
+      };
+      await persistLecturerStore(nextSnap);
+      if (currentUserRef.current?.role === 'admin') {
+        void callGateway('admin_lecturer_sync', {
+          op: 'toggle_lecturer_publish',
+          id: lecturerId,
+          isPublished,
+          fallbackStoreSnapshot: nextSnap,
+        });
+      }
+      setNotification(
+        isPublished
+          ? `"${target.fullName}" වෙබ් අඩවියේ ප්‍රසිද්ධ (Published) කරන ලදී.`
+          : `"${target.fullName}" වෙබ් අඩවියෙන් සඟවන (Hidden) ලදී.`
+      );
+      return true;
     },
     [persistLecturerStore]
   );
@@ -7098,11 +7424,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : undefined;
       const courseId = existing?.id || `lc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
+      const normalizedModules: LecturerCourseModule[] = (payload.modules || [])
+        .filter((m) => m.title && m.title.trim())
+        .map((m, idx) => ({
+          id: m.id || `lm_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+          courseId,
+          moduleNumber: Number(m.moduleNumber ?? idx + 1),
+          title: m.title.trim(),
+          description: m.description?.trim() || undefined,
+          price: Boolean(m.isFree) ? 0 : Math.max(0, Number(m.price ?? 0)),
+          isFree: Boolean(m.isFree),
+          validityDays:
+            m.validityDays !== undefined && m.validityDays !== null ? Number(m.validityDays) : -1,
+          payhereUrl: m.payhereUrl?.trim() || undefined,
+          payhereCode: m.payhereCode?.trim() || undefined,
+          isActive: m.isActive !== false,
+        }))
+        .sort((a, b) => a.moduleNumber - b.moduleNumber);
+
       const normalizedLessons = (payload.lessons || [])
         .map((l, idx) => ({
           ...l,
           id: l.id || `ll_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
           courseId,
+          moduleId: l.moduleId || normalizedModules[0]?.id || undefined,
           lessonNumber: Number(l.lessonNumber ?? idx + 1),
           title: l.title.trim(),
           youtubeUrl: l.youtubeUrl.trim(),
@@ -7124,7 +7469,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         courseType: payload.courseType || 'study_pack',
         batchYear: payload.batchYear?.trim() || undefined,
         subject: payload.subject?.trim() || undefined,
-        packagePrice: Math.max(0, Number(payload.packagePrice ?? 0)),
+        packagePrice: Boolean(payload.isFree) ? 0 : Math.max(0, Number(payload.packagePrice ?? 0)),
+        isFree: Boolean(payload.isFree),
         validityDays:
           payload.validityDays !== undefined && payload.validityDays !== null
             ? Number(payload.validityDays)
@@ -7134,6 +7480,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         payhereCode: payload.payhereCode?.trim() || undefined,
         allowSingleLessonPurchase: Boolean(payload.allowSingleLessonPurchase),
         isActive: Boolean(payload.isActive),
+        modules: normalizedModules,
         lessons: normalizedLessons,
         createdAt: existing?.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -7163,6 +7510,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             batch_year: savedCourse.batchYear || null,
             subject: savedCourse.subject || null,
             package_price: savedCourse.packagePrice,
+            is_free: Boolean(savedCourse.isFree),
             validity_days: savedCourse.validityDays ?? -1,
             youtube_playlist_url: savedCourse.youtubePlaylistUrl || null,
             payhere_url: savedCourse.payhereUrl || null,
@@ -7170,9 +7518,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             allow_single_lesson_purchase: savedCourse.allowSingleLessonPurchase,
             is_active: savedCourse.isActive,
           },
+          moduleRows: (savedCourse.modules || []).map((m) => ({
+            id: m.id,
+            course_id: savedCourse.id,
+            module_number: m.moduleNumber,
+            title: m.title,
+            description: m.description || null,
+            price: m.price,
+            is_free: Boolean(m.isFree),
+            validity_days: m.validityDays ?? -1,
+            payhere_url: m.payhereUrl || null,
+            payhere_code: m.payhereCode || null,
+            is_active: m.isActive,
+          })),
           lessonRows: savedCourse.lessons.map((l) => ({
             id: l.id,
             course_id: savedCourse.id,
+            module_id: l.moduleId || null,
             lesson_number: l.lessonNumber,
             title: l.title,
             description: l.description || null,
@@ -7453,26 +7815,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [loggedInLecturerId, persistLecturerStore]
   );
 
-  const grantLocalStudentCourseAccess = useCallback((courseId: string, lessonId?: string) => {
-    const key = lessonId ? `${courseId}::${lessonId}` : `${courseId}::ALL`;
-    setStudentLecturerUnlocks((prev) => {
-      if (prev.includes(key)) return prev;
-      const next = [...prev, key];
-      try {
-        localStorage.setItem(STUDENT_LECTURER_UNLOCKS_KEY, JSON.stringify(next));
-      } catch {}
-      return next;
-    });
-  }, []);
+  const saveLecturerLessonProgress = useCallback(
+    async (params: {
+      courseId: string;
+      lessonId: string;
+      watched?: boolean;
+      watchedSeconds?: number;
+      durationSeconds?: number;
+      lastPositionSeconds?: number;
+    }) => {
+      const user = currentUserRef.current;
+      if (!user || user.role !== 'student') return;
+      const nowIso = new Date().toISOString();
+      const prev = lecturerLessonProgressRef.current[params.lessonId];
+      const nextWatched = Boolean(params.watched || prev?.watched);
+      const completedAt = prev?.completedAt || (nextWatched ? nowIso : undefined);
+      const optimisticRec: LecturerLessonProgressRecord = {
+        lessonId: params.lessonId,
+        courseId: params.courseId,
+        watched: nextWatched,
+        watchedSeconds: Math.max(prev?.watchedSeconds ?? 0, Number(params.watchedSeconds ?? 0)),
+        durationSeconds: Math.max(prev?.durationSeconds ?? 0, Number(params.durationSeconds ?? 0)),
+        lastPositionSeconds: Math.max(0, Math.round(Number(params.lastPositionSeconds ?? prev?.lastPositionSeconds ?? 0))),
+        completedAt,
+        updatedAt: nowIso,
+      };
+      setLecturerLessonProgress((cur) => ({ ...cur, [params.lessonId]: optimisticRec }));
+      setCurrentUser((cur) => {
+        if (!cur || cur.role !== 'student') return cur;
+        const baseProg = mapStudyProgressFromDb(cur.studyProgress);
+        return {
+          ...cur,
+          studyProgress: {
+            ...baseProg,
+            lecturerWatchedLessons: {
+              ...(baseProg.lecturerWatchedLessons || {}),
+              ...(nextWatched && completedAt ? { [params.lessonId]: completedAt } : {}),
+            },
+            lecturerLessonPositions: {
+              ...(baseProg.lecturerLessonPositions || {}),
+              [params.lessonId]: optimisticRec.lastPositionSeconds,
+            },
+          },
+        };
+      });
+
+      const res = await callGateway<{
+        progress?: LecturerLessonProgressRecord;
+        studyProgress?: StudentStudyProgress;
+      }>('save_lecturer_lesson_progress', {
+        courseId: params.courseId,
+        lessonId: params.lessonId,
+        watched: nextWatched,
+        watchedSeconds: optimisticRec.watchedSeconds,
+        durationSeconds: optimisticRec.durationSeconds,
+        lastPositionSeconds: optimisticRec.lastPositionSeconds,
+      }).catch(() => ({ ok: false as const }));
+
+      if (res.ok && res.studyProgress) {
+        const mapped = mapStudyProgressFromDb(res.studyProgress);
+        setCurrentUser((cur) => (cur ? { ...cur, studyProgress: mapped } : null));
+      }
+    },
+    []
+  );
 
   const getLecturerItemAccessStatus = useCallback(
     (
       courseId: string,
       lessonId?: string,
-      lecturerId?: string
+      lecturerId?: string,
+      moduleId?: string,
+      nowMs: number = Date.now()
     ): {
       hasAccess: boolean;
-      scope?: 'year_package' | 'full_package' | 'single_lesson' | 'free_preview' | 'admin';
+      scope?: LecturerPurchaseScope | 'free_preview' | 'admin';
       daysRemaining: number | null;
       expiresAtIso: string | null;
       isExpired: boolean;
@@ -7484,8 +7901,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const courseObj = courseId ? lecturerStore.courses.find((c) => c.id === courseId) : undefined;
       const targetLecturerId = lecturerId || courseObj?.lecturerId || '';
       const lessonObj = lessonId && courseObj ? courseObj.lessons.find((l) => l.id === lessonId) : undefined;
+      const resolvedModuleId = moduleId || lessonObj?.moduleId || '';
+      const moduleObj =
+        resolvedModuleId && courseObj
+          ? (courseObj.modules || []).find((m) => m.id === resolvedModuleId)
+          : undefined;
 
-      if (lessonObj?.isFreePreview) {
+      if (
+        Boolean(courseObj?.isFree) ||
+        Boolean(moduleObj?.isFree) ||
+        Boolean(lessonObj?.isFreePreview)
+      ) {
         return {
           hasAccess: true,
           scope: 'free_preview',
@@ -7495,25 +7921,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
       }
 
-      if (!currentUser || currentUser.role === 'guest') {
-        const yearKey = targetLecturerId ? `${targetLecturerId}::YEAR_ALL` : '';
-        const allKey = courseId ? `${courseId}::ALL` : '';
-        const lessonKey = lessonId && courseId ? `${courseId}::${lessonId}` : '';
-        if (yearKey && studentLecturerUnlocks.includes(yearKey)) {
-          return { hasAccess: true, scope: 'year_package', daysRemaining: null, expiresAtIso: null, isExpired: false };
-        }
-        if (allKey && studentLecturerUnlocks.includes(allKey)) {
-          return { hasAccess: true, scope: 'full_package', daysRemaining: null, expiresAtIso: null, isExpired: false };
-        }
-        if (lessonKey && studentLecturerUnlocks.includes(lessonKey)) {
-          return { hasAccess: true, scope: 'single_lesson', daysRemaining: null, expiresAtIso: null, isExpired: false };
-        }
+      // Paid content strictly requires a logged-in active student account
+      if (!currentUser || currentUser.role !== 'student' || currentUser.isActive !== true) {
         return { hasAccess: false, daysRemaining: null, expiresAtIso: null, isExpired: false };
       }
 
-      if (currentUser.isActive !== true) {
-        return { hasAccess: false, daysRemaining: null, expiresAtIso: null, isExpired: false };
-      }
       const userId = currentUser.id;
       const userEmail = (currentUser.email || '').trim().toLowerCase();
       const userPhone = normalizeFullPhone(currentUser.whatsapp);
@@ -7534,6 +7946,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         if (!courseId || s.courseId !== courseId) return false;
         if (s.purchaseScope === 'full_package') return true;
+        if (s.purchaseScope === 'module_package') {
+          return Boolean(resolvedModuleId && s.moduleId === resolvedModuleId);
+        }
         return Boolean(lessonId && s.lessonId === lessonId);
       });
 
@@ -7541,7 +7956,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { hasAccess: false, daysRemaining: null, expiresAtIso: null, isExpired: false };
       }
 
-      const nowMs = Date.now();
       let latestExpired: { expiresAtIso: string | null } | null = null;
       for (const s of matchingSales) {
         const exp = getSaleExpiryStatus(s, nowMs);
@@ -7566,12 +7980,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isExpired: Boolean(latestExpired),
       };
     },
-    [currentUser, lecturerStore.courses, lecturerStore.sales, studentLecturerUnlocks]
+    [currentUser, lecturerStore.courses, lecturerStore.sales]
   );
 
   const hasLecturerItemAccess = useCallback(
-    (courseId: string, lessonId?: string, lecturerId?: string): boolean => {
-      return getLecturerItemAccessStatus(courseId, lessonId, lecturerId).hasAccess;
+    (courseId: string, lessonId?: string, lecturerId?: string, moduleId?: string): boolean => {
+      return getLecturerItemAccessStatus(courseId, lessonId, lecturerId, moduleId).hasAccess;
     },
     [getLecturerItemAccessStatus]
   );
@@ -7580,8 +7994,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (payload: {
       lecturerId?: string;
       courseId?: string;
+      moduleId?: string;
       lessonId?: string;
-      purchaseScope: 'year_package' | 'full_package' | 'single_lesson';
+      purchaseScope: LecturerPurchaseScope;
       studentName: string;
       studentWhatsapp: string;
       studentEmail: string;
@@ -7590,6 +8005,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       slipUrl?: string;
       slipRawFile?: File | null;
     }): Promise<{ success: boolean; sale?: LecturerSaleRecord; error?: string }> => {
+      const activeBuyer = currentUserRef.current;
+      if (!activeBuyer || (activeBuyer.role !== 'student' && activeBuyer.role !== 'admin')) {
+        return {
+          success: false,
+          error:
+            'ගුරුවරුන්ගේ වීඩියෝ පැකේජ මිලදී ගැනීමට පෙර කරුණාකර ගිණුමට පිවිසෙන්න හෝ නව ගිණුමක් සාදන්න.',
+        };
+      }
+
       const snap = lecturerStoreRef.current;
 
       const course = payload.courseId ? snap.courses.find((c) => c.id === payload.courseId) : undefined;
@@ -7602,6 +8026,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (payload.purchaseScope !== 'year_package' && !course) {
         return { success: false, error: 'Selected course not found.' };
+      }
+
+      const mod =
+        payload.purchaseScope === 'module_package' && course && payload.moduleId
+          ? (course.modules || []).find((m) => m.id === payload.moduleId)
+          : undefined;
+
+      if (payload.purchaseScope === 'module_package' && !mod) {
+        return { success: false, error: 'Selected main module not found.' };
       }
 
       const lesson =
@@ -7626,6 +8059,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         resolvedCourseTitle =
           lecturer.fullYearPackageTitle?.trim() ||
           `${lecturer.fullName} — ${lecturer.batchYear || ''} Complete Course Package`.trim();
+      } else if (payload.purchaseScope === 'module_package' && mod && course) {
+        grossAmount = Number(mod.price || 0);
+        validityDays = resolveEffectiveValidityDays(mod.validityDays, course.validityDays);
+        resolvedCourseTitle = course.title;
       } else if (payload.purchaseScope === 'single_lesson' && lesson && course) {
         grossAmount = Number(lesson.price || 0);
         validityDays = resolveEffectiveValidityDays(lesson.validityDays, course.validityDays);
@@ -7663,16 +8100,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lecturerId: lecturer.id,
         courseId: course?.id,
         courseTitle: resolvedCourseTitle,
+        moduleId: mod?.id || lesson?.moduleId,
+        moduleTitle: mod ? `Unit ${String(mod.moduleNumber).padStart(2, '0')} — ${mod.title}` : undefined,
         lessonId: lesson?.id,
         lessonTitle: lesson ? `#${String(lesson.lessonNumber).padStart(2, '0')} ${lesson.title}` : undefined,
         batchYear: course?.batchYear || lecturer.batchYear || undefined,
         purchaseScope: payload.purchaseScope,
         validityDays,
         accessExpiresAt: null,
-        studentUserId: currentUserRef.current?.id,
-        studentName: payload.studentName.trim(),
-        studentWhatsapp: payload.studentWhatsapp.trim(),
-        studentEmail: payload.studentEmail.trim(),
+        studentUserId: activeBuyer.id,
+        studentName: payload.studentName.trim() || activeBuyer.name,
+        studentWhatsapp: payload.studentWhatsapp.trim() || activeBuyer.whatsapp,
+        studentEmail: payload.studentEmail.trim() || activeBuyer.email,
         paymentMethod: payload.paymentMethod,
         grossAmount: breakdown.grossAmount,
         payhereFeePercent: breakdown.payhereFeePercent,
@@ -7702,6 +8141,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lecturer_id: newSale.lecturerId,
           course_id: newSale.courseId || null,
           course_title: newSale.courseTitle,
+          module_id: newSale.moduleId || null,
+          module_title: newSale.moduleTitle || null,
           lesson_id: newSale.lessonId || null,
           lesson_title: newSale.lessonTitle || null,
           batch_year: newSale.batchYear || null,
@@ -7727,6 +8168,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fallbackStoreSnapshot: nextSnap,
       });
 
+      if (!res.ok) {
+        return { success: false, error: res.error || 'Failed to submit course order.' };
+      }
+
       const finalSale: LecturerSaleRecord = res.slipUrl ? { ...newSale, slipUrl: res.slipUrl } : newSale;
       await persistLecturerStore({
         ...snap,
@@ -7743,6 +8188,205 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [persistLecturerStore]
   );
 
+  const persistLecturerVideoCart = useCallback((nextCart: LecturerVideoCartItem[]) => {
+    setLecturerVideoCart(nextCart);
+    try {
+      localStorage.setItem('eps_lecturer_video_cart_v1', JSON.stringify(nextCart));
+    } catch {}
+    if (currentUserRef.current?.role === 'student') {
+      void callGateway('sync_video_cart', { items: nextCart }).catch(() => {});
+    }
+  }, []);
+
+  const addToLecturerVideoCart = useCallback(
+    (item: Omit<LecturerVideoCartItem, 'addedAt'>) => {
+      const current = lecturerVideoCartRef.current;
+      if (current.some((x) => x.key === item.key)) {
+        setNotification('මෙම අයිතමය දැනටමත් ඔබගේ Cart එකේ ඇත.');
+        return;
+      }
+      const next: LecturerVideoCartItem[] = [
+        { ...item, addedAt: new Date().toISOString() },
+        ...current,
+      ];
+      persistLecturerVideoCart(next);
+      setNotification('වීඩියෝ පාඨමාලාව ඔබගේ Shopping Cart එකට එක් කෙරුණි!');
+    },
+    [persistLecturerVideoCart]
+  );
+
+  const removeFromLecturerVideoCart = useCallback(
+    (key: string) => {
+      const next = lecturerVideoCartRef.current.filter((x) => x.key !== key);
+      persistLecturerVideoCart(next);
+    },
+    [persistLecturerVideoCart]
+  );
+
+  const clearLecturerVideoCart = useCallback(() => {
+    persistLecturerVideoCart([]);
+  }, [persistLecturerVideoCart]);
+
+  const isInLecturerVideoCart = useCallback(
+    (key: string): boolean => lecturerVideoCart.some((x) => x.key === key),
+    [lecturerVideoCart]
+  );
+
+  const submitLecturerVideoCartOrders = useCallback(
+    async (payload: {
+      items: LecturerVideoCartItem[];
+      studentName: string;
+      studentWhatsapp: string;
+      studentEmail: string;
+      paymentMethod: 'payhere' | 'bank' | 'qr';
+      transactionId: string;
+      slipUrl?: string;
+      slipRawFile?: File | null;
+    }): Promise<{ success: boolean; sales?: LecturerSaleRecord[]; cartBatchId?: string; error?: string }> => {
+      const activeBuyer = currentUserRef.current;
+      if (!activeBuyer || (activeBuyer.role !== 'student' && activeBuyer.role !== 'admin')) {
+        return {
+          success: false,
+          error:
+            'ගුරුවරුන්ගේ වීඩියෝ පැකේජ මිලදී ගැනීමට පෙර කරුණාකර ගිණුමට පිවිසෙන්න හෝ නව ගිණුමක් සාදන්න.',
+        };
+      }
+      if (!payload.items || payload.items.length === 0) {
+        return { success: false, error: 'ඔබගේ Cart එක හිස්ය.' };
+      }
+
+      const snap = lecturerStoreRef.current;
+      const cartBatchId = `CB-${Date.now().toString(36).toUpperCase()}`;
+      let slipDataUrl: string | undefined;
+      if (payload.slipRawFile) {
+        try {
+          slipDataUrl = await fileToDataUrl(payload.slipRawFile);
+        } catch {}
+      }
+
+      const nowIso = new Date().toISOString();
+      const createdSales: LecturerSaleRecord[] = [];
+      const dbSaleRows: Record<string, unknown>[] = [];
+
+      payload.items.forEach((item, idx) => {
+        const lecturer = snap.lecturers.find((l) => l.id === item.lecturerId);
+        if (!lecturer) return;
+        const course = item.courseId ? snap.courses.find((c) => c.id === item.courseId) : undefined;
+        const breakdown = computeLecturerSaleBreakdown({
+          grossAmount: Number(item.price || 0),
+          paymentMethod: payload.paymentMethod,
+          payhereFeePercent: snap.payoutSettings.payhereFeePercent,
+          commissionPercent: lecturer.commissionPercent,
+        });
+        const saleId = `ls_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+        const orderId = `LCO-${Date.now().toString().slice(-6)}-${idx + 1}`;
+        const newSale: LecturerSaleRecord = {
+          id: saleId,
+          orderId,
+          cartBatchId,
+          lecturerId: lecturer.id,
+          courseId: course?.id || item.courseId,
+          courseTitle: item.courseTitle,
+          moduleId: item.moduleId,
+          moduleTitle: item.moduleTitle,
+          lessonId: item.lessonId,
+          lessonTitle: item.lessonTitle,
+          batchYear: course?.batchYear || lecturer.batchYear || undefined,
+          purchaseScope: item.scope,
+          validityDays: item.validityDays ?? -1,
+          accessExpiresAt: null,
+          studentUserId: activeBuyer.id,
+          studentName: payload.studentName.trim() || activeBuyer.name,
+          studentWhatsapp: payload.studentWhatsapp.trim() || activeBuyer.whatsapp,
+          studentEmail: payload.studentEmail.trim() || activeBuyer.email,
+          paymentMethod: payload.paymentMethod,
+          grossAmount: breakdown.grossAmount,
+          payhereFeePercent: breakdown.payhereFeePercent,
+          payhereFeeAmount: breakdown.payhereFeeAmount,
+          netAfterGateway: breakdown.netAfterGateway,
+          commissionPercent: breakdown.commissionPercent,
+          lecturerEarningAmount: breakdown.lecturerEarningAmount,
+          status: 'pending',
+          slipUrl: payload.slipUrl,
+          transactionId: payload.transactionId.trim() || cartBatchId,
+          purchasedAt: nowIso,
+          approvedAt: undefined,
+        };
+        createdSales.push(newSale);
+        dbSaleRows.push({
+          id: newSale.id,
+          order_id: newSale.orderId,
+          cart_batch_id: cartBatchId,
+          lecturer_id: newSale.lecturerId,
+          course_id: newSale.courseId || null,
+          course_title: newSale.courseTitle,
+          module_id: newSale.moduleId || null,
+          module_title: newSale.moduleTitle || null,
+          lesson_id: newSale.lessonId || null,
+          lesson_title: newSale.lessonTitle || null,
+          batch_year: newSale.batchYear || null,
+          purchase_scope: newSale.purchaseScope,
+          validity_days: newSale.validityDays ?? -1,
+          access_expires_at: null,
+          student_user_id: newSale.studentUserId || null,
+          student_name: newSale.studentName,
+          student_whatsapp: newSale.studentWhatsapp || null,
+          student_email: newSale.studentEmail || null,
+          payment_method: newSale.paymentMethod,
+          gross_amount: newSale.grossAmount,
+          payhere_fee_percent: newSale.payhereFeePercent,
+          payhere_fee_amount: newSale.payhereFeeAmount,
+          net_after_gateway: newSale.netAfterGateway,
+          commission_percent: newSale.commissionPercent,
+          lecturer_earning_amount: newSale.lecturerEarningAmount,
+          status: newSale.status,
+          transaction_id: newSale.transactionId || null,
+          purchased_at: newSale.purchasedAt,
+          approved_at: null,
+        });
+      });
+
+      if (createdSales.length === 0) {
+        return { success: false, error: 'Cart අයිතම සැකසීම අසාර්ථකයි.' };
+      }
+
+      const nextSnap: LecturerPortalStoreSnapshot = {
+        ...snap,
+        sales: [...createdSales, ...snap.sales],
+      };
+
+      const res = await callGateway<{ slipUrl?: string }>('submit_lecturer_course_order', {
+        cartBatchId,
+        clearCart: true,
+        slipUrl: payload.slipUrl,
+        slipDataUrl,
+        dbSaleRows,
+        fallbackStoreSnapshot: nextSnap,
+      });
+
+      if (!res.ok) {
+        return { success: false, error: res.error || 'ඇණවුම සම්පූර්ණ කිරීම අසාර්ථකයි.' };
+      }
+
+      const finalSales = res.slipUrl
+        ? createdSales.map((s) => ({ ...s, slipUrl: res.slipUrl }))
+        : createdSales;
+      await persistLecturerStore({
+        ...snap,
+        sales: [...finalSales, ...snap.sales],
+      });
+      persistLecturerVideoCart([]);
+
+      setNotification(
+        payload.paymentMethod === 'payhere'
+          ? 'ඔබගේ Cart ඇණවුම PayHere විස්තර සමඟ Admin අනුමැතිය සඳහා යොමු කෙරුණි!'
+          : 'ඔබගේ Cart බැංකු / QR ගෙවීම් විස්තර Admin පරීක්ෂාවට යොමු කෙරුණි!'
+      );
+      return { success: true, sales: finalSales, cartBatchId };
+    },
+    [persistLecturerStore, persistLecturerVideoCart]
+  );
+
   const approveLecturerSaleOrder = useCallback(
     async (saleId: string): Promise<boolean> => {
       const snap = lecturerStoreRef.current;
@@ -7750,7 +8394,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!target || target.status === 'approved') return false;
 
       const nowIso = new Date().toISOString();
-      const computedExpiresAt = computeExpiryDateIso(nowIso, target.validityDays);
+      const computedExpiresAt =
+        target.accessExpiresAt || computeExpiryDateIso(target.purchasedAt || nowIso, target.validityDays);
       const updated: LecturerSaleRecord = {
         ...target,
         status: 'approved',
@@ -7762,7 +8407,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lecturerId: target.lecturerId,
         statusStep: 'sale_credited',
         title: 'Course Order Approved & Credited',
-        message: `Order for "${target.lessonTitle || target.courseTitle}" by ${target.studentName} has been approved. Net LKR ${target.lecturerEarningAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} has been credited to your Main Balance.`,
+        message: `Order for "${target.lessonTitle || target.moduleTitle || target.courseTitle}" by ${target.studentName} has been approved. Net LKR ${target.lecturerEarningAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })} has been credited to your Main Balance.`,
         isRead: false,
         createdAt: nowIso,
       };
@@ -7774,10 +8419,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
       await persistLecturerStore(nextSnap);
 
+      if (target.studentUserId) {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === target.studentUserId && (u.isActive !== true || u.packageValidUntil === 'pending')
+              ? {
+                  ...u,
+                  isActive: true,
+                  approvalStatus: 'approved',
+                  packageValidUntil:
+                    u.packageValidUntil === 'pending' ? 'unlimited' : u.packageValidUntil,
+                }
+              : u
+          )
+        );
+      }
+
       if (currentUserRef.current?.role === 'admin') {
         void callGateway('admin_lecturer_sync', {
           op: 'sale_decision',
           saleId,
+          studentUserId: target.studentUserId || null,
           salePatch: {
             status: 'approved',
             approved_at: nowIso,
@@ -8171,7 +8833,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         orderRow: payload,
         fallbackTier: fbTier,
       });
-      setNotification(`${target.name} හට පාඩම් 60 වීඩියෝ පැකේජය (Lifetime) සක්‍රිය කරන ලදී!`);
+      setNotification(`${target.name} හට සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය (Lifetime) සක්‍රිය කරන ලදී!`);
     } else {
       const matchingIds = orders
         .filter(
@@ -8191,7 +8853,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         active: false,
         revokeOrderIds: matchingIds,
       });
-      setNotification(`${target.name} ගේ පාඩම් 60 වීඩියෝ පැකේජ ප්‍රවේශය ඉවත් කරන ලදී.`);
+      setNotification(`${target.name} ගේ සම්පූර්ණ වීඩියෝ පාඨමාලා ප්‍රවේශය ඉවත් කරන ලදී.`);
     }
   };
 
@@ -8920,6 +9582,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lecturerWithdrawals: lecturerStore.withdrawals,
         lecturerNotifications: lecturerStore.notifications,
         lecturerPayoutSettings: lecturerStore.payoutSettings,
+        lecturerLessonProgress,
         loggedInLecturerId,
         isLecturerLoggedIn: Boolean(loggedInLecturerId),
         loginLecturer,
@@ -8927,6 +9590,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         registerLecturer,
         fetchLecturerDashboard,
         saveAdminLecturer,
+        toggleAdminLecturerPublish,
         acceptRejectLecturer,
         deleteAdminLecturer,
         saveAdminLecturerCourse,
@@ -8935,11 +9599,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         requestLecturerWithdrawal,
         advanceAdminLecturerWithdrawal,
         markLecturerNotificationsRead,
+        saveLecturerLessonProgress,
         submitLecturerCourseOrder,
         approveLecturerSaleOrder,
         rejectLecturerSaleOrder,
         hasLecturerItemAccess,
         getLecturerItemAccessStatus,
+        lecturerVideoCart,
+        addToLecturerVideoCart,
+        removeFromLecturerVideoCart,
+        clearLecturerVideoCart,
+        isInLecturerVideoCart,
+        submitLecturerVideoCartOrders,
         packages,
         updatePackageConfig,
         liveMembersCount,

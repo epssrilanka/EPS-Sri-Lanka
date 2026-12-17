@@ -110,6 +110,8 @@ export interface StudentStudyProgress {
   beginnerNewlyUnlockedChapterId?: string;
   beginnerNewlyUnlockedAt?: string;
   beginnerSeenUnlockChapterId?: string;
+  lecturerWatchedLessons?: Record<string, string>;
+  lecturerLessonPositions?: Record<string, number>;
 }
 
 export type BeginnerTextbookChapterId =
@@ -752,7 +754,11 @@ export type LecturerWithdrawalStatus =
   | 'completed';
 
 export type LecturerCourseType = 'class' | 'study_pack';
-export type LecturerPurchaseScope = 'year_package' | 'full_package' | 'single_lesson';
+export type LecturerPurchaseScope =
+  | 'year_package'
+  | 'full_package'
+  | 'module_package'
+  | 'single_lesson';
 
 export interface LecturerProfile {
   id: string;
@@ -778,6 +784,7 @@ export interface LecturerProfile {
   fullYearPackagePayhereUrl?: string;
   fullYearPackagePayhereCode?: string;
   isActive: boolean;
+  isPublished?: boolean; // Admin controls Public vs Hidden while adding packages/lessons
   approvalStatus: LecturerApprovalStatus;
   termsAccepted?: boolean;
   privacyAccepted?: boolean;
@@ -787,9 +794,24 @@ export interface LecturerProfile {
   updatedAt?: string;
 }
 
+export interface LecturerCourseModule {
+  id: string;
+  courseId: string;
+  moduleNumber: number;
+  title: string;
+  description?: string;
+  price?: number; // Optional individual Main Lesson / Unit price in LKR
+  isFree?: boolean; // Admin can mark an entire Main Unit / Module as FREE
+  validityDays?: number; // -1 = Unlimited/Lifetime, 0 = Inherit Course validity, >0 = N days
+  payhereUrl?: string;
+  payhereCode?: string;
+  isActive: boolean;
+}
+
 export interface LecturerLessonItem {
   id: string;
   courseId: string;
+  moduleId?: string; // Parent Main Lesson / Unit ID inside the course package
   lessonNumber: number;
   title: string;
   description?: string;
@@ -815,23 +837,57 @@ export interface LecturerCoursePackage {
   batchYear?: string;
   subject?: string;
   packagePrice: number; // Full course package price in LKR
+  isFree?: boolean; // Admin can mark entire Course Package as FREE
   validityDays?: number; // -1 = Unlimited/Lifetime, >0 = N days from purchase/approval
   youtubePlaylistUrl?: string;
   payhereUrl?: string;
   payhereCode?: string;
   allowSingleLessonPurchase: boolean;
   isActive: boolean;
+  modules?: LecturerCourseModule[];
   lessons: LecturerLessonItem[];
   createdAt: string;
   updatedAt?: string;
 }
 
+export interface LecturerLessonProgressRecord {
+  lessonId: string;
+  courseId: string;
+  watched: boolean;
+  watchedSeconds: number;
+  durationSeconds: number;
+  lastPositionSeconds: number;
+  completedAt?: string;
+  updatedAt: string;
+}
+
+export interface LecturerVideoCartItem {
+  key: string; // e.g., year:<lecturerId> | course:<courseId> | module:<moduleId> | lesson:<lessonId>
+  lecturerId: string;
+  lecturerName: string;
+  courseId?: string;
+  courseTitle: string;
+  moduleId?: string;
+  moduleTitle?: string;
+  lessonId?: string;
+  lessonTitle?: string;
+  scope: LecturerPurchaseScope;
+  price: number;
+  validityDays: number;
+  payhereRaw?: string;
+  thumbnailUrl?: string;
+  addedAt: string;
+}
+
 export interface LecturerSaleRecord {
   id: string;
   orderId: string;
+  cartBatchId?: string;
   lecturerId: string;
   courseId?: string;
   courseTitle: string;
+  moduleId?: string;
+  moduleTitle?: string;
   lessonId?: string;
   lessonTitle?: string;
   batchYear?: string;

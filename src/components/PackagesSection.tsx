@@ -1,10 +1,19 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { Check, CheckCircle2, Film, Flame, Sparkles, Star, Video } from 'lucide-react';
 import { CheckoutPackageSelection, VIDEO_COURSE_PRICES } from '../types';
+import { getSeasonalSchedule } from '../utils/seasonalTheme';
+import {
+  CleanSeasonalPhoto,
+  SantaHoldingPremiumPresenter,
+  SEASONAL_ASSETS,
+  SeasonalSkyBackdrop,
+} from './SeasonalDecorations';
 
 export const PackagesSection: React.FC = () => {
   const { packages, setActiveModal, setSelectedCheckoutPackage } = useApp();
+  const { packagesSeason } = useMemo(() => getSeasonalSchedule(), []);
+  const isSeasonal = packagesSeason !== 'normal';
 
   const handleSelectPackage = (tier: CheckoutPackageSelection) => {
     setSelectedCheckoutPackage(tier);
@@ -12,19 +21,63 @@ export const PackagesSection: React.FC = () => {
   };
 
   return (
-    <section className="py-20 bg-white" id="packages">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+    <section
+      className={`relative overflow-hidden py-20 ${
+        isSeasonal ? 'bg-[#04122B]' : 'bg-white'
+      }`}
+      id="packages"
+    >
+      <SeasonalSkyBackdrop phase={packagesSeason} variant="packages" />
+
+      <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
-        {/* Section Header */}
-        <div className="text-center max-w-3xl mx-auto mb-16 space-y-3">
-          <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-full border border-blue-200">
-            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-            <span>සාධාරණ සහ සරල මිල ගණන්</span>
-          </div>
-          <h2 className="text-3xl sm:text-4xl font-extrabold text-[#092B63] tracking-tight">
+        {/* Section Header with Bounded Christmas Tree Flanking Cutouts */}
+        <div className="relative text-center max-w-5xl mx-auto mb-12 space-y-3">
+          {packagesSeason === 'christmas' && (
+            <div className="hidden md:flex items-center justify-between pointer-events-none select-none max-w-4xl mx-auto -mb-2 px-4">
+              <div className="w-20 shrink-0 rounded-2xl overflow-hidden bg-white/5 border border-amber-300/20 p-1">
+                <CleanSeasonalPhoto
+                  src={SEASONAL_ASSETS.christmasTree}
+                  alt="Christmas Tree Left"
+                  upscaleTargetWidth={360}
+                  className="w-full h-auto object-contain drop-shadow-[0_8px_16px_rgba(0,0,0,0.45)]"
+                />
+              </div>
+              <div className="w-20 shrink-0 rounded-2xl overflow-hidden bg-white/5 border border-amber-300/20 p-1">
+                <CleanSeasonalPhoto
+                  src={SEASONAL_ASSETS.christmasTree}
+                  alt="Christmas Tree Right"
+                  upscaleTargetWidth={360}
+                  className="w-full h-auto object-contain drop-shadow-[0_8px_16px_rgba(0,0,0,0.45)]"
+                />
+              </div>
+            </div>
+          )}
+
+          {packagesSeason === 'christmas' ? (
+            <div className="inline-flex items-center gap-1.5 text-xs font-black tracking-wide text-white bg-linear-to-r from-[#B91C1C] to-[#065F46] px-4 py-1.5 rounded-full shadow-md border border-amber-300/40">
+              <span aria-hidden="true">🎄</span>
+              <span>නත්තල් විශේෂ වට්ටම් · Christmas Special Discounts</span>
+            </div>
+          ) : packagesSeason === 'new_year' ? (
+            <div className="inline-flex items-center gap-1.5 text-xs font-black tracking-wide text-slate-950 bg-linear-to-r from-amber-300 via-yellow-300 to-amber-400 px-4 py-1.5 rounded-full shadow-md border border-amber-500/40">
+              <span aria-hidden="true">✨</span>
+              <span>2027 නව වසරේ විශේෂ වට්ටම් · 2027 Special Discounts</span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-full border border-blue-200">
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              <span>සාධාරණ සහ සරල මිල ගණන්</span>
+            </div>
+          )}
+          <h2
+            className={`text-3xl sm:text-4xl font-extrabold tracking-tight ${
+              isSeasonal ? 'text-white' : 'text-[#092B63]'
+            }`}
+          >
             ඔබේ අවශ්‍යතාවයට ගැළපෙන හොඳම පැකේජය තෝරාගන්න
           </h2>
-          <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
+          <p className={`text-sm sm:text-base leading-relaxed ${isSeasonal ? 'text-blue-100' : 'text-slate-600'}`}>
             මුලින්ම නොමිලේ ආරම්භ කර, විභාගය සමත් වන තුරු අවශ්‍ය ප්‍රශ්න පුහුණුව සහ සැබෑ UBT විභාග පහසුකම් ලබාගන්න.
           </p>
         </div>
@@ -40,17 +93,20 @@ export const PackagesSection: React.FC = () => {
               <div
                 key={pkg.tier}
                 className={`relative rounded-2xl p-4 sm:p-6 flex flex-col justify-between transition-all ${
-                  pkg.isPopular ? 'mt-3 md:mt-0' : ''
+                  pkg.isPopular && packagesSeason === 'normal' ? 'mt-3 md:mt-0' : ''
                 } ${
                   isPremium
-                    ? 'bg-[#092B63] bg-gradient-to-b from-[#092B63] to-[#0A1E3F] text-white shadow-xl ring-2 ring-[#C51D3A] ring-offset-2 lg:scale-[1.02]'
+                    ? 'overflow-hidden bg-[#092B63] bg-gradient-to-b from-[#092B63] to-[#0A1E3F] text-white shadow-xl ring-2 ring-[#C51D3A] ring-offset-2 lg:scale-[1.02]'
                     : isFree
                     ? 'bg-slate-50 border border-slate-200 text-slate-900 hover:border-slate-300'
                     : 'bg-white border border-slate-200 text-slate-900 hover:border-blue-300 hover:shadow-md'
                 }`}
               >
+                {/* Santa Claus holding Premium Package (Dec 2026) -> 2027 New Year Presenter (Jan 1-10) -> Hidden after Jan 10 */}
+                {isPremium && <SantaHoldingPremiumPresenter phase={packagesSeason} />}
+
                 {/* Popular / Best Value Ribbon */}
-                {pkg.isPopular && (
+                {pkg.isPopular && packagesSeason === 'normal' && (
                   <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-[#C51D3A] text-white text-[10px] sm:text-[11px] font-black uppercase tracking-wider px-3 sm:px-3.5 py-1 rounded-full shadow-md flex items-center gap-1 whitespace-nowrap max-w-[92%]">
                     <Flame className="w-3.5 h-3.5 text-amber-300 shrink-0" />
                     <span className="truncate">වැඩිම වාසිය • BEST VALUE</span>
@@ -92,23 +148,35 @@ export const PackagesSection: React.FC = () => {
                     {pkg.subtitle}
                   </p>
 
-                  {/* Pricing with Discount */}
+                  {/* Pricing with Seasonal Discount Label */}
                   <div className="mb-6">
                     {hasDiscount && (
-                      <div className="flex items-center gap-2 mb-0.5">
-                        <span className={`text-xs line-through ${isPremium ? 'text-slate-200' : 'text-slate-500'}`}>
+                      <div className="flex flex-wrap items-center gap-2 mb-1">
+                        <span className={`text-xs line-through tabular-nums ${isPremium ? 'text-slate-200' : 'text-slate-500'}`}>
                           රු. {pkg.regularPrice.toLocaleString()}
                         </span>
                         {pkg.discountPercentage ? (
-                          <span className="text-[10px] font-black bg-rose-500 text-white px-1.5 py-0.2 rounded">
-                            {pkg.discountPercentage}% OFF
+                          <span
+                            className={`text-[10px] font-black px-2 py-0.5 rounded ${
+                              packagesSeason === 'christmas'
+                                ? 'bg-[#C51D3A] text-white'
+                                : packagesSeason === 'new_year'
+                                ? 'bg-amber-400 text-slate-950'
+                                : 'bg-rose-500 text-white'
+                            }`}
+                          >
+                            {packagesSeason === 'christmas'
+                              ? `🎄 නත්තල් Discount ${pkg.discountPercentage}% OFF`
+                              : packagesSeason === 'new_year'
+                              ? `✨ 2027 විශේෂ Discount ${pkg.discountPercentage}% OFF`
+                              : `${pkg.discountPercentage}% OFF`}
                           </span>
                         ) : null}
                       </div>
                     )}
                     <div className="flex items-baseline">
                       <span
-                        className={`text-3xl sm:text-4xl font-black ${
+                        className={`text-3xl sm:text-4xl font-black tabular-nums ${
                           isPremium ? 'text-white' : isFree ? 'text-slate-900' : 'text-[#092B63]'
                         }`}
                       >
@@ -233,20 +301,20 @@ export const PackagesSection: React.FC = () => {
                   <span>වෙනම වීඩියෝ පැකේජය · LIFE TIME</span>
                 </span>
                 <span className="text-xs font-bold text-emerald-300 bg-emerald-500/20 px-3 py-1 rounded-full border border-emerald-400/30">
-                  පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව
+                  සම්පූර්ණ වීඩියෝ පාඨමාලාව
                 </span>
               </div>
 
               <h3 className="text-xl sm:text-3xl font-black tracking-tight">
-                පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය —{' '}
+                සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය —{' '}
                 <span className="text-amber-300">Life Time රු. {VIDEO_COURSE_PRICES.premium.toLocaleString()}ක් පමණයි!</span>
               </h3>
 
               <p className="text-xs sm:text-sm text-blue-100 leading-relaxed max-w-3xl">
-                කොරියානු භාෂාව මුල සිට පාඩම් 60 දක්වා පිළිවෙළින් ඉගෙන ගැනීමට වෙනම ලබා දෙන Life Time වීඩියෝ පැකේජයකි.
+                කොරියානු භාෂාව මුල සිට අගට පිළිවෙළින් ඉගෙන ගැනීමට වෙනම ලබා දෙන Life Time වීඩියෝ පාඨමාලා පැකේජයකි.
                 <strong className="text-amber-200">
                   {' '}
-                  Silver, Gold හෝ Premium පැකේජ ලබාගත් සිසුන් පවා මෙම පාඩම් 60 වීඩියෝ පැකේජය වෙනම මුදල් ගෙවා ලබා ගත යුතුය.
+                  Silver, Gold හෝ Premium පැකේජ ලබාගත් සිසුන් පවා මෙම සම්පූර්ණ වීඩියෝ පාඨමාලාව වෙනම මුදල් ගෙවා ලබා ගත යුතුය.
                 </strong>
               </p>
 
@@ -283,7 +351,7 @@ export const PackagesSection: React.FC = () => {
               <div className="space-y-1.5 text-xs text-blue-100">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>පාඩම් 1 සිට 60 දක්වා සම්පූර්ණ වීඩියෝ</span>
+                  <span>මුල සිට අගට සම්පූර්ණ වීඩියෝ</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />

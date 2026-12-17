@@ -244,6 +244,15 @@ export const LecturerPortalPage: React.FC = () => {
             <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
               Manage your published video courses, track student enrollments, monitor earnings, and request bank payouts in real time.
             </p>
+            <div>
+              <button
+                type="button"
+                onClick={() => setActiveView('lecturer_promo')}
+                className="text-xs font-extrabold text-[#092B63] hover:underline underline-offset-4 cursor-pointer"
+              >
+                කථිකාචාර්ය ප්‍රතිලාභ, කොමිස් හා විස්තර බලන්න (Lecturer Guide) →
+              </button>
+            </div>
           </div>
 
           <div className="bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden">
@@ -1144,6 +1153,8 @@ export const LecturerPortalPage: React.FC = () => {
                           <div className="text-[11px] text-slate-500">
                             {s.purchaseScope === 'year_package'
                               ? 'Complete Teacher Year Package'
+                              : s.purchaseScope === 'module_package' && s.moduleTitle
+                              ? s.moduleTitle
                               : s.purchaseScope === 'single_lesson' && s.lessonTitle
                               ? s.lessonTitle
                               : 'Full Course Package'}

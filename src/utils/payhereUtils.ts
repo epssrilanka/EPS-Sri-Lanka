@@ -132,7 +132,9 @@ export function getCheckoutPackageDisplayName(tier: CheckoutPackageSelection | s
     case 'premium':
       return 'Premium Package';
     case 'video_course':
-      return 'පාඩම් 60 වීඩියෝ පැකේජය';
+      return 'සම්පූර්ණ වීඩියෝ පාඨමාලාව';
+    case 'lecturer_course':
+      return 'ගුරු වීඩියෝ පාඨමාලා පැකේජය';
     default:
       return String(tier);
   }
@@ -182,7 +184,7 @@ export const LIVE_PAYHERE_PAYMENT_LINKS: PayHerePaymentLink[] = [
     amount: 5500,
     payhereUrl: 'https://www.payhere.lk/pay/o2c2c055e',
     payId: 'o2c2c055e',
-    description: 'Free සැලැස්මේ සිසුන් සහ නව සිසුන් සඳහා පාඩම් 60 වීඩියෝ පැකේජය (Lifetime)',
+    description: 'Free සැලැස්මේ සිසුන් සහ නව සිසුන් සඳහා සම්පූර්ණ වීඩියෝ පාඨමාලාව (Lifetime)',
     isActive: true,
     sortOrder: 4,
   },
@@ -269,9 +271,11 @@ export function matchPayHereLinksForCheckout(
 export const PENDING_PAYHERE_SESSION_KEY = 'eps_pending_payhere_checkout';
 export const PENDING_PAYHERE_INTENT_COOKIE = 'eps_pending_payhere_intent';
 
+export type PayHereCheckoutPackageTier = CheckoutPackageSelection | 'lecturer_course';
+
 export interface PendingPayHereCheckoutContext {
   intentToken?: string;
-  packageTier: CheckoutPackageSelection;
+  packageTier: PayHereCheckoutPackageTier;
   packageName: string;
   amount: number;
   originalAmount?: number;

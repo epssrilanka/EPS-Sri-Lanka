@@ -139,6 +139,7 @@ export type AdminTab =
 export const AdminPanel: React.FC = () => {
   const {
     orders,
+    lecturerSales,
     markPaymentSlipViewed,
     approvePaymentOrder,
     rejectPaymentOrder,
@@ -1925,7 +1926,7 @@ export const AdminPanel: React.FC = () => {
       premium: 'PREMIUM Package',
     };
     const pkgLabel = pkgLabelMap[u.packageTier] || `${String(u.packageTier).toUpperCase()} Package`;
-    const videoAddon = studentHasVideoAccess(u) ? ' + පාඩම් 60 වීඩියෝ පැකේජය' : '';
+    const videoAddon = studentHasVideoAccess(u) ? ' + සම්පූර්ණ වීඩියෝ පාඨමාලාව' : '';
     const username = u.username || u.whatsapp || u.email;
     const initialPassword = u.whatsapp || username;
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://epssrilanka.lk';
@@ -1997,7 +1998,7 @@ export const AdminPanel: React.FC = () => {
     const tierStr = String(ord.packageTier || 'silver');
     const pkgDisplay =
       tierStr === 'video_course'
-        ? 'පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time)'
+        ? 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)'
         : `${tierStr.toUpperCase()} Package`;
     const username = getPayHereCredentialUsername(ord);
     const origin = typeof window !== 'undefined' ? window.location.origin : 'https://epssrilanka.lk';
@@ -2168,8 +2169,8 @@ export const AdminPanel: React.FC = () => {
     setAcceptingNotifId(notif.id);
     try {
       const res = await acceptPayHereWebhookSignature(notif);
-      if (res.success && res.order) {
-        if (res.order.whatsapp) {
+      if (res.success) {
+        if (res.order && res.order.whatsapp) {
           setJustActivatedWhatsApp({
             kind: 'order',
             id: res.order.id,
@@ -2726,7 +2727,7 @@ export const AdminPanel: React.FC = () => {
                   }`}
                 >
                   <Video className="w-4 h-4 text-indigo-600" />
-                  <span>පාඩම් 60 වීඩියෝ ({videoPackages.length})</span>
+                  <span>සම්පූර්ණ වීඩියෝ පාඨමාලා ({videoPackages.length})</span>
                 </button>
               </>
             )}
@@ -2954,7 +2955,7 @@ export const AdminPanel: React.FC = () => {
                             <span className="font-extrabold text-slate-900 text-sm">{ord.fullName}</span>
                             <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded-md tabular-nums">
                               {ord.packageTier === 'video_course'
-                                ? 'පාඩම් 60 වීඩියෝ (Life Time)'
+                                ? 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)'
                                 : `${String(ord.packageTier || 'silver')} Plan`}{' '}
                               (රු. {Number(ord.amount ?? 0).toLocaleString()} · {durationLabel})
                             </span>
@@ -3229,7 +3230,7 @@ export const AdminPanel: React.FC = () => {
                               )}
                               <span className="text-[11px] font-bold uppercase bg-blue-100 text-blue-900 px-2.5 py-0.5 rounded-md tabular-nums">
                                 {ord.packageTier === 'video_course'
-                                  ? 'පාඩම් 60 වීඩියෝ'
+                                  ? 'සම්පූර්ණ වීඩියෝ පාඨමාලාව'
                                   : `${String(ord.packageTier || 'silver')} Plan`}{' '}
                                 · රු. {Number(ord.amount ?? 0).toLocaleString()}
                               </span>
@@ -3533,7 +3534,7 @@ export const AdminPanel: React.FC = () => {
                       {(() => {
                         const ordMsg =
                           ord.packageTier === 'video_course'
-                            ? `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time) සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\n\nදැන්ම ඔබගේ Dashboard හි "පාඩම් 60 වීඩියෝ" වෙත පිවිස සියලුම වීඩියෝ නරඹන්න.\nස්තූතියි!`
+                            ? `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time) සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\n\nදැන්ම ඔබගේ Dashboard හි "වීඩියෝ පාඨමාලා" වෙත පිවිස සියලුම වීඩියෝ නරඹන්න.\nස්තූතියි!`
                             : `ආයුබෝවන් ${ord.fullName},\nඔබගේ EPS Sri Lanka (${String(ord.packageTier || 'silver').toUpperCase()} Plan) ගිණුම සාර්ථකව සක්‍රිය කරන ලදී!\n\nපරිශීලක නාමය (Username / NIC): ${ord.assignedUsername || ord.nic || ord.email}\nමුරපදය (Password): ${ord.whatsapp}\nපැකේජය: ${String(ord.packageTier || 'silver').toUpperCase()}\n\nදැන්ම වෙබ් අඩවියට පිවිස UBT Online Exams, 2000+ ප්‍රශ්න සහ ඩික්ෂනරිය භාවිතා කළ හැක.\nස්තූතියි!`;
                         return (
                           <a
@@ -3595,7 +3596,7 @@ export const AdminPanel: React.FC = () => {
                         <div className="font-bold text-slate-900 flex items-center gap-2 flex-wrap">
                           <span className="text-sm">{ord.fullName}</span>
                           <span className="text-[10px] font-extrabold uppercase bg-red-100 text-red-800 px-2 py-0.5 rounded">
-                            Rejected · {ord.packageTier === 'video_course' ? '60 Videos (Life Time)' : ord.packageTier}
+                            Rejected · {ord.packageTier === 'video_course' ? 'Video Course (Life Time)' : ord.packageTier}
                           </span>
                           <span className="text-[11px] font-mono text-slate-500">ID: {ord.transactionId}</span>
                         </div>
@@ -3784,7 +3785,7 @@ export const AdminPanel: React.FC = () => {
                   <div>
                     <h4 className="text-base font-black text-slate-900 flex items-center gap-2">
                       <Film className="w-5 h-5 text-indigo-700" />
-                      <span>පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time Add-on Pricing)</span>
+                      <span>සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time Add-on Pricing)</span>
                     </h4>
                     <p className="text-xs text-slate-600 mt-1">
                       Free, Silver, Gold සහ Premium සිසුන් සියලුදෙනාම මෙම වීඩියෝ පැකේජය වෙනම මුදල් ගෙවා (Life Time) ලබාගත යුතුය.
@@ -4401,10 +4402,10 @@ export const AdminPanel: React.FC = () => {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div>
                 <h3 className="text-base sm:text-lg font-black text-slate-900">
-                  පාඩම් 60 වීඩියෝ පැකේජ කළමනාකරණය ({videoPackages.length})
+                  සම්පූර්ණ වීඩියෝ පාඨමාලා කළමනාකරණය ({videoPackages.length})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Google Drive Folder හෝ ZIP ලින්ක් එක හරහා පාඩම් 60 සම්පූර්ණ වීඩියෝ එක් කර, එය දර්ශනය විය යුතු පැකේජ තෝරන්න. (සිසුන් ලොගින් වූ විට තෝරාගත් පැකේජ හිමි සිසුන්ට පමණක් දර්ශනය වේ.)
+                  Google Drive Folder හෝ ZIP ලින්ක් එක හරහා සම්පූර්ණ වීඩියෝ පාඨමාලා එක් කර, එය දර්ශනය විය යුතු පැකේජ තෝරන්න. (සිසුන් ලොගින් වූ විට තෝරාගත් පැකේජ හිමි සිසුන්ට පමණක් දර්ශනය වේ.)
                 </p>
               </div>
               <button
@@ -5096,7 +5097,7 @@ NOTIFY pgrst, 'reload schema';`}
                           )}
                           {hasVid && (
                             <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded">
-                              60 Videos: Lifetime ✓
+                              Video Course: Lifetime ✓
                             </span>
                           )}
                         </div>
@@ -5148,10 +5149,10 @@ NOTIFY pgrst, 'reload schema';`}
                               ? 'text-emerald-800 bg-emerald-100 hover:bg-emerald-200 border-emerald-300'
                               : 'text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border-indigo-200'
                           }`}
-                          title={hasVid ? 'වීඩියෝ පැකේජ අවසරය ඉවත් කරන්න' : 'පාඩම් 60 වීඩියෝ පැකේජය සක්‍රිය කරන්න'}
+                          title={hasVid ? 'වීඩියෝ පාඨමාලා අවසරය ඉවත් කරන්න' : 'සම්පූර්ණ වීඩියෝ පාඨමාලාව සක්‍රිය කරන්න'}
                         >
                           <Film className="w-3.5 h-3.5" />
-                          <span>{hasVid ? 'Videos Active ✓' : 'Unlock 60 Videos'}</span>
+                          <span>{hasVid ? 'Videos Active ✓' : 'Unlock Video Course'}</span>
                         </button>
 
                         <button
@@ -6064,7 +6065,7 @@ NOTIFY pgrst, 'reload schema';`}
                           <span>PayHere Integrations Settings &amp; Server Status (Checkout API)</span>
                         </div>
                         <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                          දැන් සියලුම සිසු පැකේජ (Silver, Gold, Premium, පාඩම් 60 වීඩියෝ) සහ Promo වට්ටම් මුදල් ස්වයංක්‍රීයව ගණනය කර PayHere Integrations Checkout API හරහා සෘජුවම අය කෙරේ (Payment Links අවශ්‍ය නොවේ).
+                          දැන් සියලුම සිසු පැකේජ (Silver, Gold, Premium, සම්පූර්ණ වීඩියෝ පාඨමාලාව) සහ ගුරු වීඩියෝ පාඨමාලා මුදල් ස්වයංක්‍රීයව ගණනය කර PayHere Integrations Checkout API හරහා සෘජුවම අය කෙරේ.
                         </p>
                       </div>
                       <button
@@ -6465,29 +6466,49 @@ NOTIFY pgrst, 'reload schema';`}
                           </thead>
                           <tbody className="divide-y divide-slate-100">
                             {payhereNotifications.map((log) => {
-                              const matchedOrd = orders.find(
-                                (o) =>
-                                  o.id === log.orderId ||
-                                  o.id === `ord_ph_${log.orderId}` ||
-                                  o.transactionId === log.orderId ||
-                                  (log.paymentId &&
-                                    (o.transactionId === log.paymentId ||
-                                      o.payherePaymentId === log.paymentId))
+                              const matchedLecSales = lecturerSales.filter(
+                                (s) =>
+                                  s.orderId === log.orderId ||
+                                  s.cartBatchId === log.orderId ||
+                                  s.transactionId === log.orderId ||
+                                  (log.paymentId && s.transactionId === log.paymentId)
                               );
-                              const alreadyApproved = matchedOrd?.status === 'approved';
+                              const matchedOrd =
+                                matchedLecSales.length === 0
+                                  ? orders.find(
+                                      (o) =>
+                                        o.id === log.orderId ||
+                                        o.id === `ord_ph_${log.orderId}` ||
+                                        o.transactionId === log.orderId ||
+                                        (log.paymentId &&
+                                          (o.transactionId === log.paymentId ||
+                                            o.payherePaymentId === log.paymentId))
+                                    )
+                                  : undefined;
+                              const alreadyApproved =
+                                matchedOrd?.status === 'approved' ||
+                                (matchedLecSales.length > 0 &&
+                                  matchedLecSales.every((s) => s.status === 'approved'));
                               const canAcceptSignature =
                                 !alreadyApproved &&
                                 log.statusCode === 2 &&
                                 Boolean(log.md5sigVerified);
                               const isAccepting = acceptingNotifId === log.id;
+                              const displayBuyerName =
+                                matchedOrd?.fullName || matchedLecSales[0]?.studentName;
 
                               return (
                                 <tr key={log.id} className="hover:bg-slate-50">
                                   <td className="py-2.5 px-3 font-mono font-bold text-slate-900">
                                     {log.orderId}
-                                    {matchedOrd?.fullName && (
+                                    {displayBuyerName && (
                                       <div className="font-sans text-[11px] text-slate-600 font-semibold">
-                                        {matchedOrd.fullName}
+                                        {displayBuyerName}
+                                      </div>
+                                    )}
+                                    {matchedLecSales.length > 0 && (
+                                      <div className="font-sans text-[10px] text-indigo-700 font-extrabold">
+                                        Lecturer Video Course ({matchedLecSales.length})
                                       </div>
                                     )}
                                   </td>
@@ -6698,7 +6719,7 @@ NOTIFY pgrst, 'reload schema';`}
                                 <option value="silver">Silver Package</option>
                                 <option value="gold">Gold Package</option>
                                 <option value="premium">Premium Package</option>
-                                <option value="video_course">පාඩම් 60 වීඩියෝ පැකේජය (60 Videos)</option>
+                                <option value="video_course">සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)</option>
                               </select>
                             </div>
 
@@ -9748,7 +9769,7 @@ NOTIFY pgrst, 'reload schema';`}
               <h3 className="font-extrabold text-sm sm:text-base">
                 {editingVideoPkgId
                   ? 'වීඩියෝ පැකේජය සංශෝධනය කරන්න'
-                  : 'නව පාඩම් 60 වීඩියෝ පැකේජයක් එක් කරන්න'}
+                  : 'නව වීඩියෝ පාඨමාලා පැකේජයක් එක් කරන්න'}
               </h3>
               <button
                 type="button"
@@ -9769,7 +9790,7 @@ NOTIFY pgrst, 'reload schema';`}
                     required
                     value={vidTitle}
                     onChange={(e) => setVidTitle(e.target.value)}
-                    placeholder="උදා: EPS-TOPIK පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව"
+                    placeholder="උදා: EPS-TOPIK සම්පූර්ණ වීඩියෝ පාඨමාලාව"
                     className="w-full p-2.5 rounded-lg border border-slate-300"
                   />
                 </div>

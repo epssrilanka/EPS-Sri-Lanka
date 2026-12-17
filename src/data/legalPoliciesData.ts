@@ -839,48 +839,91 @@ const ENGLISH_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
     navLabel: 'Lecturer Terms & Conditions',
     brandTitle: 'EPS Sri Lanka (EPSSL) — Lecturer Program',
     title: 'LECTURER TERMS & CONDITIONS',
-    effectiveDateLabel: 'Effective Date: 02 December 2026',
+    effectiveDateLabel: 'Effective Date: 17 December 2026',
     sections: [
       {
         id: 'lec-terms-en-1',
-        heading: '1. Lecturer Eligibility & Onboarding',
+        heading: '1. Lecturer Eligibility, Verification & Binding Agreement',
         paragraphs: [
-          'This Lecturer Agreement governs instructors who apply to publish and teach EPS-TOPIK Korean language video courses through EPS Sri Lanka (EPSSL).',
-          'All lecturer registrations submitted via /lecturer/register remain in Pending Review status until verified and approved by the EPS Sri Lanka Administrator.',
+          'These Lecturer Terms & Conditions constitute a legally binding partnership agreement between the applying instructor ("Lecturer") and EPS Sri Lanka (EPSSL) governing the publication, sale, and delivery of EPS-TOPIK Korean video courses through this platform.',
+          'By submitting an application via /lecturer/register or activating your Lecturer Portal account, you confirm that you have read, understood, and agreed to all rules, commission schedules, content standards, and legal obligations set out below.',
         ],
         bullets: [
-          'Lecturers must submit accurate identity records (Full Name, NIC Number, WhatsApp, Email), profile photo, qualifications, and verified Sri Lankan bank account details.',
-          'Teaching content must be original or fully licensed by the submitting lecturer and must not infringe any third-party copyrights.',
+          'Every applicant must be at least 18 years old and possess genuine qualifications or teaching expertise in EPS-TOPIK Korean language training.',
+          'All self-registrations remain in Pending Review until verified and approved by the EPS Sri Lanka Administrator. Submission does not guarantee automatic approval.',
         ],
       },
       {
         id: 'lec-terms-en-2',
-        heading: '2. Course Publishing & Quality Standards',
+        heading: '2. What Lecturers Receive From EPS Sri Lanka (Benefits & Platform Entitlements)',
         paragraphs: [
-          'Approved lecturers partner with EPS Sri Lanka to structure video modules, free preview lessons, and full-course or single-lesson packages.',
+          'Approved Lecturers receive full access to EPS Sri Lanka’s digital classroom infrastructure, automated multi-channel checkout, and student analytics at zero upfront hosting fee:',
         ],
         bullets: [
-          'Course videos and descriptions must accurately reflect EPS-TOPIK curriculum topics and maintain high audio/visual clarity.',
-          'Sharing unapproved external payment links or bypassing platform checkout to collect direct private student fees is strictly prohibited.',
+          'Competitive Revenue Share: Earn the agreed commission percentage (default 70%, or higher custom commission negotiated with Admin) on net verified sales.',
+          'Flexible Monetization Models: Sell Complete Course Packages, individual Module Units, standalone Lessons, or Teacher Year-Pack Bundles with configurable validity periods (Days, Months, Years, or Lifetime).',
+          'Multi-Gateway Payment Collection: Students pay seamlessly via PayHere (Visa, Mastercard, eZ Cash, Genie), Bank Transfer (Slip Upload), and LankaQR—strictly unlocked only after Admin Payment Signature verification or slip approval.',
+          'Automated Validity & Expiry Enforcement: Access timers run down in real time from the purchase date and automatically lock expired courses with one-click online renewal prompts.',
+          'Dedicated Lecturer Dashboard: Track total sales, Pending Balance, Main Withdrawable Balance, monthly earnings, student purchase status, and step-by-step bank payout progress.',
+          'Platform-Wide Marketing Visibility: Your verified academic profile, portrait, and course cards are promoted across the EPS Sri Lanka Home Page, Video Courses Hub, and Student Dashboard.',
         ],
       },
       {
         id: 'lec-terms-en-3',
-        heading: '3. Commission Structure, Gateway Deductions & Payouts',
+        heading: '3. What EPS Sri Lanka Requires From Lecturers (Submissions & Duties)',
         paragraphs: [
-          'Lecturers earn the agreed percentage commission (default 70%) calculated on net verified enrollment revenue.',
+          'To ensure consistent educational excellence and strict regulatory compliance, Lecturers must provide accurate personal, banking, and instructional assets:',
         ],
         bullets: [
-          'For online PayHere orders, standard payment gateway fees (default 4%) are deducted before calculating the lecturer commission share.',
-          'When submitting a bank withdrawal from Main Balance, applicable platform service charges and statutory tax deductions configured by Admin apply to determine Net Bank Payout.',
-          'Completed payouts are transferred only to the verified Sri Lankan bank account registered under the lecturer profile.',
+          'Identity & Contact Records: Full Name, valid National Identity Card (NIC) Number, active WhatsApp Number, Email Address, Academic Qualifications, Subject Specialization, Teaching Bio, and a professional Portrait Photo.',
+          'Verified Banking Records: Valid Sri Lankan Bank Name, Branch, Account Holder Name, and Account Number matching your NIC identity for safe royalty disbursements.',
+          'Original Teaching Content: High-clarity Korean language video lessons (hosted securely via unlisted YouTube/stream URLs), accurate Sinhala/Korean lesson titles, structured syllabus modules, and transparent pricing.',
+          'Timely Support & Updates: Promptly address student curriculum clarifications through official platform channels and keep lesson streams active throughout active student validity windows.',
         ],
       },
       {
         id: 'lec-terms-en-4',
-        heading: '4. Account Suspension & Termination',
+        heading: '4. Intellectual Property Rights & Content Ownership',
         paragraphs: [
-          'EPS Sri Lanka reserves the right to pause, deactivate, or reject lecturer accounts that violate copyright rules, submit misleading credentials, or breach student trust.',
+          'Lecturers retain 100% ownership and copyright over all original video recordings, notes, and instructional slides authored by them.',
+        ],
+        bullets: [
+          'License Granted to EPS Sri Lanka: By publishing a course, you grant EPS Sri Lanka a limited, non-exclusive license to host metadata, showcase previews, and stream your paid lessons exclusively to verified paying students during active partnership.',
+          'Originality Warranty: You strictly warrant that no uploaded videos, PDFs, audio clips, or cover thumbnails infringe any third-party copyright, textbook publisher rights, or competitor trademarks.',
+        ],
+      },
+      {
+        id: 'lec-terms-en-5',
+        heading: '5. Prohibited Conduct & Website Rules',
+        paragraphs: [
+          'All Lecturers must uphold academic integrity and respect EPS Sri Lanka platform rules at all times. Violation of any rule below will result in immediate enforcement action:',
+        ],
+        bullets: [
+          'Bypassing Platform Checkout: Never solicit, share private bank numbers/QR codes inside course videos, or accept direct off-platform fees from students introduced via EPS Sri Lanka.',
+          'Misleading Promises: Never make false employment guarantees, fake HRD Korea/SLBFE affiliations, or exaggerated exam-pass promises.',
+          'Unauthorized Recording Theft or Re-upload: Never publish pirated content belonging to other teachers or share internal student lists outside the platform.',
+          'Content Deletion Without Notice: Active paid lessons must not be made private or deleted before active paid student validity periods expire without prior written Admin coordination.',
+        ],
+      },
+      {
+        id: 'lec-terms-en-6',
+        heading: '6. Commission Deductions, Gateways, Refunds & Bank Payouts',
+        paragraphs: [
+          'All financial settlements are recorded transparently in Sri Lankan Rupees (LKR) inside your Lecturer Wallet:',
+        ],
+        orderedItems: [
+          'Payment Gateway Fee: On online PayHere card/wallet orders, the standard gateway processing fee (default 4%) is deducted prior to computing your commission percentage.',
+          'Admin Verification Gate: Student purchases enter Pending status until the Administrator verifies the bank slip or accepts the verified PayHere Payment Signature. Only approved orders credit your Main Balance.',
+          'Bank Withdrawals & Service/Tax Schedule: When requesting a payout from Main Balance, applicable platform service charges and statutory taxes configured by Admin are shown clearly before submission, producing your exact Net Bank Payout.',
+          'Refund & Chargeback Adjustments: If a verified payment is reversed, disputed, or refunded due to unfulfilled or unavailable video lessons, the corresponding commission credit is reversed from the lecturer wallet.',
+        ],
+      },
+      {
+        id: 'lec-terms-en-7',
+        heading: '7. Suspension, Termination & Governing Contact',
+        paragraphs: [
+          'EPS Sri Lanka reserves the right to pause course listings, hold suspicious payouts during audit, or suspend/terminate any Lecturer account found in breach of these Terms, copyright law, or student trust.',
+          'Lecturers may voluntarily request course archival or account closure in writing, subject to honoring remaining active student access windows or equitable settlement.',
         ],
         highlights: [
           { label: 'Organization', value: 'EPS Sri Lanka (EPSSL)' },
@@ -897,31 +940,67 @@ const ENGLISH_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
     navLabel: 'Lecturer Privacy Policy',
     brandTitle: 'EPS Sri Lanka (EPSSL) — Lecturer Program',
     title: 'LECTURER PRIVACY POLICY',
-    effectiveDateLabel: 'Effective Date: 02 December 2026',
+    effectiveDateLabel: 'Effective Date: 17 December 2026',
     sections: [
       {
         id: 'lec-privacy-en-1',
-        heading: '1. Scope & Data Protection Commitment',
+        heading: '1. Privacy & Data Protection Commitment',
         paragraphs: [
-          'This Lecturer Privacy Policy explains how EPS Sri Lanka (EPSSL) collects, stores, and secures personal, identity, photo, and banking records submitted by Korean language lecturers.',
+          'EPS Sri Lanka (EPSSL) treats the personal identity, financial, and educational intellectual property data of every Lecturer with maximum confidentiality and technical protection.',
+          'This Lecturer Privacy Policy explains clearly what information we collect from Lecturers, what protections and services Lecturers receive in return, how your data is isolated and secured, and your rights over your records.',
         ],
       },
       {
         id: 'lec-privacy-en-2',
-        heading: '2. Information Collected During Lecturer Onboarding',
+        heading: '2. Data Collected From Lecturers',
+        paragraphs: [
+          'During registration, profile management, course creation, and royalty withdrawal, EPS Sri Lanka collects only essential operational data:',
+        ],
         bullets: [
-          'Full Name, National Identity Card (NIC) Number (used strictly for identity verification and secure portal authentication), Email Address, and WhatsApp Number.',
-          'Lecturer Profile Photo uploaded during registration (displayed alongside public course cards once approved).',
-          'Qualifications, short biography, and Sri Lankan bank account details (Bank Name, Branch, Account Holder, Account Number) for royalty payouts.',
+          'Identity & Verification Data: Full Legal Name, National Identity Card (NIC) Number, Batch/Subject focus, Academic Qualifications, and Biography.',
+          'Authentication & Contact Details: WhatsApp Number, Email Address, and cryptographically protected login credentials.',
+          'Visual Branding Assets: Lecturer Portrait Photo, Optional Cover Banner, and Course Thumbnails.',
+          'Financial & Banking Records: Sri Lankan Bank Name, Branch, Account Holder Name, Account Number, Commission Rate, Withdrawal Requests, and Admin Payment Reference Records.',
+          'Course & Operational Telemetry: Video lesson links, module structure, student purchase/expiry logs, and security audit timestamps.',
         ],
       },
       {
         id: 'lec-privacy-en-3',
-        heading: '3. How Lecturer Records Are Protected & Isolated',
+        heading: '3. Public Profile Visibility vs. Strict Private Data',
+        paragraphs: [
+          'We strictly separate public teaching credentials from sensitive personal and banking details so Lecturers receive maximum exposure without compromising personal privacy:',
+        ],
+        bullets: [
+          'Publicly Displayed on Platform: Approved Lecturer Name, Profile Photo, Cover Banner, Qualifications, Subject Bio, Published Course Titles, and Prices.',
+          'Strictly Private & Never Public: NIC Numbers, Personal Email Addresses, WhatsApp Numbers (unless explicitly opted into public listing), Password Hashes, Full Bank Account Numbers, Tax Details, and Wallet Ledger Balances remain visible ONLY to you and the authorized EPS Sri Lanka Administrator.',
+        ],
+      },
+      {
+        id: 'lec-privacy-en-4',
+        heading: '4. How Lecturer Data & Video Content Are Secured',
+        paragraphs: [
+          'EPS Sri Lanka enforces strict server-side architectural safeguards to defend Lecturer personal records and paid educational content against unauthorized access:',
+        ],
         orderedItems: [
-          'Lecturers, students, and content creators never have direct client-side database table access; all queries pass exclusively through verified server-side API endpoints.',
-          'NIC numbers, email addresses, and bank account numbers are strictly restricted to authenticated Admin review and verified settlement workflows.',
-          'Student personal phone numbers, NICs, and private credentials are isolated and never disclosed on public pages.',
+          'Zero Direct Client Database Exposure: Neither students, public visitors, nor rival lecturers ever receive direct database table credentials; all interactions travel strictly through authenticated server-side API gateways with strict role validation.',
+          'Protected Paid Video Gating: Unlisted source video URLs are gated behind active enrollment checks (`status = approved` and unexpired `access_expires_at` verification) so unpaid users cannot access or scrape premium video feeds.',
+          'Isolated Financial & Ledger Access: Each Lecturer can view only their own sales, balances, and withdrawal records—cross-lecturer or student private PII disclosure is strictly blocked.',
+          'Verification Slip & Signature Security: Student payment slips and PayHere Payment Signatures are verified server-side and stored with restricted access strictly for audit and Admin approval.',
+        ],
+      },
+      {
+        id: 'lec-privacy-en-5',
+        heading: '5. Zero Third-Party Data Selling & Legal Compliance',
+        paragraphs: [
+          'EPS Sri Lanka does NOT sell, rent, trade, or disclose Lecturer personal details, phone numbers, or financial earnings to external marketing agencies or unauthorized third parties.',
+          'Data may be shared strictly with regulated payment processors (e.g., PayHere for verified settlement) or relevant Sri Lankan legal authorities solely when legally mandated.',
+        ],
+      },
+      {
+        id: 'lec-privacy-en-6',
+        heading: '6. Data Retention, Update Rights & Privacy Support',
+        paragraphs: [
+          'Lecturers may update their biography, qualifications, profile photo, or bank details or request privacy assistance at any time through official EPS Sri Lanka support channels.',
         ],
         highlights: [
           { label: 'Organization', value: 'EPS Sri Lanka (EPSSL)' },
@@ -1621,23 +1700,89 @@ const SINHALA_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
     navLabel: 'Lecturer Terms & Conditions',
     brandTitle: 'EPS Sri Lanka (EPSSL) — කථිකාචාර්ය වැඩසටහන',
     title: 'කථිකාචාර්ය (LECTURER) නියමයන් සහ කොන්දේසි',
-    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 02',
+    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 17',
     sections: [
       {
         id: 'lec-terms-si-1',
-        heading: '1. සුදුසුකම් සහ ලියාපදිංචි අනුමැතිය',
+        heading: '1. සුදුසුකම්, ලියාපදිංචිය සහ නෛතික එකඟතාවය',
         paragraphs: [
-          'EPS Sri Lanka (EPSSL) හරහා කොරියානු භාෂා වීඩියෝ පාඨමාලා ප්‍රකාශයට පත් කරන ගුරුවරුන් / කථිකාචාර්යවරුන් සඳහා මෙම කොන්දේසි බලපායි.',
-          '/lecturer/register හරහා ඉදිරිපත් කරන සියලුම අයදුම්පත් පරිපාලක (Admin) පරීක්ෂාවෙන් අනුමත වන තෙක් Pending තත්ත්වයේ පවතී.',
+          'මෙම නියමයන් සහ කොන්දේසි EPS Sri Lanka (EPSSL) වෙබ් අඩවිය හරහා EPS-TOPIK කොරියානු භාෂා වීඩියෝ පාඨමාලා ඉගැන්වීමට සහ ප්‍රකාශයට පත් කිරීමට සම්බන්ධ වන සියලුම ගුරුවරුන් / කථිකාචාර්යවරුන් සඳහා බලපාන නීත්‍යානුකූල එකඟතාවයකි.',
+          '/lecturer/register හරහා ලියාපදිංචි වීමෙන් හෝ ඔබගේ Lecturer Portal ගිණුම භාවිතා කිරීමෙන් ඔබ මෙම සියලු නීති, කොමිස් ක්‍රමවේද සහ ප්‍රතිපත්තිවලට පූර්ණ එකඟතාවය පළ කරනු ලැබේ.',
+        ],
+        bullets: [
+          'අයදුම්කරුවන් වයස අවුරුදු 18ට වැඩි, කොරියානු භාෂාව හා EPS-TOPIK විෂය නිර්දේශය පිළිබඳ පිළිගත් දැනුම හා ඉගැන්වීමේ හැකියාව ඇති අය විය යුතුය.',
+          'ලියාපදිංචි කරන සියලුම ගුරු අයදුම්පත් පරිපාලක (Admin) පරීක්ෂාවෙන් අනුමත වන තෙක් Pending Review තත්ත්වයේ පවතී.',
         ],
       },
       {
         id: 'lec-terms-si-2',
-        heading: '2. කොමිස් මුදල් සහ බැංකු ගෙවීම්',
+        heading: '2. EPS Sri Lanka වෙතින් ලෙක්චර්වරුන්ට ලැබෙන දේවල් (වරප්‍රසාද හා පහසුකම්)',
+        paragraphs: [
+          'අනුමත ගුරුවරුන් හට මූලික පිරිවැයකින් (Upfront Fee) තොරව දිවයින පුරා සිසුන් වෙත ළඟා වීමට පහත සියලුම ඩිජිටල් පහසුකම් හිමිවේ:',
+        ],
         bullets: [
-          'අනුමත පාඨමාලා අලෙවියෙන් ගිවිසගත් කොමිස් ප්‍රතිශතය (සාමාන්‍යයෙන් 70%) ගුරු ගිණුමට බැර වේ.',
-          'PayHere හරහා සිදුවන ගනුදෙනු සඳහා ගේට්වේ ගාස්තු (4%) අඩු කිරීමෙන් පසු කොමිස් ගණනය කෙරේ.',
-          'මුදල් ආපසු ලබාගැනීමේදී (Withdrawal) අදාළ සේවා හා බදු ගාස්තු අඩු කර ලියාපදිංචි ශ්‍රී ලංකා බැංකු ගිණුමට මුදල් බැර කෙරේ.',
+          'ඉහළ ආදායම් කොමිස් ප්‍රතිශතය: සෑම සත්‍යාපිත අලෙවියකින්ම ගිවිසගත් කොමිස් ප්‍රතිශතය (සාමාන්‍යයෙන් 70% හෝ Admin අනුමත විශේෂ ප්‍රතිශතය) සෘජුවම ඔබගේ ගිණුමට බැර වේ.',
+          'නම්‍යශීලී අලෙවි ක්‍රම: සම්පූර්ණ පාඨමාලා (Full Course), ඒකක/පරිච්ඡේද (Modules), තනි පාඩම් (Single Lessons) හෝ වාර්ෂික පැකේජ (Year Packs) ලෙස මිල හා වලංගු කාලසීමා (දින/මාස/වසර/Life Time) තීරණය කර විකිණීමේ හැකියාව.',
+          'බහු-මාර්ග ගෙවීම් එකතු කිරීම: PayHere (Card / eZ Cash / Genie), Bank Transfer (Slip Upload) සහ LankaQR හරහා සිසුන්ට මුදල් ගෙවීමේ පහසුකම සහ Admin විසින් Payment Signature / ස්ලිප්පත තහවුරු කළ වහාම ආරක්ෂිතව වීඩියෝ විවෘත වීම.',
+          'ස්වයංක්‍රීය කාලසීමා පාලනය (Auto-Expiry Lock): මිලදී ගත් දිනයේ සිට සජීවී කවුන්ට්ඩවුන් එකක් ක්‍රියාත්මක වන අතර වලංගු කාලය අවසන් වූ පසු වීඩියෝ ස්වයංක්‍රීයව ලොක් වී නැවත ගෙවා ලබාගැනීමේ ක්‍රමය ක්‍රියාත්මක වේ.',
+          'විශේෂ Lecturer Dashboard එක: සිසුන් ලියාපදිංචි සංඛ්‍යාව, Pending සහ Main Balance, මාසික ආදායම සහ බැංකු Withdrawal පියවර සජීවීව නිරීක්ෂණය කිරීමේ පහසුකම.',
+          'වෙබ් අඩවිය පුරා ප්‍රචාරණය: EPS Sri Lanka මුල් පිටුව, වීඩියෝ පාඨමාලා පිටුව සහ ශිෂ්‍ය Dashboard තුළ ඔබගේ ප්‍රොෆයිලය හා පාඨමාලා ප්‍රදර්ශනය වීම.',
+        ],
+      },
+      {
+        id: 'lec-terms-si-3',
+        heading: '3. ලෙක්චර්වරයාගෙන් අපේක්ෂා කරන දේවල් සහ වගකීම්',
+        paragraphs: [
+          'සිසුන්ගේ විශ්වාසය හා අධ්‍යාපනික ගුණාත්මකභාවය රැක ගැනීම සඳහා ගුරුවරුන් පහත තොරතුරු හා සේවාවන් නිවැරදිව ලබා දිය යුතුය:',
+        ],
+        bullets: [
+          'නිවැරදි අනන්‍යතා විස්තර: සම්පූර්ණ නම, වලංගු NIC අංකය, WhatsApp අංකය, Email ලිපිනය, සුදුසුකම්, කෙටි හැඳින්වීම (Bio) සහ පැහැදිලි ඡායාරූපයක් (Profile Photo).',
+          'සත්‍යාපිත බැංකු ගිණුම් තොරතුරු: ආදායම් මුදල් බැර කිරීම සඳහා ඔබගේ නමින් පවතින වලංගු ශ්‍රී ලංකා බැංකු ගිණුම් විස්තර.',
+          'මුල් ගුණාත්මක වීඩියෝ පාඩම්: පැහැදිලි හඬ සහ දර්ශන සහිත EPS-TOPIK විෂය නිර්දේශයට අනුකූල ඔබගේම වීඩියෝ පාඩම් (Unlisted YouTube / Secure Stream Links) සහ නිවැරදි පාඩම් විස්තර.',
+          'අඛණ්ඩ සේවාව: සිසුන් මිලදී ගත් වලංගු කාලසීමාව අවසන් වන තෙක් අදාළ වීඩියෝ සක්‍රියව තබා ගැනීම.',
+        ],
+      },
+      {
+        id: 'lec-terms-si-4',
+        heading: '4. බුද්ධිමය දේපළ අයිතිය (Intellectual Property Rights)',
+        paragraphs: [
+          'ඔබ විසින් නිර්මාණය කරන සියලුම වීඩියෝ පාඩම්, PDF සටහන් සහ ඉගැන්වීම් ද්‍රව්‍යවල 100% හිමිකාරීත්වය සහ ප්‍රකාශන අයිතිය (Copyright) සදාකාලිකවම ඔබ සතු වේ.',
+        ],
+        bullets: [
+          'වේදිකා බලපත්‍රය: පාඨමාලා ප්‍රකාශයට පත් කිරීමෙන්, මුදල් ගෙවූ අනුමත සිසුන්ට පමණක් වීඩියෝ ප්‍රදර්ශනය කිරීමට සහ පාඨමාලා කාඩ්පත් ප්‍රචාරණය කිරීමට EPS Sri Lanka වෙත සීමිත අවසරයක් ලබා දෙනු ලැබේ.',
+          'වෙනත් ගුරුවරුන්ගේ හෝ තෙවන පාර්ශවයක ප්‍රකාශන හිමිකම් උල්ලංඝනය වන වීඩියෝ හෝ පොත්පත් ඇතුළත් කිරීම සම්පූර්ණයෙන්ම තහනම්ය.',
+        ],
+      },
+      {
+        id: 'lec-terms-si-5',
+        heading: '5. වෙබ් අඩවියේ නීති රීති සහ තහනම් ක්‍රියා',
+        bullets: [
+          'වෙබ් අඩවිය මඟහැර පෞද්ගලික ගෙවීම් ලබා ගැනීම: වීඩියෝ පාඩම් හෝ විස්තර තුළ ඔබගේ පෞද්ගලික බැංකු ගිණුම් හෝ QR කේත දක්වා වෙබ් අඩවියෙන් පිටත සිසුන්ගෙන් සෘජු මුදල් අය කිරීම සම්පූර්ණයෙන්ම තහනම් වේ.',
+          'ව්‍යාජ පොරොන්දු: කොරියානු රැකියා, වීසා හෝ HRD Korea/SLBFE නිල අනුමැතීන් පිළිබඳ ව්‍යාජ සහතික හෝ නොමඟ යවන සුළු ප්‍රචාරණ සිදු නොකළ යුතුය.',
+          'මුදල් ගෙවූ සිසුන්ගේ වලංගු කාලය අවසන් වීමට පෙර පාඨමාලා හෝ වීඩියෝ පූර්ව දැනුම්දීමකින් තොරව ඉවත් කිරීම නොකළ යුතුය.',
+        ],
+      },
+      {
+        id: 'lec-terms-si-6',
+        heading: '6. කොමිස් ගණනය, ගේට්වේ ගාස්තු, Refund සහ බැංකු ගෙවීම්',
+        orderedItems: [
+          'PayHere ගේට්වේ ගාස්තු: කාඩ්පත් / ඔන්ලයින් ගෙවීම් සඳහා සම්මත PayHere ගේට්වේ ගාස්තුව (සාමාන්‍යයෙන් 4%) අඩු කිරීමෙන් පසු ඔබගේ කොමිස් ප්‍රතිශතය ගණනය කෙරේ.',
+          'Admin අනුමැතිය: සිසුවෙකු ගෙවීමක් සිදු කළ පසු Admin විසින් PayHere Payment Signature එක ඇක්සෙප්ට් කළ හෝ බැංකු ස්ලිප්පත අනුමත කළ පසුව පමණක් අදාළ කොමිස් මුදල Main Balance එකට බැර වේ.',
+          'බැංකු මුදල් ආපසු ගැනීම (Withdrawal): අදාළ වේදිකා සේවා ගාස්තු හා බදු ගාස්තු ප්‍රමාණය පැහැදිලිව පෙන්වා ශුද්ධ මුදල (Net Payout) ඔබගේ ලියාපදිංචි බැංකු ගිණුමට යොමු කෙරේ.',
+          'වංචනික ගනුදෙනු හෝ වීඩියෝ නොමැති වීම මත සිදු කරන Refund වලදී ඊට අදාළ කොමිස් මුදල ගිණුමෙන් අඩු කරනු ලැබේ.',
+        ],
+      },
+      {
+        id: 'lec-terms-si-7',
+        heading: '7. ගිණුම අත්හිටුවීම, අවසන් කිරීම සහ සම්බන්ධතා විස්තර',
+        paragraphs: [
+          'ඉහත නීති, ප්‍රකාශන අයිතීන් හෝ ශිෂ්‍ය විශ්වාසය කඩ කරන ඕනෑම කථිකාචාර්ය ගිණුමක් හෝ පාඨමාලාවක් තාවකාලිකව අත්හිටුවීමට හෝ ස්ථිරවම අවසන් කිරීමට EPS Sri Lanka වෙත පූර්ණ අයිතිය ඇත.',
+        ],
+        highlights: [
+          { label: 'ආයතනය', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'ලිපිනය', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
         ],
       },
     ],
@@ -1648,14 +1793,65 @@ const SINHALA_DOCUMENTS: Record<LegalPolicyKey, LegalPolicyDocument> = {
     navLabel: 'Lecturer Privacy Policy',
     brandTitle: 'EPS Sri Lanka (EPSSL) — කථිකාචාර්ය වැඩසටහන',
     title: 'කථිකාචාර්ය (LECTURER) පෞද්ගලිකත්ව ප්‍රතිපත්තිය',
-    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 02',
+    effectiveDateLabel: 'බලාත්මක දිනය: 2026 දෙසැම්බර් 17',
     sections: [
       {
         id: 'lec-privacy-si-1',
-        heading: '1. රැස් කරන තොරතුරු සහ ආරක්ෂාව',
+        heading: '1. දත්ත ආරක්ෂණ ප්‍රතිඥාව',
         paragraphs: [
-          'ඔබගේ සම්පූර්ණ නම, NIC අංකය, ඊමේල් ලිපිනය, WhatsApp අංකය, ඡායාරූපය සහ බැංකු ගිණුම් විස්තර අනන්‍යතාව තහවුරු කිරීම සහ ගෙවීම් සඳහා පමණක් ආරක්ෂිත සේවාදායක (Server-Side Gateway) හරහා සුරැකේ.',
-          'සිසුන්ට, Content Creatorsලාට හෝ කථිකාචාර්යවරුන්ට කිසිවිටෙකත් ඩේටාබේස් එකට සෘජු ප්‍රවේශයක් ලබා නොදේ.',
+          'EPS Sri Lanka (EPSSL) වෙත සම්බන්ධ වන සෑම කථිකාචාර්යවරයෙකුගේම පෞද්ගලික තොරතුරු, අනන්‍යතා වාර්තා, බැංකු විස්තර සහ අධ්‍යාපනික නිර්මාණවල රහස්‍යභාවය උපරිමයෙන් ආරක්ෂා කිරීම අපගේ ප්‍රමුඛ වගකීමයි.',
+          'ඔබගෙන් රැස් කරන දත්ත මොනවාද, ඒ වෙනුවෙන් ඔබට ලැබෙන ආරක්ෂණ හා පහසුකම් මොනවාද සහ එම දත්ත ආරක්ෂා කරන තාක්ෂණික ක්‍රමවේද පිළිබඳව මෙහි සවිස්තරව දැක්වේ.',
+        ],
+      },
+      {
+        id: 'lec-privacy-si-2',
+        heading: '2. ලෙක්චර්වරයාගෙන් ලබා ගන්නා දත්ත (Information Collected)',
+        bullets: [
+          'අනන්‍යතා හා අධ්‍යාපනික තොරතුරු: සම්පූර්ණ නම, ජාතික හැඳුනුම්පත් අංකය (NIC), උගන්වන විෂය හා කණ්ඩායම් වර්ෂය, අධ්‍යාපන සුදුසුකම් සහ කෙටි හැඳින්වීම (Bio).',
+          'සම්බන්ධතා හා පිවිසුම් දත්ත: WhatsApp අංකය, ඊමේල් ලිපිනය සහ ආරක්ෂිත කේතනය කළ මුරපද (Encrypted Credentials).',
+          'ප්‍රොෆයිල් ඡායාරූප සහ කවර: ලියාපදිංචියේදී ලබාදෙන ඡායාරූප, කවර බැනර් සහ පාඨමාලා තම්නේල්.',
+          'බැංකු හා මූල්‍ය තොරතුරු: මුදල් බැර කිරීම සඳහා බැංකුවේ නම, ශාඛාව, ගිණුම් හිමියාගේ නම, ගිණුම් අංකය, කොමිස් ප්‍රතිශතය සහ Withdrawal රිසිට්පත්.',
+          'පාඨමාලා සහ පද්ධති දත්ත: වීඩියෝ පාඩම් සබැඳි, මිලදී ගැනීම් වාර්තා සහ ආරක්ෂක පරීක්ෂණ වාර්තා.',
+        ],
+      },
+      {
+        id: 'lec-privacy-si-3',
+        heading: '3. ප්‍රසිද්ධව පෙන්වන තොරතුරු vs. රහසිගත දත්ත ආරක්ෂාව',
+        paragraphs: [
+          'ඔබගේ පෞද්ගලිකත්වය ආරක්ෂා කරමින් ඔබට සිසුන් අතර ප්‍රචාරණය ලැබෙන සේ ප්‍රසිද්ධ හා රහසිගත දත්ත සම්පූර්ණයෙන්ම වෙන් කර ඇත:',
+        ],
+        bullets: [
+          'ප්‍රසිද්ධව ප්‍රදර්ශනය වන දේවල්: අනුමත ගුරු නාමය, ප්‍රොෆයිල් ඡායාරූපය, කවර පින්තූරය, සුදුසුකම්, විෂය හැඳින්වීම සහ ප්‍රකාශිත පාඨමාලා විස්තර.',
+          'සදාකාලිකව රහසිගත දත්ත (කිසිවිටෙක ප්‍රසිද්ධ නොවේ): NIC අංකය, පෞද්ගලික ඊමේල්, WhatsApp අංකය, මුරපද, බැංකු ගිණුම් අංක සහ ඔබගේ මූල්‍ය ශේෂයන් (Balances) බැලිය හැක්කේ ඔබට සහ බලයලත් Admin පරිපාලකට පමණි.',
+        ],
+      },
+      {
+        id: 'lec-privacy-si-4',
+        heading: '4. ලෙක්චර්ගේ දත්ත සහ වීඩියෝ ආරක්ෂා කරන තාක්ෂණික ක්‍රමවේද',
+        orderedItems: [
+          'සෘජු ඩේටාබේස් ප්‍රවේශය අවහිර කිරීම: සිසුන්ට, බාහිර අමුත්තන්ට හෝ වෙනත් ගුරුවරුන්ට කිසිවිටෙක ඩේටාබේස් වගු වෙත සෘජු ප්‍රවේශයක් නැත. සියලු දත්ත ගමන් කරන්නේ ආරක්ෂිත සේවාදායක API (Authenticated Server-Side Gateway) හරහා පමණි.',
+          'ගෙවන ලද වීඩියෝ ආරක්ෂාව: වලංගු කාලසීමාව තුළ සිටින අනුමත සිසුන්ට හැර අනවසර අයට ඔබගේ Unlisted වීඩියෝ සබැඳි හෝ අන්තර්ගතය විවෘත නොවේ.',
+          'මූල්‍ය වාර්තා වෙන් කිරීම: එක් ගුරුවරයෙකුගේ අලෙවි හෝ බැංකු තොරතුරු වෙනත් කිසිදු ගුරුවරයෙකුට හෝ සිසුවෙකුට දැකගත නොහැක.',
+        ],
+      },
+      {
+        id: 'lec-privacy-si-5',
+        heading: '5. තෙවන පාර්ශවයන්ට දත්ත ලබා නොදීම',
+        paragraphs: [
+          'EPS Sri Lanka විසින් ගුරුවරුන්ගේ පෞද්ගලික තොරතුරු, දුරකථන අංක හෝ මූල්‍ය වාර්තා කිසිදු බාහිර වෙළඳ ආයතනයකට විකිණීම, කුලියට දීම හෝ බෙදාහැරීම සිදු නොකරයි. PayHere වැනි නියාමනය කළ ගෙවීම් සේවා හෝ නීතිමය අවශ්‍යතා සඳහා පමණක් අවම අවශ්‍ය දත්ත භාවිතා කෙරේ.',
+        ],
+      },
+      {
+        id: 'lec-privacy-si-6',
+        heading: '6. දත්ත යාවත්කාලීන කිරීමේ අයිතිය සහ සම්බන්ධතා',
+        paragraphs: [
+          'ඔබගේ බැංකු විස්තර, සුදුසුකම්, ප්‍රොෆයිල් තොරතුරු වෙනස් කිරීමට හෝ ගිණුම අක්‍රිය කිරීමට ඕනෑම අවස්ථාවක Admin සහාය ලබා ගත හැක.',
+        ],
+        highlights: [
+          { label: 'ආයතනය', value: 'EPS Sri Lanka (EPSSL)' },
+          { label: 'ලිපිනය', value: 'No. 183/E, Wevellagara Road, Bollatha, Ganemulla, Sri Lanka.' },
+          { label: 'WhatsApp', value: '0719591100 (WhatsApp only)' },
+          { label: 'Email', value: 'epssrilanka.help@gmail.com' },
         ],
       },
     ],

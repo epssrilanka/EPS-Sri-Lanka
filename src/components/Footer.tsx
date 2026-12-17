@@ -40,7 +40,7 @@ export const Footer: React.FC = () => {
     { view: 'dictionary', href: '/dictionary', label: 'කොරියානු – සිංහල Dictionary' },
     { view: 'books', href: '/books-and-audio', label: 'EPS පොත් 1 & 2 (PDF)' },
     { view: 'audio', href: '/audio-pack', label: 'ශබ්ද පට (Audio Pack)' },
-    { view: 'videos', href: '/video-courses', label: 'පාඩම් 60 Video Course' },
+    { view: 'videos', href: '/video-courses', label: 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Video Courses)' },
   ];
 
   const epsServiceLinks: Array<{ tab: EpsServiceTabKey; href: string; label: string }> = [

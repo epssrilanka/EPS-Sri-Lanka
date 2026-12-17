@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import {
+  LecturerCourseModule,
   LecturerCoursePackage,
   LecturerLessonItem,
   LecturerProfile,
   LecturerPurchaseScope,
+  LecturerVideoCartItem,
 } from '../types';
 import {
   computeSingleLessonsTotal,
@@ -12,19 +14,27 @@ import {
   formatValidityShortLabel,
   formatValiditySinhalaLabel,
   getNameInitials,
+  getRemainingCountdownParts,
   getSafeMediaImageUrl,
-  getSafeYouTubeEmbedUrl,
+  getSaleExpiryStatus,
   getYouTubeThumbnailUrl,
   resolveEffectiveValidityDays,
 } from '../utils/lecturerUtils';
-import { parsePayHereLinkOrCode } from '../utils/payhereUtils';
+import {
+  parsePayHereLinkOrCode,
+  PENDING_PAYHERE_SESSION_KEY,
+  PendingPayHereCheckoutContext,
+  setPendingPayHereIntentCookie,
+} from '../utils/payhereUtils';
 import { openSafeExternalLink } from '../utils/imageUtils';
+import { ProtectedVlcNextLessonInfo, ProtectedVlcYouTubePlayer } from './ProtectedVlcYouTubePlayer';
 import {
   ArrowLeft,
   Award,
   BookOpen,
   Building,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -32,15 +42,20 @@ import {
   ExternalLink,
   FileText,
   Filter,
+  Gift,
   GraduationCap,
   Layers,
   Lock,
+  LogIn,
   PlayCircle,
   QrCode,
   Search,
   ShieldCheck,
+  ShoppingCart,
   Sparkles,
+  Trash2,
   Upload,
+  UserPlus,
   Video,
   Wallet,
   X,
@@ -55,8 +70,14 @@ type MarketplaceViewMode = 'teachers' | 'teacher_profile' | 'course_detail';
 interface CheckoutTarget {
   lecturer: LecturerProfile;
   course?: LecturerCoursePackage;
+  module?: LecturerCourseModule;
   lesson?: LecturerLessonItem;
   scope: LecturerPurchaseScope;
+}
+
+interface UnifiedCheckoutState {
+  isFromCart: boolean;
+  items: LecturerVideoCartItem[];
 }
 
 const CARD_BACKGROUNDS = [
@@ -76,6 +97,7 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     lecturerCourses,
     lecturerSales,
     lecturerPayoutSettings,
+    lecturerLessonProgress,
     currentUser,
     bankAccounts,
     paymentQrMethods,
@@ -83,7 +105,17 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     hasLecturerItemAccess,
     getLecturerItemAccessStatus,
     submitLecturerCourseOrder,
+    submitLecturerVideoCartOrders,
+    lecturerVideoCart,
+    addToLecturerVideoCart,
+    removeFromLecturerVideoCart,
+    clearLecturerVideoCart,
+    isInLecturerVideoCart,
+    saveLecturerLessonProgress,
     recordStudyActivity,
+    login,
+    registerStudent,
+    setNotification,
   } = useApp();
 
   const [viewMode, setViewMode] = useState<MarketplaceViewMode>('teachers');
@@ -99,7 +131,8 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
   const playerStageRef = useRef<HTMLDivElement | null>(null);
   const sectionTopRef = useRef<HTMLDivElement | null>(null);
 
-  const [checkoutTarget, setCheckoutTarget] = useState<CheckoutTarget | null>(null);
+  const [cartDrawerOpen, setCartDrawerOpen] = useState(false);
+  const [checkoutState, setCheckoutState] = useState<UnifiedCheckoutState | null>(null);
   const [payMethod, setPayMethod] = useState<'payhere' | 'bank' | 'qr'>('payhere');
   const [studentName, setStudentName] = useState(() => currentUser?.name || '');
   const [studentWhatsapp, setStudentWhatsapp] = useState(() => currentUser?.whatsapp || '');
@@ -110,8 +143,39 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
   const [checkoutError, setCheckoutError] = useState('');
   const [payhereOpenedUrl, setPayhereOpenedUrl] = useState<string | null>(null);
 
+  // Mandatory Inline Account Gate inside Checkout Modal
+  const [checkoutAuthTab, setCheckoutAuthTab] = useState<'register' | 'login'>('register');
+  const [authLoginId, setAuthLoginId] = useState('');
+  const [authLoginPw, setAuthLoginPw] = useState('');
+  const [authRegName, setAuthRegName] = useState('');
+  const [authRegNic, setAuthRegNic] = useState('');
+  const [authRegWhatsapp, setAuthRegWhatsapp] = useState('');
+  const [authRegEmail, setAuthRegEmail] = useState('');
+  const [authGateBusy, setAuthGateBusy] = useState(false);
+  const [authGateError, setAuthGateError] = useState('');
+
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (currentUser && currentUser.role !== 'guest') {
+      setStudentName((prev) => prev || currentUser.name || '');
+      setStudentWhatsapp((prev) => prev || currentUser.whatsapp || '');
+      setStudentEmail((prev) => prev || currentUser.email || '');
+    }
+  }, [currentUser]);
+
   const activeLecturers = useMemo(
-    () => lecturers.filter((l) => l.isActive && l.approvalStatus === 'approved'),
+    () =>
+      lecturers.filter(
+        (l) => l.isActive && l.approvalStatus === 'approved' && l.isPublished !== false
+      ),
     [lecturers]
   );
 
@@ -217,10 +281,128 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
       if (s.studentUserId && s.studentUserId !== currentUser.id) continue;
       if (s.purchaseScope === 'year_package') set.add(`year:${s.lecturerId}`);
       if (s.purchaseScope === 'full_package' && s.courseId) set.add(`course:${s.courseId}`);
+      if (s.purchaseScope === 'module_package' && s.moduleId) set.add(`module:${s.moduleId}`);
       if (s.purchaseScope === 'single_lesson' && s.lessonId) set.add(`lesson:${s.lessonId}`);
     }
     return set;
   }, [currentUser, lecturerSales]);
+
+  const isLoggedInStudent = Boolean(currentUser && currentUser.role === 'student');
+
+  // Student's Purchased Course Packages (for Dashboard Grid + Structured Paid/Unpaid List inside each package)
+  const studentPurchasedCourseCards = useMemo(() => {
+    if (!isLoggedInStudent) return [];
+
+    const cards: Array<{
+      lecturer: LecturerProfile;
+      course: LecturerCoursePackage;
+      thumbUrl: string | null;
+      courseAccess: ReturnType<typeof getLecturerItemAccessStatus>;
+      activeModules: LecturerCourseModule[];
+      orderedLessons: LecturerLessonItem[];
+      unlockedLessonsCount: number;
+      lockedLessonsCount: number;
+    }> = [];
+
+    for (const lec of activeLecturers) {
+      const lecCourses = coursesByLecturer.get(lec.id) || [];
+      for (const course of lecCourses) {
+        if (course.isFree) continue; // Free courses belong inside teacher packages, not as paid purchases
+
+        const activeLessons = [...course.lessons.filter((l) => l.isActive)].sort(
+          (a, b) => a.lessonNumber - b.lessonNumber
+        );
+        const activeModules = [...(course.modules || []).filter((m) => m.isActive !== false)].sort(
+          (a, b) => a.moduleNumber - b.moduleNumber
+        );
+
+        const courseAccess = getLecturerItemAccessStatus(course.id, undefined, lec.id, undefined, nowMs);
+        const hasAnyUnitOwned = activeModules.some(
+          (m) => !m.isFree && getLecturerItemAccessStatus(course.id, undefined, lec.id, m.id, nowMs).hasAccess
+        );
+        const hasAnyLessonOwned = activeLessons.some(
+          (l) => !l.isFreePreview && getLecturerItemAccessStatus(course.id, l.id, lec.id, l.moduleId, nowMs).hasAccess
+        );
+
+        const hasHistoricalExpiredSale =
+          Boolean(currentUser?.id) &&
+          lecturerSales.some((s) => {
+            if (s.status !== 'approved') return false;
+            if (s.studentUserId && s.studentUserId !== currentUser?.id) return false;
+            const matchesCourse =
+              s.courseId === course.id ||
+              (s.purchaseScope === 'year_package' && s.lecturerId === lec.id);
+            if (!matchesCourse) return false;
+            return getSaleExpiryStatus(s, nowMs).isExpired;
+          });
+
+        if (!courseAccess.hasAccess && !hasAnyUnitOwned && !hasAnyLessonOwned && !hasHistoricalExpiredSale) {
+          continue;
+        }
+
+        // Order lessons cleanly grouped by Main Modules
+        const assignedIds = new Set<string>();
+        const orderedLessons: LecturerLessonItem[] = [];
+        for (const mod of activeModules) {
+          const modLessons = activeLessons.filter((l) => l.moduleId === mod.id);
+          modLessons.forEach((l) => {
+            assignedIds.add(l.id);
+            orderedLessons.push(l);
+          });
+        }
+        for (const l of activeLessons) {
+          if (!assignedIds.has(l.id)) orderedLessons.push(l);
+        }
+
+        let unlockedLessonsCount = 0;
+        let lockedLessonsCount = 0;
+        for (const lesson of orderedLessons) {
+          const mod = lesson.moduleId ? activeModules.find((m) => m.id === lesson.moduleId) : undefined;
+          const isFreeItem = Boolean(course.isFree || mod?.isFree || lesson.isFreePreview);
+          const lAccess = getLecturerItemAccessStatus(course.id, lesson.id, lec.id, lesson.moduleId, nowMs);
+          if (isFreeItem || lAccess.hasAccess) unlockedLessonsCount++;
+          else lockedLessonsCount++;
+        }
+
+        const thumbUrl =
+          getSafeMediaImageUrl(course.thumbnailUrl) ||
+          (orderedLessons[0] ? getYouTubeThumbnailUrl(orderedLessons[0].youtubeUrl) : null);
+
+        cards.push({
+          lecturer: lec,
+          course,
+          thumbUrl,
+          courseAccess,
+          activeModules,
+          orderedLessons,
+          unlockedLessonsCount,
+          lockedLessonsCount,
+        });
+      }
+    }
+    return cards;
+  }, [activeLecturers, coursesByLecturer, currentUser?.id, getLecturerItemAccessStatus, isLoggedInStudent, lecturerSales, nowMs]);
+
+  // Lecturers still having Unpurchased Paid content (for Student Dashboard Course Store)
+  const storeFilteredLecturers = useMemo(() => {
+    if (!isLoggedInStudent) return filteredLecturers;
+    return filteredLecturers.filter((lec) => {
+      const lecCourses = coursesByLecturer.get(lec.id) || [];
+      const yearStatus = getLecturerItemAccessStatus('', undefined, lec.id, undefined, nowMs);
+      if (
+        lec.fullYearPackageEnabled &&
+        Number(lec.fullYearPackagePrice || 0) > 0 &&
+        !yearStatus.hasAccess
+      ) {
+        return true;
+      }
+      return lecCourses.some((c) => {
+        if (c.isFree) return false;
+        const cAccess = getLecturerItemAccessStatus(c.id, undefined, lec.id, undefined, nowMs);
+        return !cAccess.hasAccess;
+      });
+    });
+  }, [coursesByLecturer, filteredLecturers, getLecturerItemAccessStatus, isLoggedInStudent, nowMs]);
 
   const scrollToTopOfSection = () => {
     sectionTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -246,36 +428,108 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     scrollToTopOfSection();
   };
 
-  const openCourseDetail = (course: LecturerCoursePackage) => {
+  const openCourseDetail = (course: LecturerCoursePackage, preferredLessonId?: string) => {
     setSelectedLecturerId(course.lecturerId);
     setSelectedCourseId(course.id);
-    const activeLessons = course.lessons.filter((l) => l.isActive);
-    const firstUnlocked =
-      activeLessons.find(
-        (l) => l.isFreePreview || hasLecturerItemAccess(course.id, l.id, course.lecturerId)
-      ) || null;
-    setActiveLessonId(firstUnlocked?.id || null);
+    const activeLessons = [...course.lessons.filter((l) => l.isActive)].sort(
+      (a, b) => a.lessonNumber - b.lessonNumber
+    );
+    const preferredValid =
+      preferredLessonId &&
+      activeLessons.some(
+        (l) =>
+          l.id === preferredLessonId &&
+          (Boolean(course.isFree) ||
+            Boolean(l.isFreePreview) ||
+            hasLecturerItemAccess(course.id, l.id, course.lecturerId, l.moduleId))
+      );
+    const firstUnlocked = preferredValid
+      ? preferredLessonId!
+      : activeLessons.find(
+          (l) =>
+            Boolean(course.isFree) ||
+            Boolean(l.isFreePreview) ||
+            hasLecturerItemAccess(course.id, l.id, course.lecturerId, l.moduleId)
+        )?.id || null;
+    setActiveLessonId(firstUnlocked);
     setViewMode('course_detail');
     scrollToTopOfSection();
   };
 
-  const openCheckout = (target: CheckoutTarget) => {
-    setCheckoutTarget(target);
+  const buildCartItemKey = (target: CheckoutTarget): string => {
+    if (target.scope === 'year_package') return `year:${target.lecturer.id}`;
+    if (target.scope === 'module_package' && target.module) return `module:${target.module.id}`;
+    if (target.scope === 'single_lesson' && target.lesson) return `lesson:${target.lesson.id}`;
+    return `course:${target.course?.id || target.lecturer.id}`;
+  };
+
+  const targetToCartItem = (target: CheckoutTarget): LecturerVideoCartItem => {
+    const scope = target.scope;
+    const isYear = scope === 'year_package';
+    const isMod = scope === 'module_package' && Boolean(target.module);
+    const isSingle = scope === 'single_lesson' && Boolean(target.lesson);
+    const price = isYear
+      ? Number(target.lecturer.fullYearPackagePrice || 0)
+      : isMod
+      ? Number(target.module?.price || 0)
+      : isSingle
+      ? Number(target.lesson?.price || 0)
+      : Number(target.course?.packagePrice || 0);
+    const validityDays = isYear
+      ? Number(target.lecturer.fullYearPackageValidityDays ?? -1)
+      : isMod
+      ? resolveEffectiveValidityDays(target.module?.validityDays, target.course?.validityDays)
+      : isSingle
+      ? resolveEffectiveValidityDays(target.lesson?.validityDays, target.course?.validityDays)
+      : Number(target.course?.validityDays ?? -1);
+    const payhereRaw = isYear
+      ? target.lecturer.fullYearPackagePayhereCode || target.lecturer.fullYearPackagePayhereUrl || ''
+      : isMod
+      ? target.module?.payhereCode || target.module?.payhereUrl || ''
+      : isSingle
+      ? target.lesson?.payhereCode || target.lesson?.payhereUrl || ''
+      : target.course?.payhereCode || target.course?.payhereUrl || '';
+    const thumb =
+      getSafeMediaImageUrl(target.course?.thumbnailUrl) ||
+      (target.lesson ? getYouTubeThumbnailUrl(target.lesson.youtubeUrl) : null) ||
+      getSafeMediaImageUrl(target.lecturer.photoUrl) ||
+      undefined;
+
+    return {
+      key: buildCartItemKey(target),
+      lecturerId: target.lecturer.id,
+      lecturerName: target.lecturer.fullName,
+      courseId: target.course?.id,
+      courseTitle: isYear
+        ? target.lecturer.fullYearPackageTitle || `${target.lecturer.fullName} Complete Year Package`
+        : target.course?.title || 'Video Course',
+      moduleId: target.module?.id || target.lesson?.moduleId,
+      moduleTitle: target.module
+        ? `Unit ${String(target.module.moduleNumber).padStart(2, '0')} — ${target.module.title}`
+        : undefined,
+      lessonId: target.lesson?.id,
+      lessonTitle: target.lesson
+        ? `#${String(target.lesson.lessonNumber).padStart(2, '0')} ${target.lesson.title}`
+        : undefined,
+      scope,
+      price,
+      validityDays,
+      payhereRaw: payhereRaw || undefined,
+      thumbnailUrl: thumb,
+      addedAt: new Date().toISOString(),
+    };
+  };
+
+  const resetCheckoutFormDefaults = (_items: LecturerVideoCartItem[]) => {
     setStudentName(currentUser?.name || '');
     setStudentWhatsapp(currentUser?.whatsapp || '');
     setStudentEmail(currentUser?.email || '');
     setTxId('');
     setSlipFile(null);
     setCheckoutError('');
+    setAuthGateError('');
     setPayhereOpenedUrl(null);
-
-    const rawPh =
-      target.scope === 'year_package'
-        ? target.lecturer.fullYearPackagePayhereCode || target.lecturer.fullYearPackagePayhereUrl || ''
-        : target.scope === 'single_lesson'
-        ? target.lesson?.payhereCode || target.lesson?.payhereUrl || ''
-        : target.course?.payhereCode || target.course?.payhereUrl || '';
-    if (rawPh && paymentMethodsVisibility.payhere) {
+    if (paymentMethodsVisibility.payhere) {
       setPayMethod('payhere');
     } else if (paymentMethodsVisibility.bank) {
       setPayMethod('bank');
@@ -286,10 +540,108 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     }
   };
 
+  const openCheckout = (target: CheckoutTarget) => {
+    // Hard guard: never open paid checkout on free or already unlocked items
+    if (target.course?.isFree) return;
+    if (target.module?.isFree || target.lesson?.isFreePreview) return;
+    const item = targetToCartItem(target);
+    resetCheckoutFormDefaults([item]);
+    setCheckoutState({ isFromCart: false, items: [item] });
+  };
+
+  const openCartCheckout = () => {
+    if (lecturerVideoCart.length === 0) return;
+    setCartDrawerOpen(false);
+    resetCheckoutFormDefaults(lecturerVideoCart);
+    setCheckoutState({ isFromCart: true, items: lecturerVideoCart });
+  };
+
+  const handleToggleCartTarget = (target: CheckoutTarget) => {
+    if (target.course?.isFree || target.module?.isFree || target.lesson?.isFreePreview) return;
+    const item = targetToCartItem(target);
+    if (isInLecturerVideoCart(item.key)) {
+      removeFromLecturerVideoCart(item.key);
+    } else {
+      addToLecturerVideoCart({
+        key: item.key,
+        lecturerId: item.lecturerId,
+        lecturerName: item.lecturerName,
+        courseId: item.courseId,
+        courseTitle: item.courseTitle,
+        moduleId: item.moduleId,
+        moduleTitle: item.moduleTitle,
+        lessonId: item.lessonId,
+        lessonTitle: item.lessonTitle,
+        scope: item.scope,
+        price: item.price,
+        validityDays: item.validityDays,
+        payhereRaw: item.payhereRaw,
+        thumbnailUrl: item.thumbnailUrl,
+      });
+    }
+  };
+
+  const cartTotalAmount = useMemo(
+    () => lecturerVideoCart.reduce((sum, it) => sum + Number(it.price || 0), 0),
+    [lecturerVideoCart]
+  );
+
+  const handleInlineCheckoutLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthGateError('');
+    if (!authLoginId.trim() || !authLoginPw.trim()) {
+      setAuthGateError('කරුණාකර ඔබගේ NIC අංකය (Username) සහ WhatsApp අංකය (Password) ඇතුළත් කරන්න.');
+      return;
+    }
+    setAuthGateBusy(true);
+    const ok = await login(authLoginId.trim(), authLoginPw.trim());
+    setAuthGateBusy(false);
+    if (!ok) {
+      setAuthGateError('ගිණුම් තොරතුරු වැරදියි හෝ ගිණුම හමු නොවීය.');
+    }
+  };
+
+  const handleInlineCheckoutRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthGateError('');
+    if (
+      !authRegName.trim() ||
+      !authRegNic.trim() ||
+      !authRegWhatsapp.trim() ||
+      !authRegEmail.trim()
+    ) {
+      setAuthGateError('කරුණාකර සියලුම ගිණුම් ලියාපදිංචි තොරතුරු පුරවන්න.');
+      return;
+    }
+    setAuthGateBusy(true);
+    const res = await registerStudent({
+      name: authRegName.trim(),
+      nic: authRegNic.trim(),
+      whatsapp: authRegWhatsapp.trim(),
+      email: authRegEmail.trim(),
+      skipRedirect: true,
+    });
+    setAuthGateBusy(false);
+    if (!res.success) {
+      setAuthGateError(res.error || 'ලියාපදිංචි වීම අසාර්ථකයි. කරුණාකර නැවත උත්සාහ කරන්න.');
+      return;
+    }
+    setStudentName(authRegName.trim());
+    setStudentWhatsapp(authRegWhatsapp.trim());
+    setStudentEmail(authRegEmail.trim());
+  };
+
   const handleConfirmPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!checkoutTarget) return;
+    if (!checkoutState || checkoutState.items.length === 0) return;
     setCheckoutError('');
+
+    if (!currentUser || currentUser.role === 'guest') {
+      setCheckoutError(
+        'වීඩියෝ පැකේජයක් මිලදී ගැනීමට පෙර කරුණාකර ඔබගේ ගිණුමට පිවිසෙන්න හෝ නව ගිණුමක් සාදන්න.'
+      );
+      return;
+    }
 
     if (!studentName.trim() || !studentWhatsapp.trim() || !studentEmail.trim()) {
       setCheckoutError('කරුණාකර ඔබගේ නම, WhatsApp අංකය සහ Email ලිපිනය ඇතුළත් කරන්න.');
@@ -302,27 +654,174 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     }
 
     setCheckoutBusy(true);
-    const res = await submitLecturerCourseOrder({
-      lecturerId: checkoutTarget.lecturer.id,
-      courseId: checkoutTarget.course?.id,
-      lessonId: checkoutTarget.lesson?.id,
-      purchaseScope: checkoutTarget.scope,
-      studentName,
-      studentWhatsapp,
-      studentEmail,
-      paymentMethod: payMethod,
-      transactionId:
-        txId.trim() || (payMethod === 'payhere' ? `PH-${Date.now().toString().slice(-6)}` : ''),
-      slipRawFile: slipFile,
-    });
-    setCheckoutBusy(false);
+    const isBatchOrder = checkoutState.isFromCart || checkoutState.items.length > 1;
+    const generatedTx =
+      txId.trim() || (payMethod === 'payhere' ? `PHL-${Date.now().toString(36).toUpperCase()}` : '');
 
-    if (!res.success) {
-      setCheckoutError(res.error || 'ඇණවුම සම්පූර්ණ කිරීම අසාර්ථකයි.');
+    let checkoutOrderId = '';
+    if (isBatchOrder) {
+      const res = await submitLecturerVideoCartOrders({
+        items: checkoutState.items,
+        studentName: studentName.trim(),
+        studentWhatsapp: studentWhatsapp.trim(),
+        studentEmail: studentEmail.trim(),
+        paymentMethod: payMethod,
+        transactionId: generatedTx,
+        slipRawFile: slipFile,
+      });
+      if (!res.success) {
+        setCheckoutBusy(false);
+        setCheckoutError(res.error || 'ඇණවුම සම්පූර්ණ කිරීම අසාර්ථකයි.');
+        return;
+      }
+      checkoutOrderId = res.cartBatchId || res.sales?.[0]?.orderId || generatedTx;
+    } else {
+      const single = checkoutState.items[0];
+      const res = await submitLecturerCourseOrder({
+        lecturerId: single.lecturerId,
+        courseId: single.courseId,
+        moduleId: single.moduleId,
+        lessonId: single.lessonId,
+        purchaseScope: single.scope,
+        studentName: studentName.trim(),
+        studentWhatsapp: studentWhatsapp.trim(),
+        studentEmail: studentEmail.trim(),
+        paymentMethod: payMethod,
+        transactionId: generatedTx,
+        slipRawFile: slipFile,
+      });
+      if (!res.success) {
+        setCheckoutBusy(false);
+        setCheckoutError(res.error || 'ඇණවුම සම්පූර්ණ කිරීම අසාර්ථකයි.');
+        return;
+      }
+      checkoutOrderId = res.sale?.orderId || generatedTx;
+    }
+
+    // Bank Transfer, LankaQR, or manual PayHere Payment Link reference entered -> Order recorded in DB immediately!
+    const allItemsHaveLegacyLinks = checkoutState.items.every((it) => {
+      const parsed = it.payhereRaw ? parsePayHereLinkOrCode(it.payhereRaw) : null;
+      return Boolean(parsed?.valid && parsed?.normalizedUrl);
+    });
+    if (payMethod !== 'payhere' || (txId.trim().length > 0 && allItemsHaveLegacyLinks)) {
+      setCheckoutBusy(false);
+      setCheckoutState(null);
       return;
     }
 
-    setCheckoutTarget(null);
+    // Standard PayHere Card Payment flow -> DB rows already persisted above as Pending; launch Integrations Checkout API
+    const items = checkoutState.items;
+    const totalAmount = items.reduce((sum, it) => sum + Number(it.price || 0), 0);
+    const firstItem = items[0];
+    const itemSummary =
+      items.length > 1
+        ? `Lecturer Video Courses (${items.length} Items)`
+        : firstItem.lessonTitle
+        ? `${firstItem.courseTitle} - ${firstItem.lessonTitle}`
+        : firstItem.moduleTitle
+        ? `${firstItem.courseTitle} - ${firstItem.moduleTitle}`
+        : firstItem.courseTitle;
+    const intentToken = `phl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+    try {
+      const sessionRes = await fetch('/api/payhere/create-checkout-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          intentToken,
+          packageTier: 'lecturer_course',
+          orderId: checkoutOrderId,
+          itemLabel: itemSummary,
+          amount: totalAmount,
+          studentUserId: currentUser.id,
+          fullName: studentName.trim(),
+          whatsapp: studentWhatsapp.trim(),
+          email: studentEmail.trim(),
+          nic: currentUser.username || undefined,
+          origin: window.location.origin,
+        }),
+      });
+
+      const sessionData = (await sessionRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        mode?: string;
+        checkoutUrl?: string;
+        orderId?: string;
+        finalAmount?: number;
+        fields?: Record<string, string>;
+        error?: string;
+      };
+
+      if (
+        sessionRes.ok &&
+        sessionData.ok &&
+        sessionData.mode === 'checkout_form' &&
+        sessionData.checkoutUrl &&
+        sessionData.fields
+      ) {
+        try {
+          const pendingContext: PendingPayHereCheckoutContext = {
+            intentToken,
+            packageTier: 'lecturer_course',
+            packageName: itemSummary,
+            amount: Number(sessionData.finalAmount ?? totalAmount),
+            linkId: 'payhere_integrations_api',
+            linkTitle: `PayHere Checkout (${itemSummary})`,
+            fullName: studentName.trim(),
+            whatsapp: studentWhatsapp.trim(),
+            email: studentEmail.trim(),
+            nic: currentUser.username || undefined,
+            startedAt: new Date().toISOString(),
+          };
+          window.sessionStorage.setItem(PENDING_PAYHERE_SESSION_KEY, JSON.stringify(pendingContext));
+          setPendingPayHereIntentCookie(intentToken);
+        } catch {}
+
+        setCheckoutBusy(false);
+        setCheckoutState(null);
+
+        let inIframe = false;
+        try {
+          inIframe = window.self !== window.top;
+        } catch {
+          inIframe = true;
+        }
+
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = sessionData.checkoutUrl;
+        form.target = inIframe ? '_blank' : '_self';
+        form.acceptCharset = 'UTF-8';
+        form.style.display = 'none';
+        Object.entries(sessionData.fields).forEach(([k, v]) => {
+          const input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = k;
+          input.value = String(v);
+          form.appendChild(input);
+        });
+        document.body.appendChild(form);
+        form.submit();
+        window.setTimeout(() => {
+          try {
+            document.body.removeChild(form);
+          } catch {}
+        }, 1500);
+        return;
+      }
+
+      setCheckoutBusy(false);
+      setCheckoutState(null);
+      setNotification(
+        `PayHere ඇණවුම (${checkoutOrderId}) ඩේටාබේස් එකෙහි සුරකින ලදී! Admin විසින් PayHere Payment Signature අනුමත කළ සැණින් වීඩියෝ ප්‍රවේශය සක්‍රිය වේ.`
+      );
+    } catch {
+      setCheckoutBusy(false);
+      setCheckoutState(null);
+      setNotification(
+        `ඇණවුම (${checkoutOrderId}) ඩේටාබේස් එකෙහි සුරකින ලදී! PayHere ද්වාරයට සම්බන්ධ වීමේ ජාල ගැටලුවක් ඇති වූ බැවින් කරුණාකර පසුව නැවත පරීක්ෂා කරන්න.`
+      );
+    }
   };
 
   if (activeLecturers.length === 0) {
@@ -342,6 +841,41 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
 
   return (
     <div ref={sectionTopRef} className="space-y-6">
+      {/* Persistent Top E-Commerce Video Cart Bar */}
+      {lecturerVideoCart.length > 0 && (
+        <div className="sticky top-16 z-30 rounded-2xl bg-[#092B63] text-white px-4 py-3 shadow-lg border border-blue-800/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+              <ShoppingCart className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-black truncate tabular-nums">
+                Video Cart · අයිතම {lecturerVideoCart.length}ක් ({formatLkrCurrency(cartTotalAmount)})
+              </div>
+              <div className="text-[11px] text-blue-200 truncate">
+                ඔබ තෝරාගත් පාඨමාලා හෝ පාඩම් එකවර Checkout කරන්න
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCartDrawerOpen(true)}
+              className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-black cursor-pointer"
+            >
+              Cart බලන්න
+            </button>
+            <button
+              type="button"
+              onClick={openCartCheckout}
+              className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer"
+            >
+              Checkout ({formatLkrCurrency(cartTotalAmount)})
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ==================== STAGE 1: TEACHERS DIRECTORY ==================== */}
       {viewMode === 'teachers' && (
         <div className="space-y-6">
@@ -360,7 +894,7 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                   දක්ෂ ගුරුවරුන්ගෙන් EPS-TOPIK වීඩියෝ පාඨමාලා හදාරන්න
                 </h2>
                 <p className="text-xs sm:text-sm text-blue-100 leading-relaxed">
-                  ඔබ කැමති ගුරුවරයා තෝරා සම්පූර්ණ වසරේ පැකේජ, පන්ති (Classes), Study Packs හෝ ඔබට අවශ්‍ය තනි පාඩම් පමණක් වුවද මිලදී ගෙන නැරඹිය හැක.
+                  ගුරුවරයා තෝරා අදාළ පාඨමාලා පැකේජ විවෘත කර නොමිලේ හා ගෙවිය යුතු වීඩියෝ පාඩම් නරඹන්න. සම්පූර්ණ පැකේජය, ප්‍රධාන පාඩම් කිහිපයක් හෝ තනි වීඩියෝ Shopping Cart එකට එක් කර එකවර මිලදී ගත හැක.
                 </p>
                 <div className="pt-1 flex flex-wrap items-center gap-4 text-xs font-bold text-blue-100 tabular-nums">
                   <span>ලියාපදිංචි ගුරුවරුන් {activeLecturers.length}</span>
@@ -397,6 +931,245 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
               </div>
             </div>
           </div>
+
+          {/* SECTION A: STUDENT DASHBOARD PURCHASED COURSES GRID (EACH COURSE CARD HAS STRUCTURED PAID + DISABLED UNPAID LIST) */}
+          {variant === 'full' && isLoggedInStudent && studentPurchasedCourseCards.length > 0 && (
+            <div className="bg-white rounded-3xl border border-emerald-200 p-5 sm:p-6 space-y-5 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 pb-4">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-emerald-700 text-xs font-black uppercase tracking-wider">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>My Purchased Courses</span>
+                  </div>
+                  <h3 className="text-lg font-black text-slate-900 mt-0.5">
+                    මා මිලදී ගත් වීඩියෝ පාඨමාලා (පාඨමාලා අනුව)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    ඔබ මුදල් ගෙවා ඇති පාඩම් පහතින් කෙලින්ම නැරඹිය හැකි අතර, මුදල් නොගෙවූ පාඩම් අවශ්‍ය නම් එතැනින්ම මිලදී ගත හැක.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                {studentPurchasedCourseCards.map((card) => {
+                  const {
+                    lecturer: lec,
+                    course,
+                    courseAccess,
+                    activeModules,
+                    orderedLessons,
+                    unlockedLessonsCount,
+                    lockedLessonsCount,
+                  } = card;
+
+                  return (
+                    <div
+                      key={course.id}
+                      className="rounded-2xl border border-slate-200 bg-slate-50/70 overflow-hidden flex flex-col justify-between shadow-xs"
+                    >
+                      {/* Course Package Card Header */}
+                      <div className="p-4 bg-white border-b border-slate-200 space-y-2.5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <div className="text-[11px] font-black text-[#092B63] truncate">
+                              {lec.fullName}
+                              {course.subject ? ` · ${course.subject}` : ''}
+                            </div>
+                            <h4 className="text-base font-black text-slate-900 line-clamp-2">
+                              {course.title}
+                            </h4>
+                          </div>
+                          <span
+                            className={`shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-black tabular-nums ${
+                              courseAccess.isExpired
+                                ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {courseAccess.hasAccess
+                              ? getRemainingCountdownParts(courseAccess.expiresAtIso, nowMs).formattedCompact
+                              : courseAccess.isExpired
+                              ? 'කාලසීමාව අවසන්'
+                              : `${unlockedLessonsCount}/${orderedLessons.length} විවෘතයි`}
+                          </span>
+                        </div>
+
+                        {courseAccess.isExpired && !courseAccess.hasAccess && (
+                          <div className="p-2 rounded-xl bg-rose-50 border border-rose-200 text-[11px] font-bold text-rose-800 flex flex-wrap items-center justify-between gap-2">
+                            <span>වලංගු කාලසීමාව අවසන් — නැවත මුදල් ගෙවා ලබා ගන්න</span>
+                            <button
+                              type="button"
+                              onClick={() => openCheckout({ lecturer: lec, course, scope: 'full_package' })}
+                              className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black cursor-pointer"
+                            >
+                              Renew Online
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          <div className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                            විවෘත පාඩම් {unlockedLessonsCount}
+                            {lockedLessonsCount > 0 ? ` · මිලදී ගැනීමට ${lockedLessonsCount}` : ''}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openCourseDetail(course)}
+                            className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <PlayCircle className="w-3.5 h-3.5" />
+                            <span>පාඨමාලාව විවෘත කරන්න</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Structured Lesson List inside the Course Card (Paid Playable vs Unpaid Disabled) */}
+                      <div className="p-3.5 space-y-2 max-h-96 overflow-y-auto">
+                        {orderedLessons.map((lesson) => {
+                          const mod = lesson.moduleId
+                            ? activeModules.find((m) => m.id === lesson.moduleId)
+                            : undefined;
+                          const isFreeItem = Boolean(
+                            course.isFree || mod?.isFree || lesson.isFreePreview
+                          );
+                          const lAccess = getLecturerItemAccessStatus(
+                            course.id,
+                            lesson.id,
+                            lec.id,
+                            lesson.moduleId,
+                            nowMs
+                          );
+                          const isUnlocked = Boolean(isFreeItem || lAccess.hasAccess);
+                          const isLessonPending = pendingSaleSet.has(`lesson:${lesson.id}`);
+                          const isModPending = mod ? pendingSaleSet.has(`module:${mod.id}`) : false;
+
+                          if (isUnlocked) {
+                            const lessonCd = getRemainingCountdownParts(lAccess.expiresAtIso, nowMs);
+                            return (
+                              <div
+                                key={lesson.id}
+                                className="rounded-xl border border-emerald-200 bg-white px-3 py-2.5 flex items-center justify-between gap-3"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-black text-slate-900 truncate">
+                                    #{String(lesson.lessonNumber).padStart(2, '0')} · {lesson.title}
+                                  </div>
+                                  <div className="text-[11px] text-emerald-700 font-semibold flex flex-wrap items-center gap-2 tabular-nums">
+                                    {mod && <span className="truncate">{mod.title}</span>}
+                                    {isFreeItem ? (
+                                      <span>· නොමිලේ (Free)</span>
+                                    ) : (
+                                      <span>· {lessonCd.formattedCompact}</span>
+                                    )}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openCourseDetail(course, lesson.id)}
+                                  className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <PlayCircle className="w-3.5 h-3.5" />
+                                  <span>නරඹන්න</span>
+                                </button>
+                              </div>
+                            );
+                          }
+
+                          // Disabled / Locked Unpaid Item with "මුදල් ගෙවා ලබා ගන්න"
+                          const canBuySingle = Boolean(
+                            course.allowSingleLessonPurchase && lesson.price > 0
+                          );
+                          const canBuyUnit = Boolean(mod && Number(mod.price ?? 0) > 0);
+                          const unlockTarget: CheckoutTarget = canBuySingle
+                            ? { lecturer: lec, course, lesson, scope: 'single_lesson' }
+                            : canBuyUnit
+                            ? { lecturer: lec, course, module: mod, scope: 'module_package' }
+                            : { lecturer: lec, course, scope: 'full_package' };
+                          const unlockCartKey = buildCartItemKey(unlockTarget);
+                          const inCart = isInLecturerVideoCart(unlockCartKey);
+
+                          return (
+                            <div
+                              key={lesson.id}
+                              className="rounded-xl border border-slate-200 bg-slate-100/85 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5 opacity-80"
+                            >
+                              <div className="min-w-0 flex items-center gap-2.5 flex-1">
+                                <span
+                                  aria-disabled="true"
+                                  className="w-7 h-7 rounded-lg bg-slate-200 text-slate-500 flex items-center justify-center shrink-0"
+                                >
+                                  <Lock className="w-3.5 h-3.5" />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-500 truncate">
+                                    #{String(lesson.lessonNumber).padStart(2, '0')} · {lesson.title}
+                                  </div>
+                                  <div className="text-[10px] font-semibold text-slate-500 truncate tabular-nums">
+                                    {mod ? `${mod.title} · ` : ''}
+                                    {canBuySingle
+                                      ? formatLkrCurrency(lesson.price)
+                                      : canBuyUnit && mod
+                                      ? `${mod.title} (${formatLkrCurrency(Number(mod.price ?? 0))})`
+                                      : `සම්පූර්ණ පැකේජය (${formatLkrCurrency(course.packagePrice)})`}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {isLessonPending || isModPending ? (
+                                <span className="text-[10px] font-black text-amber-700 px-2.5 py-1 rounded-lg bg-amber-100">
+                                  අනුමැතිය පොරොත්තුවෙන්
+                                </span>
+                              ) : (
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => openCheckout(unlockTarget)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] text-white text-[11px] font-black cursor-pointer whitespace-nowrap"
+                                  >
+                                    මුදල් ගෙවා ලබා ගන්න
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleCartTarget(unlockTarget)}
+                                    title={inCart ? 'Cart එකෙන් ඉවත් කරන්න' : 'Cart එකට දමන්න'}
+                                    className={`p-1.5 rounded-lg border cursor-pointer ${
+                                      inCart
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-white hover:bg-blue-50 text-[#092B63] border-slate-300'
+                                    }`}
+                                  >
+                                    {inCart ? (
+                                      <Check className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <ShoppingCart className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* SECTION B: LECTURERS DIRECTORY / COURSE STORE */}
+          {isLoggedInStudent && variant === 'full' && (
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">
+                  ගුරු මණ්ඩලය සහ වීඩියෝ පාඨමාලා (Course Store)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  ගුරුවරයා තෝරා එතුළ ඇති නොමිලේ හා ගෙවිය යුතු පාඨමාලා පරීක්ෂා කරන්න.
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Filter Sidebar + Teachers Grid */}
           <div className="flex flex-col lg:flex-row gap-6 items-start">
@@ -471,10 +1244,12 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
 
             {/* Right Teacher Cards Grid */}
             <div className="flex-1 w-full">
-              {filteredLecturers.length === 0 ? (
+              {(variant === 'home' ? filteredLecturers : storeFilteredLecturers).length === 0 ? (
                 <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center space-y-2">
                   <p className="text-sm font-black text-slate-800">
-                    ඔබ සෙවූ ගුරුවරයා හමු නොවීය
+                    {isLoggedInStudent && studentPurchasedCourseCards.length > 0
+                      ? 'ඔබ සියලුම පාඨමාලා මිලදී ගෙන ඇත හෝ වෙනත් පාඨමාලා නොමැත'
+                      : 'ඔබ සෙවූ ගුරුවරයා හමු නොවීය'}
                   </p>
                   <p className="text-xs text-slate-500">
                     වෙනත් නමක් හෝ Filter විකල්පයක් උත්සාහ කර බලන්න.
@@ -482,11 +1257,14 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-                  {filteredLecturers.map((lec, idx) => {
+                  {(variant === 'home' ? filteredLecturers : storeFilteredLecturers).map((lec, idx) => {
                     const photo = getSafeMediaImageUrl(lec.photoUrl);
                     const lecCourses = coursesByLecturer.get(lec.id) || [];
+                    const unboughtCount = lecCourses.filter(
+                      (c) => !c.isFree && !getLecturerItemAccessStatus(c.id, undefined, lec.id, undefined, nowMs).hasAccess
+                    ).length;
                     const bgClass = CARD_BACKGROUNDS[idx % CARD_BACKGROUNDS.length];
-                    const yearAccess = getLecturerItemAccessStatus('', undefined, lec.id);
+                    const yearAccess = getLecturerItemAccessStatus('', undefined, lec.id, undefined, nowMs);
 
                     return (
                       <div
@@ -524,21 +1302,27 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                               {lec.subject || lec.qualification || 'EPS-TOPIK Korean'}
                             </p>
                             <div className="text-[11px] font-bold text-slate-500 flex flex-wrap items-center gap-1.5 pt-0.5 tabular-nums">
-                              <span>පාඨමාලා {lecCourses.length}</span>
+                              <span>
+                                {isLoggedInStudent
+                                  ? `මිලදී ගැනීමට පාඨමාලා ${unboughtCount || lecCourses.length}`
+                                  : `පාඨමාලා ${lecCourses.length}`}
+                              </span>
                               {lec.batchYear && (
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span>{lec.batchYear}</span>
                                 </>
                               )}
-                              {lec.fullYearPackageEnabled && Number(lec.fullYearPackagePrice || 0) > 0 && (
-                                <>
-                                  <span aria-hidden="true">·</span>
-                                  <span className="text-indigo-700">
-                                    Year Pack {formatLkrCurrency(lec.fullYearPackagePrice || 0)}
-                                  </span>
-                                </>
-                              )}
+                              {lec.fullYearPackageEnabled &&
+                                Number(lec.fullYearPackagePrice || 0) > 0 &&
+                                !yearAccess.hasAccess && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="text-indigo-700">
+                                      Year Pack {formatLkrCurrency(lec.fullYearPackagePrice || 0)}
+                                    </span>
+                                  </>
+                                )}
                             </div>
                           </div>
                         </div>
@@ -577,7 +1361,7 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
             ? studyPackCourses
             : lecCourses;
 
-        const yearPackStatus = getLecturerItemAccessStatus('', undefined, lec.id);
+        const yearPackStatus = getLecturerItemAccessStatus('', undefined, lec.id, undefined, nowMs);
         const isYearPackActive = yearPackStatus.hasAccess && yearPackStatus.scope === 'year_package';
         const isYearPackPending = pendingSaleSet.has(`year:${lec.id}`);
 
@@ -702,32 +1486,65 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                     </div>
 
                     {isYearPackActive ? (
-                      <div className="p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-black flex items-center gap-1.5">
-                        <CheckCircle2 className="w-4 h-4 shrink-0" />
-                        <span>
-                          සක්‍රියයි{' '}
-                          {yearPackStatus.daysRemaining !== null
-                            ? `(තව දින ${yearPackStatus.daysRemaining}ක්)`
-                            : '(Lifetime)'}
-                        </span>
+                      <div className="p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-100 text-xs font-black space-y-1 tabular-nums">
+                        <div className="flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                          <span>සක්‍රියයි (Active)</span>
+                        </div>
+                        <div className="text-[11px] font-bold text-amber-300">
+                          {getRemainingCountdownParts(yearPackStatus.expiresAtIso, nowMs).formattedSinhala}
+                        </div>
                       </div>
                     ) : isYearPackPending ? (
                       <div className="p-2.5 rounded-xl bg-amber-400/20 border border-amber-300/40 text-amber-200 text-xs font-black">
                         Admin අනුමැතිය පොරොත්තුවෙන් (Pending Approval)
                       </div>
                     ) : (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          openCheckout({
-                            lecturer: lec,
-                            scope: 'year_package',
-                          })
-                        }
-                        className="w-full py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer transition-colors"
-                      >
-                        සම්පූර්ණ පැකේජය මිලදී ගන්න
-                      </button>
+                      <div className="space-y-2">
+                        {yearPackStatus.isExpired && (
+                          <div className="p-2 rounded-xl bg-rose-500/25 border border-rose-300/50 text-rose-100 text-[11px] font-bold">
+                            වලංගු කාලසීමාව අවසන් — නැවත මුදල් ගෙවා ලබා ගන්න
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openCheckout({
+                              lecturer: lec,
+                              scope: 'year_package',
+                            })
+                          }
+                          className="w-full py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer transition-colors"
+                        >
+                          සම්පූර්ණ පැකේජය මිලදී ගන්න
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleCartTarget({
+                              lecturer: lec,
+                              scope: 'year_package',
+                            })
+                          }
+                          className={`w-full py-2 px-3 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                            isInLecturerVideoCart(`year:${lec.id}`)
+                              ? 'bg-emerald-500 text-white'
+                              : 'bg-white/15 hover:bg-white/25 text-white border border-white/25'
+                          }`}
+                        >
+                          {isInLecturerVideoCart(`year:${lec.id}`) ? (
+                            <>
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Cart එකේ ඇත (ඉවත් කරන්න)</span>
+                            </>
+                          ) : (
+                            <>
+                              <ShoppingCart className="w-3.5 h-3.5" />
+                              <span>Cart එකට දමන්න</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
@@ -775,7 +1592,7 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                       const thumbUrl =
                         getSafeMediaImageUrl(course.thumbnailUrl) ||
                         (activeLessons[0] ? getYouTubeThumbnailUrl(activeLessons[0].youtubeUrl) : null);
-                      const courseAccess = getLecturerItemAccessStatus(course.id, undefined, lec.id);
+                      const courseAccess = getLecturerItemAccessStatus(course.id, undefined, lec.id, undefined, nowMs);
                       const isPending = pendingSaleSet.has(`course:${course.id}`);
 
                       return (
@@ -809,12 +1626,17 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                               <span className="absolute top-2.5 right-2.5 px-2.5 py-0.5 rounded-md bg-blue-100/95 text-[#092B63] text-[10px] font-black shadow-xs">
                                 {course.courseType === 'class' ? 'Class' : 'Study Pack'}
                               </span>
-                              {courseAccess.hasAccess && (
+                              {course.isFree ? (
+                                <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black flex items-center gap-1">
+                                  <Gift className="w-3 h-3" />
+                                  <span>FREE · නොමිලේ</span>
+                                </span>
+                              ) : courseAccess.hasAccess ? (
                                 <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-md bg-emerald-600 text-white text-[10px] font-black flex items-center gap-1">
                                   <CheckCircle2 className="w-3 h-3" />
                                   <span>Active</span>
                                 </span>
-                              )}
+                              ) : null}
                             </div>
 
                             <div className="p-4 space-y-2.5">
@@ -842,7 +1664,9 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                                 </div>
                                 <div className="flex items-center gap-1.5 font-bold text-slate-800 tabular-nums">
                                   <Wallet className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                                  <span>Fee: {formatLkrCurrency(course.packagePrice)}</span>
+                                  <span className={course.isFree ? 'text-emerald-700' : ''}>
+                                    Fee: {course.isFree ? 'නොමිලේ (FREE)' : formatLkrCurrency(course.packagePrice)}
+                                  </span>
                                 </div>
                                 <div className="flex items-center gap-1.5">
                                   <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -852,20 +1676,44 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                             </div>
                           </div>
 
-                          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] font-black">
-                            {courseAccess.hasAccess ? (
-                              <span className="text-emerald-700">
-                                විවෘතයි{' '}
-                                {courseAccess.daysRemaining !== null
-                                  ? `· තව දින ${courseAccess.daysRemaining}ක්`
-                                  : '· Lifetime'}
+                          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] font-black">
+                            {course.isFree ? (
+                              <span className="text-emerald-700">නොමිලේ නැරඹිය හැක</span>
+                            ) : courseAccess.hasAccess ? (
+                              <span className="text-emerald-700 tabular-nums truncate">
+                                විවෘතයි · {getRemainingCountdownParts(courseAccess.expiresAtIso, nowMs).formattedCompact}
                               </span>
+                            ) : courseAccess.isExpired ? (
+                              <span className="text-rose-700">කාලසීමාව අවසන් · Renew</span>
                             ) : isPending ? (
                               <span className="text-amber-700">Admin අනුමැතිය පොරොත්තුවෙන්</span>
                             ) : (
-                              <span className="text-[#092B63]">පාඩම් බලන්න සහ මිලදී ගන්න</span>
+                              <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
+                                <span className="text-[#092B63] truncate">වීඩියෝ පාඩම් බලන්න</span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleToggleCartTarget({
+                                      lecturer: lec,
+                                      course,
+                                      scope: 'full_package',
+                                    });
+                                  }}
+                                  className={`px-2 py-1 rounded-lg border text-[10px] font-black inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                                    isInLecturerVideoCart(`course:${course.id}`)
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-white hover:bg-blue-50 text-[#092B63] border-slate-300'
+                                  }`}
+                                >
+                                  <ShoppingCart className="w-3 h-3" />
+                                  <span>
+                                    {isInLecturerVideoCart(`course:${course.id}`) ? 'In Cart' : 'Cart'}
+                                  </span>
+                                </button>
+                              </div>
                             )}
-                            <ChevronRight className="w-4 h-4 text-[#092B63]" />
+                            <ChevronRight className="w-4 h-4 text-[#092B63] shrink-0" />
                           </div>
                         </div>
                       );
@@ -885,26 +1733,98 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
         if (!lec) return null;
 
         const lecPhoto = getSafeMediaImageUrl(lec.photoUrl);
-        const activeLessons = course.lessons.filter((l) => l.isActive);
-        const courseAccess = getLecturerItemAccessStatus(course.id, undefined, lec.id);
+        const activeLessons = [...course.lessons.filter((l) => l.isActive)].sort(
+          (a, b) => a.lessonNumber - b.lessonNumber
+        );
+        const activeModules = [...(course.modules || []).filter((m) => m.isActive !== false)].sort(
+          (a, b) => a.moduleNumber - b.moduleNumber
+        );
+
+        // Group lessons by Main Modules cleanly, preserving flat orderedLessons sequence for Next Lesson card
+        const moduleGroups: Array<{ mod: LecturerCourseModule | null; lessons: LecturerLessonItem[] }> = [];
+        if (activeModules.length > 0) {
+          const assignedIds = new Set<string>();
+          for (const mod of activeModules) {
+            const groupLessons = activeLessons.filter((l) => l.moduleId === mod.id);
+            groupLessons.forEach((l) => assignedIds.add(l.id));
+            moduleGroups.push({ mod, lessons: groupLessons });
+          }
+          const unassigned = activeLessons.filter((l) => !assignedIds.has(l.id));
+          if (unassigned.length > 0) {
+            moduleGroups.push({ mod: null, lessons: unassigned });
+          }
+        } else {
+          moduleGroups.push({ mod: null, lessons: activeLessons });
+        }
+        const orderedLessons = moduleGroups.flatMap((g) => g.lessons);
+
+        const courseAccess = getLecturerItemAccessStatus(course.id, undefined, lec.id, undefined, nowMs);
         const isCoursePending = pendingSaleSet.has(`course:${course.id}`);
         const individualSum = computeSingleLessonsTotal(activeLessons);
         const savings = Math.max(0, individualSum - course.packagePrice);
 
+        const isLessonWatched = (lid: string): boolean =>
+          Boolean(
+            lecturerLessonProgress[lid]?.watched ||
+              currentUser?.studyProgress?.lecturerWatchedLessons?.[lid]
+          );
+        const getLessonResumePos = (lid: string): number =>
+          Number(
+            lecturerLessonProgress[lid]?.lastPositionSeconds ??
+              currentUser?.studyProgress?.lecturerLessonPositions?.[lid] ??
+              0
+          );
+
         const activeLesson =
-          (activeLessonId ? activeLessons.find((l) => l.id === activeLessonId) : null) || null;
+          (activeLessonId ? orderedLessons.find((l) => l.id === activeLessonId) : null) || null;
+        const activeLessonMod = activeLesson?.moduleId
+          ? activeModules.find((m) => m.id === activeLesson.moduleId)
+          : undefined;
         const activeLessonAccess = activeLesson
-          ? getLecturerItemAccessStatus(course.id, activeLesson.id, lec.id)
+          ? getLecturerItemAccessStatus(course.id, activeLesson.id, lec.id, activeLesson.moduleId, nowMs)
           : null;
         const canWatchSelected = Boolean(
-          activeLesson && (activeLesson.isFreePreview || activeLessonAccess?.hasAccess)
+          activeLesson &&
+            (course.isFree ||
+              activeLessonMod?.isFree ||
+              activeLesson.isFreePreview ||
+              activeLessonAccess?.hasAccess)
         );
-        const selectedEmbedUrl =
-          canWatchSelected && activeLesson ? getSafeYouTubeEmbedUrl(activeLesson.youtubeUrl) : null;
-        const firstFreePreview = activeLessons.find((l) => l.isFreePreview) || null;
+        const firstFreePreview =
+          orderedLessons.find((l) => {
+            const lm = l.moduleId ? activeModules.find((m) => m.id === l.moduleId) : undefined;
+            return Boolean(course.isFree || lm?.isFree || l.isFreePreview);
+          }) || null;
         const thumbUrl =
           getSafeMediaImageUrl(course.thumbnailUrl) ||
-          (activeLessons[0] ? getYouTubeThumbnailUrl(activeLessons[0].youtubeUrl) : null);
+          (orderedLessons[0] ? getYouTubeThumbnailUrl(orderedLessons[0].youtubeUrl) : null);
+
+        const activeIdx = activeLesson
+          ? orderedLessons.findIndex((l) => l.id === activeLesson.id)
+          : -1;
+        const nextRaw =
+          activeIdx >= 0 && activeIdx + 1 < orderedLessons.length
+            ? orderedLessons[activeIdx + 1]
+            : null;
+        const nextMod = nextRaw?.moduleId
+          ? activeModules.find((m) => m.id === nextRaw.moduleId)
+          : undefined;
+        const nextAccess = nextRaw
+          ? getLecturerItemAccessStatus(course.id, nextRaw.id, lec.id, nextRaw.moduleId, nowMs)
+          : null;
+        const nextLessonInfo: ProtectedVlcNextLessonInfo | null = nextRaw
+          ? {
+              id: nextRaw.id,
+              lessonNumber: nextRaw.lessonNumber,
+              title: nextRaw.title,
+              youtubeUrl: nextRaw.youtubeUrl,
+              durationText: nextRaw.durationText,
+              price: nextRaw.price,
+              canPlay: Boolean(
+                course.isFree || nextMod?.isFree || nextRaw.isFreePreview || nextAccess?.hasAccess
+              ),
+            }
+          : null;
 
         return (
           <div className="space-y-5">
@@ -952,57 +1872,99 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <Wallet className="w-4 h-4 text-amber-300" />
-                  <span>Fee: {formatLkrCurrency(course.packagePrice)}</span>
+                  <span>
+                    Fee: {course.isFree ? 'නොමිලේ (FREE)' : formatLkrCurrency(course.packagePrice)}
+                  </span>
                 </span>
-                {courseAccess.hasAccess && (
-                  <span className="inline-flex items-center gap-1.5 text-emerald-300">
+                {courseAccess.hasAccess ? (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-300 tabular-nums">
                     <ShieldCheck className="w-4 h-4" />
                     <span>
-                      Unlocked
-                      {courseAccess.daysRemaining !== null
-                        ? ` (${courseAccess.daysRemaining} Days Left)`
-                        : ' (Lifetime)'}
+                      Unlocked · {getRemainingCountdownParts(courseAccess.expiresAtIso, nowMs).formattedSinhala}
                     </span>
                   </span>
-                )}
+                ) : courseAccess.isExpired ? (
+                  <span className="inline-flex items-center gap-1.5 text-rose-300">
+                    <Lock className="w-4 h-4" />
+                    <span>වලංගු කාලසීමාව අවසන් — නැවත මුදල් ගෙවා ලබා ගන්න</span>
+                  </span>
+                ) : null}
               </div>
             </div>
 
             {/* 2-Column Interactive Player Stage + Sticky Purchase Sidebar */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              {/* Left Video Stage & Description */}
+              {/* Left Protected VLC Video Stage & Description */}
               <div className="lg:col-span-8 space-y-4">
                 <div
                   ref={playerStageRef}
                   className="bg-slate-950 rounded-2xl overflow-hidden border border-slate-200 shadow-sm"
                 >
-                  {selectedEmbedUrl && activeLesson ? (
-                    <div>
-                      <div className="aspect-video w-full bg-black">
-                        <iframe
-                          src={selectedEmbedUrl}
-                          title={`${course.title} — ${activeLesson.title}`}
-                          className="w-full h-full"
-                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                          allowFullScreen
-                        />
-                      </div>
-                      <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs border-t border-white/10">
-                        <div className="font-black flex items-center gap-2">
-                          <PlayCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                          <span>
-                            #{String(activeLesson.lessonNumber).padStart(2, '0')} · {activeLesson.title}
-                          </span>
-                        </div>
-                        {activeLesson.durationText && (
-                          <span className="text-slate-300 font-semibold">{activeLesson.durationText}</span>
-                        )}
-                      </div>
-                    </div>
+                  {canWatchSelected && activeLesson ? (
+                    <ProtectedVlcYouTubePlayer
+                      key={activeLesson.id}
+                      lessonId={activeLesson.id}
+                      courseId={course.id}
+                      lessonTitle={activeLesson.title}
+                      lessonNumber={activeLesson.lessonNumber}
+                      youtubeUrl={activeLesson.youtubeUrl}
+                      courseThumbnailUrl={thumbUrl || undefined}
+                      initialPositionSeconds={getLessonResumePos(activeLesson.id)}
+                      isWatched={isLessonWatched(activeLesson.id)}
+                      nextLesson={nextLessonInfo}
+                      onSelectNextLesson={(nextId) => {
+                        recordStudyActivity('books_audio_video', 1, `lec_lesson_${nextId}`);
+                        setActiveLessonId(nextId);
+                      }}
+                      onUnlockNextLesson={(nl) => {
+                        const targetLesson = orderedLessons.find((x) => x.id === nl.id);
+                        if (!targetLesson) return;
+                        const tm = targetLesson.moduleId
+                          ? activeModules.find((m) => m.id === targetLesson.moduleId)
+                          : undefined;
+                        if (course.isFree || tm?.isFree || targetLesson.isFreePreview) {
+                          setActiveLessonId(targetLesson.id);
+                          return;
+                        }
+                        if (course.allowSingleLessonPurchase && targetLesson.price > 0) {
+                          openCheckout({
+                            lecturer: lec,
+                            course,
+                            lesson: targetLesson,
+                            scope: 'single_lesson',
+                          });
+                        } else {
+                          openCheckout({
+                            lecturer: lec,
+                            course,
+                            scope: 'full_package',
+                          });
+                        }
+                      }}
+                      onProgressUpdate={(pos, dur) => {
+                        void saveLecturerLessonProgress({
+                          courseId: course.id,
+                          lessonId: activeLesson.id,
+                          watchedSeconds: pos,
+                          durationSeconds: dur,
+                          lastPositionSeconds: pos,
+                        });
+                      }}
+                      onMarkWatched={(dur) => {
+                        void saveLecturerLessonProgress({
+                          courseId: course.id,
+                          lessonId: activeLesson.id,
+                          watched: true,
+                          watchedSeconds: dur,
+                          durationSeconds: dur,
+                          lastPositionSeconds: dur,
+                        });
+                      }}
+                    />
                   ) : (
                     <div className="aspect-video w-full bg-linear-to-br from-slate-900 via-[#092B63] to-slate-950 flex flex-col items-center justify-center text-center p-6 text-white space-y-4">
                       <div className="w-14 h-14 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center">
-                        {courseAccess.hasAccess ? (
+                        {course.isFree || courseAccess.hasAccess ? (
                           <PlayCircle className="w-7 h-7 text-amber-300" />
                         ) : (
                           <Lock className="w-7 h-7 text-amber-300" />
@@ -1010,10 +1972,12 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                       </div>
                       <div className="space-y-1 max-w-md">
                         <div className="text-sm sm:text-base font-black">
-                          {courseAccess.hasAccess
+                          {courseAccess.isExpired || activeLessonAccess?.isExpired
+                            ? 'වලංගු කාලසීමාව අවසන් — නැවත මුදල් ගෙවා ලබා ගන්න'
+                            : course.isFree || courseAccess.hasAccess
                             ? 'පහත පාඩම් ලැයිස්තුවෙන් ඔබට නැරඹිය යුතු පාඩම තෝරන්න'
-                            : activeLessons.length > 0
-                            ? 'මෙම පාඨමාලාවේ වීඩියෝ නැරඹීමට පැකේජය හෝ තනි පාඩම මිලදී ගන්න'
+                            : orderedLessons.length > 0
+                            ? 'මෙම පාඨමාලාවේ වීඩියෝ නැරඹීමට පැකේජය, ප්‍රධාන පාඩම හෝ තනි ලෙසන්ස් එක මිලදී ගන්න'
                             : 'පාඩම් ඉක්මනින් එක් කෙරෙනු ඇත'}
                         </div>
                         <p className="text-xs text-blue-200">
@@ -1028,47 +1992,65 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                             className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
                           >
                             <PlayCircle className="w-4 h-4" />
-                            <span>නොමිලේ පෙරදසුන නරඹන්න</span>
+                            <span>නොමිලේ පාඩම නරඹන්න</span>
                           </button>
                         )}
-                        {!courseAccess.hasAccess && !isCoursePending && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openCheckout({
-                                lecturer: lec,
-                                course,
-                                scope: 'full_package',
-                              })
-                            }
-                            className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer"
-                          >
-                            BUY ONLINE · {formatLkrCurrency(course.packagePrice)}
-                          </button>
+                        {!course.isFree && !courseAccess.hasAccess && !isCoursePending && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openCheckout({
+                                  lecturer: lec,
+                                  course,
+                                  scope: 'full_package',
+                                })
+                              }
+                              className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black cursor-pointer"
+                            >
+                              BUY ONLINE · {formatLkrCurrency(course.packagePrice)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleToggleCartTarget({
+                                  lecturer: lec,
+                                  course,
+                                  scope: 'full_package',
+                                })
+                              }
+                              className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer ${
+                                isInLecturerVideoCart(`course:${course.id}`)
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-white/15 hover:bg-white/25 text-white border border-white/25'
+                              }`}
+                            >
+                              <ShoppingCart className="w-4 h-4" />
+                              <span>
+                                {isInLecturerVideoCart(`course:${course.id}`)
+                                  ? 'Cart එකේ ඇත ✓'
+                                  : 'Cart එකට දමන්න'}
+                              </span>
+                            </button>
+                          </>
                         )}
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Course Description */}
+                {/* Course Description (No external YouTube links exposed) */}
                 <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-2">
-                  <h3 className="text-sm font-black text-slate-900">{course.title}</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-black text-slate-900">{course.title}</h3>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Protected In-Site Streaming</span>
+                    </span>
+                  </div>
                   <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">
                     {course.descriptionSinhala}
                   </p>
-                  {courseAccess.hasAccess && course.youtubePlaylistUrl && (
-                    <div className="pt-2">
-                      <button
-                        type="button"
-                        onClick={() => openSafeExternalLink(course.youtubePlaylistUrl!)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#092B63] text-xs font-black cursor-pointer"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>සම්පූර්ණ Playlist විවෘත කරන්න</span>
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
 
@@ -1108,8 +2090,12 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                         <Wallet className="w-3.5 h-3.5" />
                         <span>Fee</span>
                       </span>
-                      <span className="font-black text-[#092B63] text-sm">
-                        {formatLkrCurrency(course.packagePrice)}
+                      <span
+                        className={`font-black text-sm ${
+                          course.isFree ? 'text-emerald-700' : 'text-[#092B63]'
+                        }`}
+                      >
+                        {course.isFree ? 'නොමිලේ (FREE)' : formatLkrCurrency(course.packagePrice)}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
@@ -1121,14 +2107,24 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                     </div>
                   </div>
 
-                  {savings > 0 && course.allowSingleLessonPurchase && !courseAccess.hasAccess && (
+                  {!course.isFree && savings > 0 && course.allowSingleLessonPurchase && !courseAccess.hasAccess && (
                     <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800 text-center">
                       තනි පාඩම් වෙන වෙනම ගැනීමට වඩා {formatLkrCurrency(savings)} ක් ඉතිරි වේ!
                     </div>
                   )}
 
-                  {courseAccess.hasAccess ? (
+                  {course.isFree ? (
                     <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1 text-xs">
+                      <div className="font-black flex items-center gap-1.5">
+                        <Gift className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>සම්පූර්ණ පාඨමාලාවම නොමිලේ (Free Course)</span>
+                      </div>
+                      <p className="text-[11px] text-emerald-800">
+                        ගිණුමක් නොමැතිව වුවද මෙහි ඇති සියලුම වීඩියෝ පාඩම් නොමිලේ නැරඹිය හැක.
+                      </p>
+                    </div>
+                  ) : courseAccess.hasAccess ? (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 space-y-1.5 text-xs tabular-nums">
                       <div className="font-black flex items-center gap-1.5">
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                         <span>
@@ -1137,19 +2133,22 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                             : 'Course Package Active'}
                         </span>
                       </div>
-                      <div className="text-[11px] font-semibold text-emerald-800">
-                        {courseAccess.daysRemaining !== null
-                          ? `තව දින ${courseAccess.daysRemaining}ක් වලංගුයි`
-                          : 'සදහටම වලංගුයි (Lifetime)'}
-                        {courseAccess.expiresAtIso
-                          ? ` · අවසන් දිනය: ${new Date(courseAccess.expiresAtIso).toLocaleDateString()}`
-                          : ''}
+                      <div className="px-2.5 py-2 rounded-lg bg-white border border-emerald-200 text-[#092B63] font-black text-xs flex items-center gap-1.5">
+                        <Clock className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          {getRemainingCountdownParts(courseAccess.expiresAtIso, nowMs).formattedSinhala}
+                        </span>
                       </div>
+                      {courseAccess.expiresAtIso && (
+                        <div className="text-[11px] font-semibold text-emerald-800">
+                          අවසන් වන දිනය: {new Date(courseAccess.expiresAtIso).toLocaleString()}
+                        </div>
+                      )}
                     </div>
                   ) : courseAccess.isExpired ? (
                     <div className="space-y-2.5">
-                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
-                        මෙම පාඨමාලාවේ වලංගු කාලසීමාව අවසන් වී ඇත. නැවත නැරඹීමට පැකේජය අලුත් කරන්න.
+                      <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold">
+                        වලංගු කාලසීමාව අවසන් — නැවත මුදල් ගෙවා ලබා ගන්න.
                       </div>
                       <button
                         type="button"
@@ -1170,24 +2169,55 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                       ඔබගේ ගෙවීම Admin අනුමැතිය පොරොත්තුවෙන් පවතී (Pending Verification)
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openCheckout({
-                          lecturer: lec,
-                          course,
-                          scope: 'full_package',
-                        })
-                      }
-                      className="w-full py-3 rounded-xl bg-[#1D4ED8] hover:bg-[#092B63] text-white font-black text-xs uppercase tracking-wide cursor-pointer transition-colors shadow-sm"
-                    >
-                      BUY ONLINE
-                    </button>
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openCheckout({
+                            lecturer: lec,
+                            course,
+                            scope: 'full_package',
+                          })
+                        }
+                        className="w-full py-3 rounded-xl bg-[#1D4ED8] hover:bg-[#092B63] text-white font-black text-xs uppercase tracking-wide cursor-pointer transition-colors shadow-sm"
+                      >
+                        BUY ONLINE · {formatLkrCurrency(course.packagePrice)}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleToggleCartTarget({
+                            lecturer: lec,
+                            course,
+                            scope: 'full_package',
+                          })
+                        }
+                        className={`w-full py-2.5 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                          isInLecturerVideoCart(`course:${course.id}`)
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 hover:bg-blue-50 text-[#092B63] border-slate-200'
+                        }`}
+                      >
+                        {isInLecturerVideoCart(`course:${course.id}`) ? (
+                          <>
+                            <Check className="w-4 h-4" />
+                            <span>Cart එකේ ඇත (ඉවත් කරන්න)</span>
+                          </>
+                        ) : (
+                          <>
+                            <ShoppingCart className="w-4 h-4" />
+                            <span>Cart එකට දමන්න (Add to Cart)</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   )}
 
-                  {lec.fullYearPackageEnabled &&
+                  {!course.isFree &&
+                    lec.fullYearPackageEnabled &&
                     Number(lec.fullYearPackagePrice || 0) > 0 &&
-                    !courseAccess.hasAccess && (
+                    !courseAccess.hasAccess &&
+                    !pendingSaleSet.has(`year:${lec.id}`) && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1238,194 +2268,455 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
               </div>
             </div>
 
-            {/* Study Pack Lessons Interactive Table */}
-            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-              <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-base font-black text-slate-900">
-                  Study Pack Lessons ({activeLessons.length})
-                </h3>
+            {/* Module-Grouped Lessons Curriculum (Gray = Watched, Green = Unwatched) */}
+            <div className="space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200 px-5 py-4 flex flex-wrap items-center justify-between gap-2 shadow-xs">
+                <div>
+                  <h3 className="text-base font-black text-slate-900">
+                    පාඨමාලා පාඩම් මාලාව ({orderedLessons.length} Lessons)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    නරඹා අවසන් වූ පාඩම් අළු පැහැයෙන් (Watched) සහ තවම නොබැලූ පාඩම් කොළ පැහැයෙන් (Unwatched) පෙන්වයි.
+                  </p>
+                </div>
                 {course.allowSingleLessonPurchase && !courseAccess.hasAccess && (
                   <span className="text-[11px] font-bold text-indigo-700">
-                    ඔබට අවශ්‍ය තනි පාඩම් පමණක් වුවද වෙන වෙනම මිලදී ගත හැක
+                    ඔබට අවශ්‍ය ප්‍රධාන පාඩමක් හෝ තනි ලෙසන්ස් එකක් වුවද වෙනම මිලදී ගත හැක
                   </span>
                 )}
               </div>
 
-              {activeLessons.length === 0 ? (
-                <div className="p-8 text-center text-xs text-slate-500">
+              {orderedLessons.length === 0 ? (
+                <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-500">
                   මෙම පාඨමාලාව සඳහා පාඩම් තවමත් එක් කර නොමැත.
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-black uppercase text-[10px] tracking-wider">
-                      <tr>
-                        <th className="px-4 py-3 w-14">ID</th>
-                        <th className="px-4 py-3">LESSON NAME</th>
-                        <th className="px-4 py-3">TYPE</th>
-                        <th className="px-4 py-3">DURATION</th>
-                        <th className="px-4 py-3">VALIDITY</th>
-                        <th className="px-4 py-3 text-right">ACTION</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {activeLessons.map((lesson) => {
-                        const lessonAccess = getLecturerItemAccessStatus(
-                          course.id,
-                          lesson.id,
-                          lec.id
-                        );
-                        const canPlay = Boolean(lesson.isFreePreview || lessonAccess.hasAccess);
-                        const isLessonPending = pendingSaleSet.has(`lesson:${lesson.id}`);
-                        const effectiveValidity = resolveEffectiveValidityDays(
-                          lesson.validityDays,
-                          course.validityDays
-                        );
-                        const isSelected = activeLesson?.id === lesson.id;
-                        const embedUrl = getSafeYouTubeEmbedUrl(lesson.youtubeUrl);
+                moduleGroups.map(({ mod, lessons: modLessons }) => {
+                  const modWatchedCount = modLessons.filter((l) => isLessonWatched(l.id)).length;
+                  const modAccess = mod
+                    ? getLecturerItemAccessStatus(course.id, undefined, lec.id, mod.id, nowMs)
+                    : null;
+                  const isModPending = mod ? pendingSaleSet.has(`module:${mod.id}`) : false;
+                  const modValidityDays = mod
+                    ? resolveEffectiveValidityDays(mod.validityDays, course.validityDays)
+                    : course.validityDays;
 
-                        return (
-                          <tr
-                            key={lesson.id}
-                            className={`transition-colors ${
-                              isSelected ? 'bg-blue-50/70' : 'hover:bg-slate-50/70'
-                            }`}
-                          >
-                            <td className="px-4 py-3.5 font-black text-slate-700 tabular-nums">
-                              {lesson.lessonNumber}
-                            </td>
-                            <td className="px-4 py-3.5">
-                              <div className="font-bold text-slate-900 flex flex-wrap items-center gap-1.5">
-                                <span>{lesson.title}</span>
-                                {lesson.isFreePreview && (
-                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">
-                                    Free Preview
-                                  </span>
-                                )}
-                              </div>
-                              {lesson.description && (
-                                <p className="text-[11px] text-slate-500 mt-0.5">{lesson.description}</p>
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5 text-slate-600 font-semibold">
-                              <span className="inline-flex items-center gap-1">
-                                <FileText className="w-3.5 h-3.5 text-slate-400" />
-                                <span>{lesson.lessonType === 'tute' ? 'tute' : 'video'}</span>
+                  return (
+                    <div
+                      key={mod ? mod.id : 'general_lessons'}
+                      className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs"
+                    >
+                      {mod && (
+                        <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="px-2 py-0.5 rounded bg-[#092B63] text-white text-[10px] font-black uppercase tabular-nums">
+                                Unit #{String(mod.moduleNumber).padStart(2, '0')}
                               </span>
-                            </td>
-                            <td className="px-4 py-3.5 text-slate-700 font-semibold whitespace-nowrap tabular-nums">
-                              {lesson.durationText || '-'}
-                            </td>
-                            <td className="px-4 py-3.5 text-slate-600 whitespace-nowrap tabular-nums">
-                              {lessonAccess.hasAccess &&
-                              lessonAccess.scope === 'single_lesson' &&
-                              lessonAccess.daysRemaining !== null ? (
-                                <span className="font-bold text-emerald-700">
-                                  තව දින {lessonAccess.daysRemaining}ක්
+                              <h4 className="text-sm font-black text-slate-900">{mod.title}</h4>
+                              <span className="text-[11px] font-bold text-slate-500 tabular-nums">
+                                · {modWatchedCount}/{modLessons.length} Watched
+                              </span>
+                            </div>
+                            {mod.description && (
+                              <p className="text-[11px] text-slate-600">{mod.description}</p>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {course.isFree || mod.isFree ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-black">
+                                <Gift className="w-3.5 h-3.5" />
+                                <span>නොමිලේ පාඩම (Free Unit)</span>
+                              </span>
+                            ) : modAccess?.hasAccess && modAccess.scope === 'module_package' ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 text-[11px] font-black tabular-nums">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>
+                                  Unit Active ·{' '}
+                                  {getRemainingCountdownParts(modAccess.expiresAtIso, nowMs).formattedCompact}
                                 </span>
-                              ) : (
-                                formatValidityShortLabel(effectiveValidity)
-                              )}
-                            </td>
-                            <td className="px-4 py-3.5 text-right whitespace-nowrap">
-                              {canPlay ? (
-                                <button
-                                  type="button"
-                                  disabled={!embedUrl}
-                                  onClick={() => {
-                                    if (!embedUrl) return;
-                                    recordStudyActivity('books_audio_video', 1, `lec_lesson_${lesson.id}`);
-                                    setActiveLessonId(lesson.id);
-                                    playerStageRef.current?.scrollIntoView({
-                                      behavior: 'smooth',
-                                      block: 'center',
-                                    });
-                                  }}
-                                  className={`px-3 py-1.5 rounded-lg text-[11px] font-black inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                              </span>
+                            ) : isModPending ? (
+                              <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-black">
+                                Pending Unit Approval
+                              </span>
+                            ) : (
+                              !courseAccess.hasAccess &&
+                              Number(mod.price ?? 0) > 0 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openCheckout({
+                                        lecturer: lec,
+                                        course,
+                                        module: mod,
+                                        scope: 'module_package',
+                                      })
+                                    }
+                                    className="px-3 py-1.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] text-white text-[11px] font-black inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                                  >
+                                    <CreditCard className="w-3.5 h-3.5 text-amber-300" />
+                                    <span>
+                                      Buy Unit ({formatLkrCurrency(Number(mod.price ?? 0))} ·{' '}
+                                      {formatValidityShortLabel(modValidityDays)})
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleToggleCartTarget({
+                                        lecturer: lec,
+                                        course,
+                                        module: mod,
+                                        scope: 'module_package',
+                                      })
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-black inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+                                      isInLecturerVideoCart(`module:${mod.id}`)
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-white hover:bg-blue-50 text-[#092B63] border-slate-300'
+                                    }`}
+                                  >
+                                    <ShoppingCart className="w-3.5 h-3.5" />
+                                    <span>
+                                      {isInLecturerVideoCart(`module:${mod.id}`) ? 'In Cart' : 'Cart'}
+                                    </span>
+                                  </button>
+                                </>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-slate-50/70 border-b border-slate-200 text-slate-500 font-black uppercase text-[10px] tracking-wider">
+                            <tr>
+                              <th className="px-4 py-3 w-14">ID</th>
+                              <th className="px-4 py-3">LESSON NAME</th>
+                              <th className="px-4 py-3">STATUS</th>
+                              <th className="px-4 py-3">TYPE</th>
+                              <th className="px-4 py-3">DURATION</th>
+                              <th className="px-4 py-3">VALIDITY</th>
+                              <th className="px-4 py-3 text-right">ACTION</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {modLessons.map((lesson) => {
+                              const lessonAccess = getLecturerItemAccessStatus(
+                                course.id,
+                                lesson.id,
+                                lec.id,
+                                lesson.moduleId,
+                                nowMs
+                              );
+                              const isFreeItem = Boolean(
+                                course.isFree || mod?.isFree || lesson.isFreePreview
+                              );
+                              const canPlay = Boolean(isFreeItem || lessonAccess.hasAccess);
+                              const isLessonPending = pendingSaleSet.has(`lesson:${lesson.id}`);
+                              const effectiveValidity = resolveEffectiveValidityDays(
+                                lesson.validityDays,
+                                course.validityDays
+                              );
+                              const isSelected = activeLesson?.id === lesson.id;
+                              const watched = isLessonWatched(lesson.id);
+
+                              return (
+                                <tr
+                                  key={lesson.id}
+                                  className={`transition-colors ${
                                     isSelected
-                                      ? 'bg-[#092B63] text-white'
-                                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                      ? 'bg-blue-50/80'
+                                      : watched
+                                      ? 'bg-slate-50/70 hover:bg-slate-100/80'
+                                      : 'hover:bg-emerald-50/40'
                                   }`}
                                 >
-                                  <PlayCircle className="w-3.5 h-3.5" />
-                                  <span>{isSelected ? 'Playing' : 'නරඹන්න'}</span>
-                                </button>
-                              ) : isLessonPending ? (
-                                <span className="text-[11px] font-bold text-amber-700">
-                                  Pending Approval
-                                </span>
-                              ) : course.allowSingleLessonPurchase && lesson.price > 0 ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openCheckout({
-                                      lecturer: lec,
-                                      course,
-                                      lesson,
-                                      scope: 'single_lesson',
-                                    })
-                                  }
-                                  className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  <CreditCard className="w-3.5 h-3.5" />
-                                  <span>Buy ({formatLkrCurrency(lesson.price)})</span>
-                                </button>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400">
-                                  <Lock className="w-3.5 h-3.5" />
-                                  <span>පැකේජය සමඟ</span>
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                  <td className="px-4 py-3.5 font-black text-slate-700 tabular-nums">
+                                    {lesson.lessonNumber}
+                                  </td>
+                                  <td className="px-4 py-3.5">
+                                    <div
+                                      className={`font-bold flex flex-wrap items-center gap-1.5 ${
+                                        watched ? 'text-slate-600' : 'text-slate-900'
+                                      }`}
+                                    >
+                                      <span>{lesson.title}</span>
+                                      {isFreeItem && (
+                                        <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-black">
+                                          නොමිලේ (Free)
+                                        </span>
+                                      )}
+                                    </div>
+                                    {lesson.description && (
+                                      <p className="text-[11px] text-slate-500 mt-0.5">
+                                        {lesson.description}
+                                      </p>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-3.5 whitespace-nowrap">
+                                    {watched ? (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 border border-slate-300 text-[10px] font-black whitespace-nowrap">
+                                        <CheckCircle2 className="w-3 h-3 text-slate-600" />
+                                        <span>Watched (බලා අවසන්)</span>
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black whitespace-nowrap">
+                                        <PlayCircle className="w-3 h-3 text-emerald-600" />
+                                        <span>Unwatched (නොබැලූ)</span>
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-3.5 text-slate-600 font-semibold">
+                                    <span className="inline-flex items-center gap-1">
+                                      <FileText className="w-3.5 h-3.5 text-slate-400" />
+                                      <span>{lesson.lessonType === 'tute' ? 'tute' : 'video'}</span>
+                                    </span>
+                                  </td>
+                                  <td className="px-4 py-3.5 text-slate-700 font-semibold whitespace-nowrap tabular-nums">
+                                    {lesson.durationText || '-'}
+                                  </td>
+                                  <td className="px-4 py-3.5 text-slate-600 whitespace-nowrap tabular-nums">
+                                    {isFreeItem ? (
+                                      <span className="font-bold text-emerald-700">Free</span>
+                                    ) : lessonAccess.hasAccess ? (
+                                      <span className="font-bold text-emerald-700">
+                                        {getRemainingCountdownParts(lessonAccess.expiresAtIso, nowMs).formattedCompact}
+                                      </span>
+                                    ) : lessonAccess.isExpired ? (
+                                      <span className="font-bold text-rose-700">
+                                        කාලසීමාව අවසන්
+                                      </span>
+                                    ) : (
+                                      formatValidityShortLabel(effectiveValidity)
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                                    {canPlay ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          recordStudyActivity(
+                                            'books_audio_video',
+                                            1,
+                                            `lec_lesson_${lesson.id}`
+                                          );
+                                          setActiveLessonId(lesson.id);
+                                          playerStageRef.current?.scrollIntoView({
+                                            behavior: 'smooth',
+                                            block: 'center',
+                                          });
+                                        }}
+                                        className={`px-3 py-1.5 rounded-lg text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                                          isSelected
+                                            ? 'bg-[#092B63] text-white'
+                                            : watched
+                                            ? 'bg-slate-600 hover:bg-slate-700 text-white'
+                                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                        }`}
+                                      >
+                                        <PlayCircle className="w-3.5 h-3.5" />
+                                        <span>
+                                          {isSelected ? 'Playing' : watched ? 'නැවත බලන්න' : 'නරඹන්න'}
+                                        </span>
+                                      </button>
+                                    ) : isLessonPending ? (
+                                      <span className="text-[11px] font-bold text-amber-700">
+                                        Pending Approval
+                                      </span>
+                                    ) : course.allowSingleLessonPurchase && lesson.price > 0 ? (
+                                      <div className="inline-flex items-center gap-1.5 justify-end">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            openCheckout({
+                                              lecturer: lec,
+                                              course,
+                                              lesson,
+                                              scope: 'single_lesson',
+                                            })
+                                          }
+                                          className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <CreditCard className="w-3.5 h-3.5" />
+                                          <span>Buy ({formatLkrCurrency(lesson.price)})</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleToggleCartTarget({
+                                              lecturer: lec,
+                                              course,
+                                              lesson,
+                                              scope: 'single_lesson',
+                                            })
+                                          }
+                                          title={
+                                            isInLecturerVideoCart(`lesson:${lesson.id}`)
+                                              ? 'Cart එකෙන් ඉවත් කරන්න'
+                                              : 'Cart එකට දමන්න'
+                                          }
+                                          className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-black inline-flex items-center gap-1 cursor-pointer ${
+                                            isInLecturerVideoCart(`lesson:${lesson.id}`)
+                                              ? 'bg-emerald-600 text-white border-emerald-600'
+                                              : 'bg-white hover:bg-blue-50 text-[#092B63] border-slate-300'
+                                          }`}
+                                        >
+                                          {isInLecturerVideoCart(`lesson:${lesson.id}`) ? (
+                                            <>
+                                              <Check className="w-3.5 h-3.5" />
+                                              <span>In Cart</span>
+                                            </>
+                                          ) : (
+                                            <>
+                                              <ShoppingCart className="w-3.5 h-3.5" />
+                                              <span>+ Cart</span>
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-400">
+                                        <Lock className="w-3.5 h-3.5" />
+                                        <span>පැකේජය සමඟ</span>
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
           </div>
         );
       })()}
 
-      {/* ==================== UNIFIED CHECKOUT MODAL (ALL 3 SCOPES) ==================== */}
-      {checkoutTarget && (() => {
-        const scope = checkoutTarget.scope;
-        const isYearPack = scope === 'year_package';
-        const isSingle = scope === 'single_lesson' && Boolean(checkoutTarget.lesson);
+      {/* ==================== E-COMMERCE VIDEO CART DRAWER ==================== */}
+      {cartDrawerOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex justify-end">
+          <div className="w-full max-w-md bg-white h-full shadow-2xl border-l border-slate-200 flex flex-col justify-between">
+            <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <ShoppingCart className="w-5 h-5 text-amber-300" />
+                <div>
+                  <h3 className="text-base font-black">Video Shopping Cart</h3>
+                  <p className="text-[11px] text-blue-200 tabular-nums">
+                    තෝරාගත් අයිතම {lecturerVideoCart.length}ක්
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCartDrawerOpen(false)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-        const rawPhInput = isYearPack
-          ? checkoutTarget.lecturer.fullYearPackagePayhereCode ||
-            checkoutTarget.lecturer.fullYearPackagePayhereUrl ||
-            ''
-          : isSingle
-          ? checkoutTarget.lesson?.payhereCode || checkoutTarget.lesson?.payhereUrl || ''
-          : checkoutTarget.course?.payhereCode || checkoutTarget.course?.payhereUrl || '';
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {lecturerVideoCart.length === 0 ? (
+                <div className="text-center py-14 space-y-2 text-xs text-slate-500">
+                  <ShoppingCart className="w-10 h-10 text-slate-300 mx-auto" />
+                  <div className="font-black text-slate-700">ඔබගේ Cart එක හිස්ය</div>
+                  <p>පාඨමාලා, ප්‍රධාන පාඩම් හෝ තනි වීඩියෝ Cart එකට එක් කර එකවර ගෙවීම් සිදු කරන්න.</p>
+                </div>
+              ) : (
+                lecturerVideoCart.map((item) => (
+                  <div
+                    key={item.key}
+                    className="p-3 rounded-2xl border border-slate-200 bg-slate-50/70 flex items-start justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="font-black text-slate-900 line-clamp-2">
+                        {item.lessonTitle || item.moduleTitle || item.courseTitle}
+                      </div>
+                      {(item.lessonTitle || item.moduleTitle) && (
+                        <div className="text-[11px] text-slate-600 truncate">{item.courseTitle}</div>
+                      )}
+                      <div className="text-[11px] text-slate-500 flex flex-wrap gap-2 tabular-nums">
+                        <span>{item.lecturerName}</span>
+                        <span>·</span>
+                        <span>{formatValidityShortLabel(item.validityDays)}</span>
+                      </div>
+                      <div className="text-sm font-black text-[#092B63] tabular-nums">
+                        {formatLkrCurrency(item.price)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeFromLecturerVideoCart(item.key)}
+                      className="p-2 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+                      title="Remove item"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
 
-        const parsedPh = rawPhInput ? parsePayHereLinkOrCode(rawPhInput) : null;
+            {lecturerVideoCart.length > 0 && (
+              <div className="p-4 border-t border-slate-200 bg-slate-50 space-y-3">
+                <div className="flex items-center justify-between text-sm font-black text-slate-900 tabular-nums">
+                  <span>සම්පූර්ණ එකතුව (Total)</span>
+                  <span className="text-lg text-[#092B63]">{formatLkrCurrency(cartTotalAmount)}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={clearLecturerVideoCart}
+                    className="py-2.5 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    Clear All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openCartCheckout}
+                    className="col-span-2 py-2.5 px-4 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-black cursor-pointer"
+                  >
+                    Checkout කරන්න →
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-        const checkoutPrice = isYearPack
-          ? Number(checkoutTarget.lecturer.fullYearPackagePrice || 0)
-          : isSingle
-          ? Number(checkoutTarget.lesson?.price || 0)
-          : Number(checkoutTarget.course?.packagePrice || 0);
+      {/* ==================== UNIFIED CHECKOUT MODAL (SINGLE ITEM OR CART BATCH) WITH MANDATORY STUDENT ACCOUNT GATE ==================== */}
+      {checkoutState && checkoutState.items.length > 0 && (() => {
+        const items = checkoutState.items;
+        const isBatch = items.length > 1;
+        const firstItem = items[0];
+        const needsStudentAuth = !currentUser || currentUser.role === 'guest';
 
-        const effectiveValidity = isYearPack
-          ? checkoutTarget.lecturer.fullYearPackageValidityDays ?? -1
-          : isSingle
-          ? resolveEffectiveValidityDays(
-              checkoutTarget.lesson?.validityDays,
-              checkoutTarget.course?.validityDays
-            )
-          : checkoutTarget.course?.validityDays ?? -1;
+        const checkoutTotal = items.reduce((sum, it) => sum + Number(it.price || 0), 0);
+        const parsedPhItems = items
+          .map((it) => ({
+            item: it,
+            parsed: it.payhereRaw ? parsePayHereLinkOrCode(it.payhereRaw) : null,
+          }))
+          .filter((x) => Boolean(x.parsed?.valid && x.parsed?.normalizedUrl));
+        const hasAllPayhereLinks = parsedPhItems.length === items.length;
 
-        const checkoutTitle = isYearPack
-          ? checkoutTarget.lecturer.fullYearPackageTitle ||
-            `${checkoutTarget.lecturer.fullName} — Complete Year Package`
-          : isSingle
-          ? `${checkoutTarget.course?.title || ''} · ${checkoutTarget.lesson?.title || ''}`
-          : checkoutTarget.course?.title || '';
+        const checkoutHeading = isBatch
+          ? `Shopping Cart Checkout (${items.length} Items)`
+          : firstItem.lessonTitle
+          ? `${firstItem.courseTitle} · ${firstItem.lessonTitle}`
+          : firstItem.moduleTitle
+          ? `${firstItem.courseTitle} · ${firstItem.moduleTitle}`
+          : firstItem.courseTitle;
 
         return (
           <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -1433,234 +2724,442 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
               <div className="bg-[#092B63] text-white p-4 sm:p-5 flex items-center justify-between gap-2">
                 <div>
                   <div className="text-[11px] font-bold text-amber-300 uppercase">
-                    {isYearPack
+                    {isBatch
+                      ? 'Video Cart Batch Checkout'
+                      : firstItem.scope === 'year_package'
                       ? 'Complete Teacher Year Package'
-                      : isSingle
+                      : firstItem.scope === 'module_package'
+                      ? 'Main Unit / Module Checkout'
+                      : firstItem.scope === 'single_lesson'
                       ? 'Single Lesson Checkout'
                       : 'Course Package Checkout'}
                   </div>
-                  <h3 className="text-base font-black">{checkoutTitle}</h3>
+                  <h3 className="text-base font-black">{checkoutHeading}</h3>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setCheckoutTarget(null)}
+                  onClick={() => setCheckoutState(null)}
                   className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <form onSubmit={handleConfirmPurchase} className="p-5 space-y-4 text-xs">
-                <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-between gap-2">
-                  <div className="space-y-0.5">
-                    <div className="text-[11px] text-slate-600">
-                      ගුරුවරයා: <strong>{checkoutTarget.lecturer.fullName}</strong>
+              <div className="p-5 space-y-4 text-xs max-h-[84vh] overflow-y-auto">
+                <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      {!isBatch && (
+                        <div className="text-[11px] text-slate-600">
+                          ගුරුවරයා: <strong>{firstItem.lecturerName}</strong>
+                        </div>
+                      )}
+                      <div className="text-lg font-black text-[#092B63] tabular-nums">
+                        ගෙවිය යුතු මුළු මුදල: {formatLkrCurrency(checkoutTotal)}
+                      </div>
+                      {!isBatch && (
+                        <div className="text-[11px] font-bold text-indigo-800 flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>
+                            වලංගු කාලසීමාව: {formatValiditySinhalaLabel(firstItem.validityDays)}
+                          </span>
+                        </div>
+                      )}
                     </div>
-                    <div className="text-lg font-black text-[#092B63] tabular-nums">
-                      ගෙවිය යුතු මුදල: {formatLkrCurrency(checkoutPrice)}
-                    </div>
-                    <div className="text-[11px] font-bold text-indigo-800 flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5" />
-                      <span>වලංගු කාලසීමාව: {formatValiditySinhalaLabel(effectiveValidity)}</span>
-                    </div>
+                    <ShieldCheck className="w-6 h-6 text-emerald-600 shrink-0" />
                   </div>
-                  <ShieldCheck className="w-6 h-6 text-emerald-600 shrink-0" />
+
+                  {isBatch && (
+                    <div className="pt-2 border-t border-blue-200/70 space-y-1 max-h-28 overflow-y-auto">
+                      {items.map((it) => (
+                        <div
+                          key={it.key}
+                          className="flex items-center justify-between gap-2 text-[11px] text-slate-700 tabular-nums"
+                        >
+                          <span className="truncate">
+                            · {it.lessonTitle || it.moduleTitle || it.courseTitle} ({it.lecturerName})
+                          </span>
+                          <span className="font-black text-[#092B63] shrink-0">
+                            {formatLkrCurrency(it.price)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
-                {/* Payment Method Switcher */}
-                <div
-                  className={`grid gap-2 ${
-                    [
-                      paymentMethodsVisibility.payhere,
-                      paymentMethodsVisibility.bank,
-                      paymentMethodsVisibility.qr,
-                    ].filter(Boolean).length === 1
-                      ? 'grid-cols-1'
-                      : [
+                {needsStudentAuth ? (
+                  <div className="space-y-4">
+                    <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 space-y-1">
+                      <div className="font-black flex items-center gap-1.5 text-xs">
+                        <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+                        <span>මිලදී ගැනීමට පෙර ගිණුම තහවුරු කරන්න (Mandatory Student Account)</span>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-amber-900">
+                        වීඩියෝ පාඨමාලා නැරඹීම සහ ඔබගේ වලංගු කාලසීමාව ආරක්ෂිතව සුරැකීම සඳහා අනිවාර්යයෙන්ම ගිණුමක් තිබිය යුතුය. දැනටමත් ගිණුමක් ඇත්නම් පිවිසෙන්න හෝ මෙතැනින්ම නව ගිණුමක් සාදන්න.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCheckoutAuthTab('register');
+                          setAuthGateError('');
+                        }}
+                        className={`py-2.5 px-3 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
+                          checkoutAuthTab === 'register'
+                            ? 'bg-[#092B63] text-white border-[#092B63]'
+                            : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                        }`}
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        <span>නව ගිණුමක් සාදන්න</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCheckoutAuthTab('login');
+                          setAuthGateError('');
+                        }}
+                        className={`py-2.5 px-3 rounded-xl border font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
+                          checkoutAuthTab === 'login'
+                            ? 'bg-[#092B63] text-white border-[#092B63]'
+                            : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
+                        }`}
+                      >
+                        <LogIn className="w-4 h-4" />
+                        <span>ගිණුමට පිවිසෙන්න (Login)</span>
+                      </button>
+                    </div>
+
+                    {authGateError && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                        {authGateError}
+                      </div>
+                    )}
+
+                    {checkoutAuthTab === 'register' ? (
+                      <form onSubmit={handleInlineCheckoutRegister} className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
+                            <input
+                              type="text"
+                              required
+                              value={authRegName}
+                              onChange={(e) => setAuthRegName(e.target.value)}
+                              placeholder="ඔබගේ නම"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              NIC අංකය (Username) *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={authRegNic}
+                              onChange={(e) => setAuthRegNic(e.target.value)}
+                              placeholder="991234567V / 2001..."
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">
+                              WhatsApp අංකය (Password) *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={authRegWhatsapp}
+                              onChange={(e) => setAuthRegWhatsapp(e.target.value)}
+                              placeholder="07XXXXXXXX"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-700 mb-1">Email ලිපිනය *</label>
+                            <input
+                              type="email"
+                              required
+                              value={authRegEmail}
+                              onChange={(e) => setAuthRegEmail(e.target.value)}
+                              placeholder="name@example.com"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={authGateBusy}
+                          className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-black text-xs cursor-pointer transition-colors"
+                        >
+                          {authGateBusy
+                            ? 'ගිණුම සාදමින් පවතී...'
+                            : 'ගිණුම සාදා ගෙවීම් පියවරට යන්න →'}
+                        </button>
+                      </form>
+                    ) : (
+                      <form onSubmit={handleInlineCheckoutLogin} className="space-y-3">
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            NIC අංකය (Username) *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={authLoginId}
+                            onChange={(e) => setAuthLoginId(e.target.value)}
+                            placeholder="ඔබගේ NIC අංකය"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            WhatsApp අංකය (Password) *
+                          </label>
+                          <input
+                            type="password"
+                            required
+                            value={authLoginPw}
+                            onChange={(e) => setAuthLoginPw(e.target.value)}
+                            placeholder="ඔබගේ WhatsApp අංකය"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={authGateBusy}
+                          className="w-full py-3 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 text-white font-black text-xs cursor-pointer transition-colors"
+                        >
+                          {authGateBusy ? 'පිවිසෙමින් පවතී...' : 'ගිණුමට පිවිස ගෙවීම සිදු කරන්න →'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                ) : (
+                  <form onSubmit={handleConfirmPurchase} className="space-y-4">
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>
+                        ගිණුම තහවුරුයි: <strong>{currentUser.name}</strong> ({currentUser.username || currentUser.email})
+                      </span>
+                    </div>
+
+                    {/* Payment Method Switcher */}
+                    <div
+                      className={`grid gap-2 ${
+                        [
                           paymentMethodsVisibility.payhere,
                           paymentMethodsVisibility.bank,
                           paymentMethodsVisibility.qr,
-                        ].filter(Boolean).length === 2
-                      ? 'grid-cols-2'
-                      : 'grid-cols-3'
-                  }`}
-                >
-                  {paymentMethodsVisibility.payhere && (
-                    <button
-                      type="button"
-                      disabled={!parsedPh?.valid || !parsedPh?.normalizedUrl}
-                      onClick={() => setPayMethod('payhere')}
-                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                        payMethod === 'payhere'
-                          ? 'bg-[#092B63] text-white border-[#092B63]'
-                          : 'bg-white text-slate-700 border-slate-200'
+                        ].filter(Boolean).length === 1
+                          ? 'grid-cols-1'
+                          : [
+                              paymentMethodsVisibility.payhere,
+                              paymentMethodsVisibility.bank,
+                              paymentMethodsVisibility.qr,
+                            ].filter(Boolean).length === 2
+                          ? 'grid-cols-2'
+                          : 'grid-cols-3'
                       }`}
                     >
-                      <CreditCard className="w-4 h-4" />
-                      <span>Card Payment</span>
-                    </button>
-                  )}
-                  {paymentMethodsVisibility.bank && (
-                    <button
-                      type="button"
-                      onClick={() => setPayMethod('bank')}
-                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
-                        payMethod === 'bank'
-                          ? 'bg-[#092B63] text-white border-[#092B63]'
-                          : 'bg-white text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      <Building className="w-4 h-4" />
-                      <span>Bank Transfer</span>
-                    </button>
-                  )}
-                  {paymentMethodsVisibility.qr && (
-                    <button
-                      type="button"
-                      onClick={() => setPayMethod('qr')}
-                      className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
-                        payMethod === 'qr'
-                          ? 'bg-[#092B63] text-white border-[#092B63]'
-                          : 'bg-white text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      <QrCode className="w-4 h-4" />
-                      <span>LankaQR</span>
-                    </button>
-                  )}
-                </div>
-
-                {payMethod === 'payhere' && parsedPh?.valid && parsedPh?.normalizedUrl && (
-                  <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-2.5">
-                    <div className="font-black text-indigo-950 flex items-center gap-1.5">
-                      <Sparkles className="w-4 h-4 text-amber-600" />
-                      <span>PayHere Link / Code ගෙවීම ({parsedPh.payId || 'Online Checkout'})</span>
+                      {paymentMethodsVisibility.payhere && (
+                        <button
+                          type="button"
+                          onClick={() => setPayMethod('payhere')}
+                          className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
+                            payMethod === 'payhere'
+                              ? 'bg-[#092B63] text-white border-[#092B63]'
+                              : 'bg-white text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          <CreditCard className="w-4 h-4" />
+                          <span>Card Payment (PayHere)</span>
+                        </button>
+                      )}
+                      {paymentMethodsVisibility.bank && (
+                        <button
+                          type="button"
+                          onClick={() => setPayMethod('bank')}
+                          className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
+                            payMethod === 'bank'
+                              ? 'bg-[#092B63] text-white border-[#092B63]'
+                              : 'bg-white text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          <Building className="w-4 h-4" />
+                          <span>Bank Transfer</span>
+                        </button>
+                      )}
+                      {paymentMethodsVisibility.qr && (
+                        <button
+                          type="button"
+                          onClick={() => setPayMethod('qr')}
+                          className={`py-2 px-2 rounded-xl border font-bold text-[11px] flex flex-col items-center gap-1 cursor-pointer ${
+                            payMethod === 'qr'
+                              ? 'bg-[#092B63] text-white border-[#092B63]'
+                              : 'bg-white text-slate-700 border-slate-200'
+                          }`}
+                        >
+                          <QrCode className="w-4 h-4" />
+                          <span>LankaQR</span>
+                        </button>
+                      )}
                     </div>
-                    <p className="text-[11px] text-indigo-900 leading-relaxed">
-                      1. පහත &quot;PayHere වෙත යන්න&quot; බොත්තම ඔබා ගෙවීම සිදු කරන්න. 2. ඉන්පසු ඔබගේ විස්තර සහ PayHere Payment ID ඇතුළත් කර Admin අනුමැතිය සඳහා යොමු කරන්න. Admin තහවුරු කිරීමෙන් පසු දින කාලසීමාව සක්‍රිය වී වීඩියෝ විවෘත වේ! (PayHere {lecturerPayoutSettings.payhereFeePercent}% ගාස්තුව අදාළ වේ.)
-                    </p>
+
+                    {payMethod === 'payhere' && (
+                      <div className="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-2.5">
+                        <div className="font-black text-indigo-950 flex items-center gap-1.5">
+                          <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span>PayHere Online Card / Wallet ගෙවීම (Visa / Master / FriMi / eZ Cash)</span>
+                        </div>
+                        <p className="text-[11px] text-indigo-900 leading-relaxed">
+                          පහත බොත්තම ඔබූ වහාම ඔබගේ ඇණවුම ඩේටාබේස් එකෙහි සටහන් වී PayHere ආරක්ෂිත ගෙවීම් ද්වාරය විවෘත වේ. ගෙවීම සම්පූර්ණ වූ පසු Admin විසින් <strong>PayHere Payment Signature</strong> අනුමත කළ සැණින් වීඩියෝ ප්‍රවේශය හිමිවේ. (PayHere {lecturerPayoutSettings.payhereFeePercent}% ගාස්තුව අදාළ වේ.)
+                        </p>
+                        {hasAllPayhereLinks && parsedPhItems.length > 0 && (
+                          <div className="pt-1 border-t border-indigo-200/70 space-y-1.5">
+                            <div className="text-[10px] font-bold text-indigo-800">
+                              හෝ පහත සෘජු PayHere Link එක භාවිතා කර Reference අංකය ඇතුළත් කරන්න:
+                            </div>
+                            {parsedPhItems.map(({ item, parsed }) => (
+                              <button
+                                key={item.key}
+                                type="button"
+                                onClick={() => {
+                                  if (!parsed?.normalizedUrl) return;
+                                  openSafeExternalLink(parsed.normalizedUrl);
+                                  setPayhereOpenedUrl(parsed.normalizedUrl);
+                                }}
+                                className="w-full py-2 px-3 rounded-xl bg-white hover:bg-indigo-100 border border-indigo-300 text-indigo-900 font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                                <span className="truncate">
+                                  Direct PayHere Link (
+                                  {isBatch ? `${item.lessonTitle || item.moduleTitle || item.courseTitle}: ` : ''}
+                                  {formatLkrCurrency(item.price)})
+                                </span>
+                              </button>
+                            ))}
+                            {payhereOpenedUrl && (
+                              <div className="text-[11px] font-bold text-emerald-700">
+                                PayHere පිටුව විවෘත කෙරුණි. ගෙවීමෙන් පසු Payment ID ඇතුළත් කර පහත බොත්තම ඔබා Admin වෙත යොමු කරන්න.
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {payMethod === 'bank' && activeBanks.length > 0 && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="font-bold text-slate-800">බැංකු ගිණුම් විස්තර:</div>
+                        {activeBanks.slice(0, 2).map((b) => (
+                          <div key={b.id} className="text-[11px] text-slate-700">
+                            <strong>{b.bankName}</strong> ({b.branch}) · {b.accountName} ·{' '}
+                            <span className="font-mono font-bold">{b.accountNumber}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {payMethod === 'qr' && activeQrs.length > 0 && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-2">
+                        <div className="font-bold text-slate-800">{activeQrs[0].title}</div>
+                        {getSafeMediaImageUrl(activeQrs[0].qrCodeUrl) && (
+                          <img
+                            src={getSafeMediaImageUrl(activeQrs[0].qrCodeUrl)!}
+                            alt={activeQrs[0].title}
+                            className="w-36 h-36 mx-auto rounded-xl border border-slate-200 object-contain bg-white"
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {checkoutError && (
+                      <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
+                        {checkoutError}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
+                        <input
+                          type="text"
+                          required
+                          value={studentName}
+                          onChange={(e) => setStudentName(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">WhatsApp අංකය *</label>
+                        <input
+                          type="text"
+                          required
+                          value={studentWhatsapp}
+                          onChange={(e) => setStudentWhatsapp(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">Email ලිපිනය *</label>
+                        <input
+                          type="email"
+                          required
+                          value={studentEmail}
+                          onChange={(e) => setStudentEmail(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                        />
+                      </div>
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          {payMethod === 'payhere' ? 'PayHere Reference (විකල්ප)' : 'Transaction / Slip Ref *'}
+                        </label>
+                        <input
+                          type="text"
+                          value={txId}
+                          onChange={(e) => setTxId(e.target.value)}
+                          placeholder={payMethod === 'payhere' ? '3200...' : 'Receipt No'}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    {(payMethod === 'bank' || payMethod === 'qr') && (
+                      <label className="flex items-center gap-2 p-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 cursor-pointer">
+                        <Upload className="w-4 h-4 text-[#092B63]" />
+                        <span className="font-bold text-slate-700 truncate">
+                          {slipFile ? slipFile.name : 'ගෙවීම් රිසිට්පත (Slip Image) තෝරන්න'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,.pdf"
+                          className="hidden"
+                          onChange={(e) => setSlipFile(e.target.files?.[0] || null)}
+                        />
+                      </label>
+                    )}
+
                     <button
-                      type="button"
-                      onClick={() => {
-                        openSafeExternalLink(parsedPh.normalizedUrl);
-                        setPayhereOpenedUrl(parsedPh.normalizedUrl);
-                      }}
-                      className="w-full py-2.5 px-3 rounded-xl bg-indigo-700 hover:bg-indigo-800 text-white font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                      type="submit"
+                      disabled={checkoutBusy}
+                      className="w-full py-3 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 text-white font-black text-sm cursor-pointer transition-colors"
                     >
-                      <ExternalLink className="w-4 h-4" />
-                      <span>PayHere වෙත යන්න (Pay {formatLkrCurrency(checkoutPrice)})</span>
+                      {checkoutBusy
+                        ? 'සැකසෙමින් පවතී...'
+                        : payMethod === 'payhere'
+                        ? hasAllPayhereLinks && txId.trim().length > 0
+                          ? 'PayHere ගෙවීම් විස්තර Admin වෙත යොමු කරන්න'
+                          : `PayHere මගින් ගෙවන්න · ${formatLkrCurrency(checkoutTotal)} →`
+                        : 'බැංකු / QR ගෙවීම Admin වෙත යොමු කරන්න'}
                     </button>
-                    {payhereOpenedUrl && (
-                      <div className="text-[11px] font-bold text-emerald-700">
-                        PayHere පිටුව විවෘත කෙරුණි. ගෙවීමෙන් පසු Payment ID ඇතුළත් කර පහත බොත්තම ඔබා Admin වෙත යොමු කරන්න.
-                      </div>
-                    )}
-                  </div>
+                  </form>
                 )}
-
-                {payMethod === 'bank' && activeBanks.length > 0 && (
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
-                    <div className="font-bold text-slate-800">බැංකු ගිණුම් විස්තර:</div>
-                    {activeBanks.slice(0, 2).map((b) => (
-                      <div key={b.id} className="text-[11px] text-slate-700">
-                        <strong>{b.bankName}</strong> ({b.branch}) · {b.accountName} ·{' '}
-                        <span className="font-mono font-bold">{b.accountNumber}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {payMethod === 'qr' && activeQrs.length > 0 && (
-                  <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-2">
-                    <div className="font-bold text-slate-800">{activeQrs[0].title}</div>
-                    {getSafeMediaImageUrl(activeQrs[0].qrCodeUrl) && (
-                      <img
-                        src={getSafeMediaImageUrl(activeQrs[0].qrCodeUrl)!}
-                        alt={activeQrs[0].title}
-                        className="w-36 h-36 mx-auto rounded-xl border border-slate-200 object-contain bg-white"
-                      />
-                    )}
-                  </div>
-                )}
-
-                {checkoutError && (
-                  <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-bold">
-                    {checkoutError}
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">සම්පූර්ණ නම *</label>
-                    <input
-                      type="text"
-                      required
-                      value={studentName}
-                      onChange={(e) => setStudentName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">WhatsApp අංකය *</label>
-                    <input
-                      type="text"
-                      required
-                      value={studentWhatsapp}
-                      onChange={(e) => setStudentWhatsapp(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">Email ලිපිනය *</label>
-                    <input
-                      type="email"
-                      required
-                      value={studentEmail}
-                      onChange={(e) => setStudentEmail(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-700 mb-1">
-                      {payMethod === 'payhere' ? 'PayHere Reference (විකල්ප)' : 'Transaction / Slip Ref *'}
-                    </label>
-                    <input
-                      type="text"
-                      value={txId}
-                      onChange={(e) => setTxId(e.target.value)}
-                      placeholder={payMethod === 'payhere' ? '3200...' : 'Receipt No'}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
-                    />
-                  </div>
-                </div>
-
-                {(payMethod === 'bank' || payMethod === 'qr') && (
-                  <label className="flex items-center gap-2 p-2.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 cursor-pointer">
-                    <Upload className="w-4 h-4 text-[#092B63]" />
-                    <span className="font-bold text-slate-700 truncate">
-                      {slipFile ? slipFile.name : 'ගෙවීම් රිසිට්පත (Slip Image) තෝරන්න'}
-                    </span>
-                    <input
-                      type="file"
-                      accept="image/*,.pdf"
-                      className="hidden"
-                      onChange={(e) => setSlipFile(e.target.files?.[0] || null)}
-                    />
-                  </label>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={checkoutBusy}
-                  className="w-full py-3 rounded-xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 text-white font-black text-sm cursor-pointer transition-colors"
-                >
-                  {checkoutBusy
-                    ? 'සැකසෙමින් පවතී...'
-                    : payMethod === 'payhere'
-                    ? 'PayHere ගෙවීම් විස්තර Admin වෙත යොමු කරන්න'
-                    : 'බැංකු / QR ගෙවීම Admin වෙත යොමු කරන්න'}
-                </button>
-              </form>
+              </div>
             </div>
           </div>
         );

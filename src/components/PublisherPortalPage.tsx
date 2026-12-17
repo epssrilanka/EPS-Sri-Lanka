@@ -44,7 +44,7 @@ const PKG_LABELS: Record<string, string> = {
   silver: 'Silver Package',
   gold: 'Gold Package',
   premium: 'Premium Package',
-  video_course: '60-Lesson Video Package',
+  video_course: 'Complete Video Course Package',
 };
 
 const WD_STATUS_MAP: Record<

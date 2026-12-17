@@ -264,6 +264,72 @@ async function recordPendingPayHereOrderInDb(
   paidAt?: string | null;
   isNewStudent?: boolean;
 }> {
+  // First check if this PayHere order/batch corresponds to Lecturer Video Course order(s)
+  const txnRef = (params.paymentId || params.orderId || '').trim();
+  const safeOrderFilter = encodeURIComponent(params.orderId);
+  const safeTxnFilter = encodeURIComponent(txnRef);
+
+  const lecturerSalesLookup = await supabaseRestFetch(
+    env,
+    `lecturer_sales?or=(order_id.eq.${safeOrderFilter},cart_batch_id.eq.${safeOrderFilter},transaction_id.eq.${safeOrderFilter}${txnRef ? `,transaction_id.eq.${safeTxnFilter}` : ''})&order=purchased_at.desc`
+  );
+  const matchedLecturerSales = Array.isArray(lecturerSalesLookup.data)
+    ? (lecturerSalesLookup.data as Array<Record<string, unknown>>)
+    : [];
+
+  if (matchedLecturerSales.length > 0 || params.packageTier === 'lecturer_course') {
+    if (matchedLecturerSales.length > 0) {
+      const pendingRows = matchedLecturerSales.filter(
+        (r) => String(r.status || '').toLowerCase() !== 'approved'
+      );
+      if (params.paymentId && pendingRows.length > 0) {
+        for (const r of pendingRows) {
+          if (r.id) {
+            await supabaseRestFetch(env, `lecturer_sales?id=eq.${encodeURIComponent(String(r.id))}`, {
+              method: 'PATCH',
+              body: JSON.stringify({
+                transaction_id: params.paymentId,
+                payment_method: 'payhere',
+              }),
+            }).catch(() => {});
+          }
+        }
+      }
+      const first = matchedLecturerSales[0];
+      const allApproved = matchedLecturerSales.every(
+        (r) => String(r.status || '').toLowerCase() === 'approved'
+      );
+      const totalGross = matchedLecturerSales.reduce(
+        (sum, r) => sum + Number(r.gross_amount ?? 0),
+        0
+      );
+      return {
+        ok: true,
+        alreadyApproved: allApproved,
+        orderId: String(first.cart_batch_id || first.order_id || params.orderId),
+        transactionId: String(params.paymentId || first.transaction_id || txnRef),
+        studentName: (first.student_name as string) || params.fullName || null,
+        whatsapp: (first.student_whatsapp as string) || params.whatsapp || null,
+        email: (first.student_email as string) || params.email || null,
+        packageTier: 'lecturer_course',
+        amount: totalGross > 0 ? totalGross : params.amount ?? null,
+        validUntil: allApproved ? (first.access_expires_at as string) || 'active' : null,
+        paidAt: (first.approved_at as string) || (first.purchased_at as string) || null,
+      };
+    }
+    return {
+      ok: true,
+      alreadyApproved: false,
+      orderId: params.orderId,
+      transactionId: txnRef,
+      studentName: params.fullName || null,
+      whatsapp: params.whatsapp || null,
+      email: params.email || null,
+      packageTier: 'lecturer_course',
+      amount: params.amount ?? null,
+    };
+  }
+
   const rpcRes = await callSupabaseRpc(env, 'record_pending_payhere_order', {
     p_order_id: params.orderId,
     p_payment_id: params.paymentId || null,
@@ -305,10 +371,6 @@ async function recordPendingPayHereOrderInDb(
   }
 
   // Safe REST fallback when migration hasn't added record_pending_payhere_order yet
-  const txnRef = (params.paymentId || params.orderId || '').trim();
-  const safeOrderFilter = encodeURIComponent(params.orderId);
-  const safeTxnFilter = encodeURIComponent(txnRef);
-
   const existingRes = await supabaseRestFetch(
     env,
     `payment_orders?or=(id.eq.${safeOrderFilter},transaction_id.eq.${safeTxnFilter},transaction_id.eq.${safeOrderFilter})&order=submitted_at.desc&limit=1`
@@ -742,7 +804,8 @@ export async function processPayHereNotification(
       whatsapp: payload.customer_phone || null,
       email: payload.customer_email || null,
       packageTier:
-        payload.custom_2 && ['silver', 'gold', 'premium', 'video_course'].includes(payload.custom_2)
+        payload.custom_2 &&
+        ['silver', 'gold', 'premium', 'video_course', 'lecturer_course'].includes(payload.custom_2)
           ? payload.custom_2
           : null,
       amount: Number.isFinite(parsedAmount) ? parsedAmount : null,
@@ -1048,7 +1111,8 @@ export async function verifyPayHerePaymentAndActivate(
     nic: nic || null,
     city: city || null,
     packageTier:
-      packageTier && ['silver', 'gold', 'premium', 'video_course'].includes(packageTier)
+      packageTier &&
+      ['silver', 'gold', 'premium', 'video_course', 'lecturer_course'].includes(packageTier)
         ? packageTier
         : null,
     amount,
@@ -1282,19 +1346,74 @@ export async function createPayHereCheckoutSession(
   const domainAuthorized =
     envMode === 'sandbox' || allowedHosts.has(currentHost) || (isWwwMismatch && Boolean(wwwMerchantSecret));
 
-  if (!['silver', 'gold', 'premium', 'video_course'].includes(packageTier) || !whatsapp) {
+  if (
+    !['silver', 'gold', 'premium', 'video_course', 'lecturer_course'].includes(packageTier) ||
+    !whatsapp
+  ) {
     return {
       status: 400,
       body: { ok: false, error: 'packageTier සහ whatsapp අනිවාර්ය වේ.' },
     };
   }
 
-  const authoritativeBaseAmount = await resolveAuthoritativePackagePrice(
-    env,
-    packageTier,
-    whatsapp,
-    studentUserId
-  );
+  const isPromoSupportedTier = ['silver', 'gold', 'premium'].includes(packageTier);
+  if (promoCode && !isPromoSupportedTier) {
+    return {
+      status: 400,
+      body: {
+        ok: false,
+        error: 'Promo Code වලංගු වන්නේ Silver, Gold සහ Premium පැකේජ සඳහා පමණි.',
+      },
+    };
+  }
+
+  let authoritativeBaseAmount = 0;
+  let lecturerItemsSummary = '';
+
+  if (packageTier === 'lecturer_course') {
+    const requestedOrderId = str('orderId');
+    if (!requestedOrderId) {
+      return {
+        status: 400,
+        body: { ok: false, error: 'Lecturer course checkout requires orderId.' },
+      };
+    }
+    const lecRes = await supabaseRestFetch(
+      env,
+      `lecturer_sales?or=(order_id.eq.${encodeURIComponent(requestedOrderId)},cart_batch_id.eq.${encodeURIComponent(requestedOrderId)})`
+    );
+    const lecRows = Array.isArray(lecRes.data)
+      ? (lecRes.data as Array<Record<string, unknown>>)
+      : [];
+    if (lecRows.length > 0) {
+      authoritativeBaseAmount = lecRows.reduce(
+        (sum, row) => sum + Math.max(0, Number(row.gross_amount ?? 0)),
+        0
+      );
+      lecturerItemsSummary = lecRows
+        .map((row) =>
+          String(row.lesson_title || row.module_title || row.course_title || 'Video Course')
+        )
+        .slice(0, 3)
+        .join(', ');
+      if (lecRows.length > 3) {
+        lecturerItemsSummary += ` +${lecRows.length - 3} more`;
+      }
+    } else {
+      const clientFallbackAmt = Number(rawBody.amount ?? 0);
+      if (Number.isFinite(clientFallbackAmt) && clientFallbackAmt > 0) {
+        authoritativeBaseAmount = clientFallbackAmt;
+      }
+      lecturerItemsSummary = sanitizeCheckoutField(str('itemLabel'), 'Lecturer Video Course', 90);
+    }
+  } else {
+    authoritativeBaseAmount = await resolveAuthoritativePackagePrice(
+      env,
+      packageTier,
+      whatsapp,
+      studentUserId
+    );
+  }
 
   let finalAmount = authoritativeBaseAmount;
   let originalAmount = authoritativeBaseAmount;
@@ -1302,7 +1421,7 @@ export async function createPayHereCheckoutSession(
   let publisherId: string | null = null;
   let verifiedPromoCode: string | null = null;
 
-  if (promoCode) {
+  if (promoCode && isPromoSupportedTier) {
     const promoRes = await callSupabaseRpc(env, 'validate_promo_code_for_checkout', {
       p_promo_code: promoCode,
       p_package_tier: packageTier,
@@ -1393,7 +1512,10 @@ export async function createPayHereCheckoutSession(
     silver: 'EPS Sri Lanka - Silver Package',
     gold: 'EPS Sri Lanka - Gold Package',
     premium: 'EPS Sri Lanka - Premium Package',
-    video_course: 'EPS Sri Lanka - 60-Lesson Video Package',
+    video_course: 'EPS Sri Lanka - Complete Video Course Package',
+    lecturer_course: lecturerItemsSummary
+      ? `EPS Sri Lanka Video - ${lecturerItemsSummary}`
+      : 'EPS Sri Lanka - Lecturer Video Course',
   };
   const itemsDescription = sanitizeCheckoutField(
     verifiedPromoCode

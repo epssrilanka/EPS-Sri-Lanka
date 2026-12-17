@@ -1,24 +1,42 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { sanitizeMobileAuthInput, sanitizeMobilePasswordInput } from '../utils/persistentSession';
+import { getSeasonalSchedule } from '../utils/seasonalTheme';
+import { SeasonalGreetingBanner, SeasonalSkyBackdrop } from './SeasonalDecorations';
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  BookOpen,
-  CheckCircle2,
+  Check,
   Eye,
   EyeOff,
   GraduationCap,
+  IdCard,
+  KeyRound,
   Loader2,
+  Lock,
   LogIn,
-  ShieldCheck,
+  Mail,
+  MessageCircle,
+  Phone,
+  User,
   UserPlus,
 } from 'lucide-react';
 
 interface AuthPageProps {
   mode: 'login' | 'register';
 }
+
+const REMEMBER_LOGIN_ID_KEY = 'eps_remembered_login_id';
+
+const handleButtonPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+  const rect = e.currentTarget.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const x = ((e.clientX - rect.left) / rect.width) * 100;
+  const y = ((e.clientY - rect.top) / rect.height) * 100;
+  e.currentTarget.style.setProperty('--mx', `${x.toFixed(1)}%`);
+  e.currentTarget.style.setProperty('--my', `${y.toFixed(1)}%`);
+};
 
 export const AuthPage: React.FC<AuthPageProps> = ({ mode }) => {
   const {
@@ -28,10 +46,14 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode }) => {
     setSelectedCheckoutPackage,
   } = useApp();
 
+  const { heroLoginSeason } = useMemo(() => getSeasonalSchedule(), []);
+
   // Login state
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
+  const [showForgotPanel, setShowForgotPanel] = useState(false);
 
   // Register state
   const [name, setName] = useState('');
@@ -42,8 +64,21 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    try {
+      const savedId = window.localStorage.getItem(REMEMBER_LOGIN_ID_KEY);
+      if (savedId) {
+        setIdentifier(savedId);
+        setRememberMe(true);
+      }
+    } catch {
+      // Ignore storage access restriction
+    }
+  }, []);
+
   const handleSwitchMode = (target: 'login' | 'register') => {
     setErrorMsg(null);
+    setShowForgotPanel(false);
     setActiveView(target);
   };
 
@@ -62,6 +97,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode }) => {
     setIsSubmitting(false);
 
     if (res.success) {
+      try {
+        if (rememberMe) {
+          window.localStorage.setItem(REMEMBER_LOGIN_ID_KEY, cleanId);
+        } else {
+          window.localStorage.removeItem(REMEMBER_LOGIN_ID_KEY);
+        }
+      } catch {
+        // Ignore storage error
+      }
       setIdentifier('');
       setPassword('');
       setErrorMsg(null);
@@ -105,349 +149,368 @@ export const AuthPage: React.FC<AuthPageProps> = ({ mode }) => {
   const isLogin = mode === 'login';
 
   return (
-    <section className="min-h-[calc(100vh-80px)] bg-slate-50 py-6 sm:py-10 pb-[max(2.5rem,env(safe-area-inset-bottom))]">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
-        {/* Top Navigation Strip */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <section
+      className="relative overflow-hidden min-h-[calc(100vh-80px)] flex flex-col justify-center py-8 sm:py-12 pb-[max(4.5rem,env(safe-area-inset-bottom))]"
+      style={{
+        background:
+          'radial-gradient(ellipse 80% 70% at 50% 18%, #102475 0%, #061044 48%, #02051E 100%)',
+      }}
+    >
+      {/* Subtle radial glow behind card + optional seasonal winter overlay */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[540px] h-[540px] rounded-full bg-blue-600/15 blur-[110px]"
+      />
+      <SeasonalSkyBackdrop phase={heroLoginSeason} variant="auth" />
+
+      <div className="relative z-10 w-full max-w-[460px] mx-auto px-4 sm:px-5 space-y-5">
+        {/* Compact Top Back & Packages Navigation */}
+        <div className="flex items-center justify-between gap-3">
           <button
             type="button"
+            onPointerMove={handleButtonPointerMove}
             onClick={() => setActiveView('home')}
-            className="min-h-[44px] sm:min-h-0 py-2 px-3.5 rounded-xl bg-white border border-slate-200 hover:border-[#092B63] text-xs font-bold text-[#092B63] inline-flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            className="auth-mouse-btn auth-outline-btn min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-xs font-semibold text-slate-200 inline-flex items-center gap-2 cursor-pointer whitespace-nowrap backdrop-blur-sm"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-3.5 h-3.5 auth-btn-icon text-blue-300" />
             <span>මුල් පිටුවට ආපසු</span>
           </button>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveView('packages')}
-              className="min-h-[44px] sm:min-h-0 py-2 px-4 rounded-xl bg-white border border-slate-200 hover:border-[#092B63] text-xs font-bold text-[#092B63] inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <span>පැකේජ බලන්න</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onPointerMove={handleButtonPointerMove}
+            onClick={() => setActiveView('packages')}
+            className="auth-mouse-btn auth-outline-btn min-h-[40px] px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/15 text-xs font-semibold text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap backdrop-blur-sm"
+          >
+            <span>පැකේජ බලන්න</span>
+            <ArrowRight className="w-3.5 h-3.5 auth-btn-icon text-blue-300" />
+          </button>
         </div>
 
-        {/* Dedicated 2-Column Auth Page Surface */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-          {/* Left Context & Features Panel */}
-          <div className="lg:col-span-5 bg-gradient-to-br from-[#061A40] via-[#092B63] to-[#123E87] text-white rounded-3xl p-6 sm:p-8 flex flex-col justify-between gap-6 shadow-sm">
-            <div className="space-y-4">
-              <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-                EPS Sri Lanka · Student Portal
-              </div>
-              <h1 className="text-2xl sm:text-3xl font-black tracking-tight leading-snug">
-                {isLogin
-                  ? 'ඔබගේ ශිෂ්‍ය ගිණුමට පිවිසෙන්න'
-                  : 'නව ශිෂ්‍ය ගිණුමක් සාදන්න'}
-              </h1>
-              <p className="text-xs sm:text-sm text-blue-100 leading-relaxed">
-                {isLogin
-                  ? 'UBT Online Exams, ප්‍රශ්න 2,000+ බැංකුව, ශබ්ද පැකේජ සහ ඔබගේ අධ්‍යයන ප්‍රගතිය වෙත පිවිසීමට Username සහ Password ඇතුළත් කරන්න.'
-                  : 'නොමිලේ ගිණුමක් සාදා මුල සිට කොරියානු පාඩම්, UBT ආදර්ශ විභාග සහ නිල EPS-TOPIK ඉගෙනුම් සම්පත් ආරම්භ කරන්න.'}
-              </p>
+        {/* Optional Seasonal Strip */}
+        {heroLoginSeason !== 'normal' && (
+          <SeasonalGreetingBanner phase={heroLoginSeason} compact />
+        )}
 
-              <ul className="space-y-2.5 pt-2 text-xs text-blue-50">
-                <li className="flex items-start gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <span>මුල සිට කොරියානු පාඩම් සහ පැවරුම් කට්ටල</span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <GraduationCap className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <span>සැබෑ UBT Online විභාග සහ සිංහල විවරණ</span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <BookOpen className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <span>නිල පෙළපොත්, Audio Pack සහ ඩික්ෂනරිය</span>
-                </li>
-                <li className="flex items-start gap-2.5">
-                  <ShieldCheck className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <span>ඔබගේ ප්‍රගතිය සුරක්ෂිතව ගිණුම තුළ සුරැකේ</span>
-                </li>
-              </ul>
+        {/* Centered Dark Glass Auth Card */}
+        <div className="auth-card-enter bg-[#111726]/95 backdrop-blur-xl rounded-2xl border border-white/[0.09] shadow-[0_24px_70px_rgba(0,0,0,0.68)] p-6 sm:p-9 space-y-6">
+          {/* Card Header with Golden Cap */}
+          <div className="text-center space-y-2.5">
+            <div className="w-12 h-12 rounded-2xl bg-amber-400/10 border border-amber-400/20 flex items-center justify-center mx-auto shadow-[0_6px_20px_rgba(251,191,36,0.2)]">
+              <GraduationCap className="w-7 h-7 text-amber-400" strokeWidth={2.2} />
             </div>
+            <div className="space-y-1">
+              <h1 className="text-2xl sm:text-[28px] font-black text-white tracking-tight">
+                {showForgotPanel
+                  ? 'Reset Password'
+                  : isLogin
+                  ? 'Welcome Back'
+                  : 'Create Account'}
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-400 font-medium">
+                {showForgotPanel
+                  ? 'EPS Sri Lanka · Password Recovery'
+                  : isLogin
+                  ? 'EPS Sri Lanka · Korean Student Login'
+                  : 'නව ශිෂ්‍ය ගිණුමක් සාදන්න · Free Registration'}
+              </p>
+            </div>
+          </div>
 
-            <div className="pt-4 border-t border-white/15 space-y-2">
-              <div className="text-xs text-blue-100 font-medium">
-                {isLogin
-                  ? 'තවමත් EPS Sri Lanka ගිණුමක් නොමැතිද?'
-                  : 'දැනටමත් ලියාපදිංචි ගිණුමක් තිබේද?'}
+          {errorMsg && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs font-semibold flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {showForgotPanel ? (
+            <div className="space-y-4">
+              <div className="rounded-xl bg-[#1B2232]/90 border border-white/10 p-4 space-y-2 text-xs sm:text-[13px] text-slate-300 leading-relaxed">
+                <div className="flex items-center gap-2 font-bold text-amber-300">
+                  <KeyRound className="w-4 h-4 shrink-0" />
+                  <span>ඔබගේ Password එක අමතක වූවාද?</span>
+                </div>
+                <p>
+                  නව සිසුන්ගේ ආරම්භක Password එක ලෙස ඔබ ලියාපදිංචි වූ WhatsApp අංකය භාවිතා වේ. ඔබට පිවිසීමට නොහැකි නම් පහත Support පිටුව හරහා Admin වෙත දැනුම් දී නව Password එකක් ලබාගත හැක.
+                </p>
               </div>
+
               <button
                 type="button"
-                onClick={() => handleSwitchMode(isLogin ? 'register' : 'login')}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#061A40] text-xs font-black inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                onPointerMove={handleButtonPointerMove}
+                onClick={() => setActiveView('support')}
+                className="auth-mouse-btn auth-primary-gradient-btn w-full min-h-[48px] py-3 px-5 rounded-xl text-sm font-bold text-white flex items-center justify-center gap-2 cursor-pointer"
               >
-                {isLogin ? (
+                <MessageCircle className="w-4 h-4 auth-btn-icon" />
+                <span>Support පිටුව වෙත යන්න</span>
+              </button>
+
+              <button
+                type="button"
+                onPointerMove={handleButtonPointerMove}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setShowForgotPanel(false);
+                }}
+                className="auth-mouse-btn auth-outline-btn w-full min-h-[46px] py-2.5 px-5 rounded-xl text-sm font-bold text-slate-200 bg-white/[0.03] hover:bg-white/[0.08] border border-white/15 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 auth-btn-icon" />
+                <span>Back to Sign In</span>
+              </button>
+            </div>
+          ) : isLogin ? (
+            <form onSubmit={handleLoginSubmit} noValidate className="space-y-4">
+              {/* Username Input */}
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="page-login-identifier"
+                  name="username"
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  aria-label="Username"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="Username"
+                  className="auth-dark-input w-full min-h-[48px] pl-10 pr-4 py-3 rounded-xl border border-white/10 hover:border-white/20 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 text-sm placeholder:text-slate-400 transition-colors"
+                />
+              </div>
+
+              {/* Password Input */}
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="page-login-password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  required
+                  aria-label="Password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password"
+                  className="auth-dark-input w-full min-h-[48px] pl-10 pr-11 py-3 rounded-xl border border-white/10 hover:border-white/20 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 text-sm placeholder:text-slate-400 transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+                  tabIndex={-1}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+
+              {/* Remember me & Forgot Password row */}
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-xs sm:text-[13px]">
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={rememberMe}
+                  onClick={() => setRememberMe((prev) => !prev)}
+                  className="inline-flex items-center gap-2 text-slate-300 hover:text-white cursor-pointer select-none bg-transparent py-1"
+                >
+                  <span
+                    className={`w-4 h-4 rounded-[5px] border flex items-center justify-center transition-colors ${
+                      rememberMe
+                        ? 'bg-blue-600 border-blue-500 text-white'
+                        : 'bg-[#1B2232] border-white/25 text-transparent hover:border-blue-400/70'
+                    }`}
+                  >
+                    <Check className="w-3 h-3 stroke-[3]" />
+                  </span>
+                  <span>Remember me</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setShowForgotPanel(true);
+                  }}
+                  className="font-semibold text-[#3B82F6] hover:text-blue-400 transition-colors cursor-pointer"
+                >
+                  Forgot Password?
+                </button>
+              </div>
+
+              {/* Primary Sign In Button (Blue-to-Crimson Gradient with Pointer Spotlight) */}
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                onPointerMove={handleButtonPointerMove}
+                className="auth-mouse-btn auth-primary-gradient-btn w-full min-h-[48px] py-3 px-5 rounded-xl text-sm font-bold text-white disabled:opacity-60 flex items-center justify-center gap-2.5 cursor-pointer mt-2"
+              >
+                {isSubmitting ? (
                   <>
-                    <UserPlus className="w-4 h-4" />
-                    <span>නව ගිණුමක් සාදන්න (Register)</span>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>පරීක්ෂා කරමින්...</span>
                   </>
                 ) : (
                   <>
-                    <LogIn className="w-4 h-4" />
-                    <span>ගිණුමට පිවිසෙන්න (Login)</span>
+                    <LogIn className="w-4 h-4 auth-btn-icon" />
+                    <span>Sign In</span>
                   </>
                 )}
               </button>
-            </div>
-          </div>
 
-          {/* Right Form Card */}
-          <div className="lg:col-span-7 bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden flex flex-col justify-between">
-            <div>
-              {/* Mode Switch Tabs */}
-              <div className="flex border-b border-slate-200 text-xs sm:text-sm font-extrabold">
+              {/* Divider */}
+              <div className="flex items-center gap-3 pt-2">
+                <div className="h-px flex-1 bg-white/10" />
+                <span className="text-xs text-slate-400 font-medium whitespace-nowrap">
+                  New to our platform?
+                </span>
+                <div className="h-px flex-1 bg-white/10" />
+              </div>
+
+              {/* Secondary Create Account Button */}
+              <button
+                type="button"
+                onPointerMove={handleButtonPointerMove}
+                onClick={() => handleSwitchMode('register')}
+                className="auth-mouse-btn auth-outline-btn w-full min-h-[48px] py-3 px-5 rounded-xl text-sm font-bold text-white bg-white/[0.03] hover:bg-white/[0.08] border border-white/15 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4 auth-btn-icon text-slate-200" />
+                <span>Create Account</span>
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleRegisterSubmit} noValidate className="space-y-4">
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="page-reg-name"
+                  name="name"
+                  type="text"
+                  autoComplete="name"
+                  required
+                  aria-label="Full Name"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="සම්පූර්ණ නම (Full Name) *"
+                  className="auth-dark-input w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 text-sm placeholder:text-slate-400 transition-colors"
+                />
+              </div>
+
+              <div className="relative">
+                <IdCard className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="page-reg-nic"
+                  name="username"
+                  type="text"
+                  autoComplete="username"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  required
+                  aria-label="NIC Number (Username)"
+                  value={nic}
+                  onChange={(e) => setNic(e.target.value)}
+                  placeholder="NIC අංකය (Username) *"
+                  className="auth-dark-input w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 text-sm placeholder:text-slate-400 transition-colors"
+                />
+              </div>
+
+              <div className="relative">
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="page-reg-whatsapp"
+                  name="tel"
+                  type="tel"
+                  autoComplete="tel"
+                  inputMode="tel"
+                  required
+                  aria-label="WhatsApp Number (Password)"
+                  value={whatsapp}
+                  onChange={(e) => setWhatsapp(e.target.value)}
+                  placeholder="WhatsApp අංකය (Password) *"
+                  className="auth-dark-input w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 text-sm placeholder:text-slate-400 transition-colors"
+                />
+              </div>
+
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="page-reg-email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  inputMode="email"
+                  aria-label="Email Address (Optional)"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Email ලිපිනය (විකල්ප)"
+                  className="auth-dark-input w-full min-h-[46px] pl-10 pr-4 py-2.5 rounded-xl border border-white/10 hover:border-white/20 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/25 text-sm placeholder:text-slate-400 transition-colors"
+                />
+              </div>
+
+              <div className="bg-amber-500/10 border border-amber-400/25 p-3.5 rounded-xl text-xs text-amber-100/90 leading-relaxed space-y-2">
+                <p>
+                  ලියාපදිංචි වූ පසු Admin විසින් ගිණුම සක්‍රිය කළ විට අධ්‍යයන පහසුකම් විවෘත වේ. Silver, Gold හෝ Premium පැකේජ කෙලින්ම මිලදී ගත හැක.
+                </p>
                 <button
                   type="button"
-                  onClick={() => handleSwitchMode('login')}
-                  className={`flex-1 py-4 text-center transition-colors cursor-pointer flex items-center justify-center gap-2 ${
-                    isLogin
-                      ? 'border-b-2 border-[#092B63] text-[#092B63] bg-blue-50/70'
-                      : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                  }`}
+                  onPointerMove={handleButtonPointerMove}
+                  onClick={() => {
+                    setSelectedCheckoutPackage('premium');
+                    setActiveView('checkout');
+                  }}
+                  className="auth-mouse-btn auth-outline-btn min-h-[36px] text-xs font-bold text-amber-200 bg-amber-400/15 hover:bg-amber-400/25 px-3 py-1.5 rounded-lg border border-amber-300/30 inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  <LogIn className="w-4 h-4" />
-                  <span>Login (ඇතුළු වන්න)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSwitchMode('register')}
-                  className={`flex-1 py-4 text-center transition-colors cursor-pointer flex items-center justify-center gap-2 ${
-                    !isLogin
-                      ? 'border-b-2 border-[#092B63] text-[#092B63] bg-blue-50/70'
-                      : 'bg-white text-slate-600 hover:text-slate-900 hover:bg-slate-50'
-                  }`}
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>Register (ලියාපදිංචි වන්න)</span>
+                  <span>පැකේජ මිලදී ගැනීම් පිටුවට</span>
+                  <ArrowRight className="w-3.5 h-3.5 auth-btn-icon" />
                 </button>
               </div>
 
-              {errorMsg && (
-                <div className="mx-5 sm:mx-8 mt-5 p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
-                  <span>{errorMsg}</span>
-                </div>
-              )}
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                onPointerMove={handleButtonPointerMove}
+                className="auth-mouse-btn auth-primary-gradient-btn w-full min-h-[48px] py-3 px-5 rounded-xl text-sm font-bold text-white disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>සුරකිමින් පවතී...</span>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-4 h-4 auth-btn-icon" />
+                    <span>Create Free Account</span>
+                  </>
+                )}
+              </button>
 
-              {isLogin ? (
-                <form onSubmit={handleLoginSubmit} noValidate className="p-5 sm:p-8 space-y-5">
-                  <div className="space-y-4 text-xs sm:text-sm">
-                    <div>
-                      <label
-                        htmlFor="page-login-identifier"
-                        className="block font-bold text-slate-800 mb-1.5"
-                      >
-                        Username *
-                      </label>
-                      <input
-                        id="page-login-identifier"
-                        name="username"
-                        type="text"
-                        autoComplete="username"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        required
-                        value={identifier}
-                        onChange={(e) => setIdentifier(e.target.value)}
-                        placeholder="Username ඇතුළත් කරන්න"
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                      />
-                    </div>
+              <div className="flex items-center gap-3 pt-1">
+                <div className="h-px flex-1 bg-white/10" />
+                <span className="text-xs text-slate-400 font-medium whitespace-nowrap">
+                  දැනටමත් ගිණුමක් තිබේද?
+                </span>
+                <div className="h-px flex-1 bg-white/10" />
+              </div>
 
-                    <div>
-                      <label
-                        htmlFor="page-login-password"
-                        className="block font-bold text-slate-800 mb-1.5"
-                      >
-                        Password *
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="page-login-password"
-                          name="password"
-                          type={showPassword ? 'text' : 'password'}
-                          autoComplete="current-password"
-                          autoCapitalize="none"
-                          autoCorrect="off"
-                          spellCheck={false}
-                          required
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder="Password ඇතුළත් කරන්න"
-                          className="w-full min-h-[44px] px-4 py-2.5 pr-11 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword(!showPassword)}
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 bg-transparent text-slate-600 hover:text-slate-900 p-1.5 cursor-pointer"
-                          tabIndex={-1}
-                        >
-                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full min-h-[48px] py-3 px-5 rounded-xl text-sm font-extrabold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 shadow-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>පරීක්ෂා කරමින්...</span>
-                      </>
-                    ) : (
-                      <>
-                        <LogIn className="w-4 h-4" />
-                        <span>Login වන්න</span>
-                      </>
-                    )}
-                  </button>
-
-                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                    <span>නව සිසුවෙක්ද?</span>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchMode('register')}
-                      className="font-extrabold text-[#092B63] hover:underline cursor-pointer"
-                    >
-                      නොමිලේ Register වන්න →
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <form onSubmit={handleRegisterSubmit} noValidate className="p-5 sm:p-8 space-y-5">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs sm:text-sm">
-                    <div className="sm:col-span-2">
-                      <label htmlFor="page-reg-name" className="block font-bold text-slate-800 mb-1.5">
-                        සම්පූර්ණ නම *
-                      </label>
-                      <input
-                        id="page-reg-name"
-                        name="name"
-                        type="text"
-                        autoComplete="name"
-                        required
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        placeholder="ඔබගේ නම"
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor="page-reg-nic" className="block font-bold text-slate-800 mb-1.5">
-                        NIC අංකය (Username) *
-                      </label>
-                      <input
-                        id="page-reg-nic"
-                        name="username"
-                        type="text"
-                        autoComplete="username"
-                        autoCapitalize="characters"
-                        spellCheck={false}
-                        required
-                        value={nic}
-                        onChange={(e) => setNic(e.target.value)}
-                        placeholder="199812345678 / 981234567V"
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor="page-reg-whatsapp" className="block font-bold text-slate-800 mb-1.5">
-                        WhatsApp අංකය (Password) *
-                      </label>
-                      <input
-                        id="page-reg-whatsapp"
-                        name="tel"
-                        type="tel"
-                        autoComplete="tel"
-                        inputMode="tel"
-                        required
-                        value={whatsapp}
-                        onChange={(e) => setWhatsapp(e.target.value)}
-                        placeholder="07XXXXXXXX"
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label htmlFor="page-reg-email" className="block font-bold text-slate-800 mb-1.5">
-                        Email ලිපිනය (විකල්ප)
-                      </label>
-                      <input
-                        id="page-reg-email"
-                        name="email"
-                        type="email"
-                        autoComplete="email"
-                        inputMode="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="name@gmail.com"
-                        className="w-full min-h-[44px] px-4 py-2.5 rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="bg-amber-50 border border-amber-200 p-4 rounded-2xl text-xs text-amber-950 leading-relaxed space-y-2">
-                    <div className="font-extrabold">Admin අනුමැතිය හා පැකේජ සක්‍රිය කිරීම:</div>
-                    <p>
-                      ලියාපදිංචි වූ පසු Admin විසින් ඔබගේ ගිණුම සක්‍රිය කළ විට අධ්‍යයන පහසුකම් විවෘත වේ. Silver, Gold හෝ Premium පැකේජයක් මිලදී ගැනීමට කෙලින්ම ගෙවීම් පිටුවට පිවිසිය හැක.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedCheckoutPackage('premium');
-                        setActiveView('checkout');
-                      }}
-                      className="min-h-[38px] text-xs font-extrabold text-white bg-[#092B63] px-3.5 py-2 rounded-xl hover:bg-[#164B9B] inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <span>පැකේජ මිලදී ගැනීම් පිටුවට</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full min-h-[48px] py-3 px-5 rounded-xl text-sm font-extrabold text-white bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-60 shadow-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-                  >
-                    {isSubmitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>සුරකිමින් පවතී...</span>
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="w-4 h-4" />
-                        <span>Free ගිණුම සාදන්න</span>
-                      </>
-                    )}
-                  </button>
-
-                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                    <span>දැනටමත් ගිණුමක් තිබේද?</span>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchMode('login')}
-                      className="font-extrabold text-[#092B63] hover:underline cursor-pointer"
-                    >
-                      Login පිටුවට යන්න →
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </div>
+              <button
+                type="button"
+                onPointerMove={handleButtonPointerMove}
+                onClick={() => handleSwitchMode('login')}
+                className="auth-mouse-btn auth-outline-btn w-full min-h-[46px] py-2.5 px-5 rounded-xl text-sm font-bold text-white bg-white/[0.03] hover:bg-white/[0.08] border border-white/15 flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <LogIn className="w-4 h-4 auth-btn-icon text-slate-200" />
+                <span>Sign In</span>
+              </button>
+            </form>
+          )}
         </div>
       </div>
     </section>

@@ -1807,13 +1807,13 @@ export const VideoPackageSection: React.FC = () => {
           <div className="space-y-1.5">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 text-[#092B63] text-[11px] font-black">
               <Video className="w-3.5 h-3.5" />
-              <span>පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (Life Time)</span>
+              <span>සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)</span>
             </div>
             <h3 className="text-lg font-black text-slate-900">
-              EPS-TOPIK පෙළපොත් 1 &amp; 2 පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව
+              EPS-TOPIK පෙළපොත් 1 &amp; 2 සම්පූර්ණ වීඩියෝ පාඨමාලාව
             </h3>
             <p className="text-xs text-slate-600 max-w-2xl">
-              පාඩම් 60 Life Time වීඩියෝ පැකේජය මිලදී ගැනීමට හෝ ඔබගේ ගිණුමෙන් නැරඹීමට කරුණාකර ගිණුමට පිවිසෙන්න (Login) හෝ පැකේජයක් තෝරාගන්න.
+              Life Time සම්පූර්ණ වීඩියෝ පාඨමාලාව මිලදී ගැනීමට හෝ ඔබගේ ගිණුමෙන් නැරඹීමට කරුණාකර ගිණුමට පිවිසෙන්න (Login) හෝ පැකේජයක් තෝරාගන්න.
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5 shrink-0">
@@ -1888,7 +1888,7 @@ export const VideoPackageSection: React.FC = () => {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-black text-slate-900">
-                පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලා (Video Categories)
+                සම්පූර්ණ වීඩියෝ පාඨමාලා (Video Categories)
               </h2>
               {hasVideoPackageAccess ? (
                 <span className="px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-black flex items-center gap-1">
@@ -1906,7 +1906,7 @@ export const VideoPackageSection: React.FC = () => {
                 ? selectedPackage
                   ? `${selectedPackage.title} — තම්නේල් මත ක්ලික් කර වීඩියෝ නරඹන්න.`
                   : 'ඔබට අවශ්‍ය වීඩියෝ කැටගරිය මත ටච් කර අදාළ පාඩම් වීඩියෝ ලැයිස්තුව විවෘත කරගන්න.'
-                : 'Silver, Gold සහ Premium පැකේජ හිමි සිසුන් ඇතුළු සියලුම සිසුන් පාඩම් 60 වීඩියෝ පැකේජය වෙනම මුදල් ගෙවා (Life Time) ලබා ගත යුතුය.'}
+                : 'Silver, Gold සහ Premium පැකේජ හිමි සිසුන් ඇතුළු සියලුම සිසුන් සම්පූර්ණ වීඩියෝ පාඨමාලාව වෙනම මුදල් ගෙවා (Life Time) ලබා ගත යුතුය.'}
             </p>
           </div>
         </div>
@@ -1932,10 +1932,10 @@ export const VideoPackageSection: React.FC = () => {
                 <span>වෙනම මිලදී ගත යුතු Life Time වීඩියෝ පැකේජය</span>
               </div>
               <h3 className="text-xl sm:text-2xl font-black text-slate-900">
-                පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව — ඔබට රු. {studentVideoPrice.toLocaleString()} පමණයි!
+                සම්පූර්ණ වීඩියෝ පාඨමාලාව — ඔබට රු. {studentVideoPrice.toLocaleString()} පමණයි!
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                ඔබ දැනට <strong className="uppercase text-[#092B63]">{studentTier}</strong> පැකේජයේ සිටින බැවින් ඔබට මෙම සම්පූර්ණ පාඩම් 60 වීඩියෝ පැකේජය ජීවිත කාලයටම (<strong>Life Time</strong>) විවෘත කර ගැනීම සඳහා ගෙවිය යුත්තේ{' '}
+                ඔබ දැනට <strong className="uppercase text-[#092B63]">{studentTier}</strong> පැකේජයේ සිටින බැවින් ඔබට මෙම සම්පූර්ණ වීඩියෝ පාඨමාලාව ජීවිත කාලයටම (<strong>Life Time</strong>) විවෘත කර ගැනීම සඳහා ගෙවිය යුත්තේ{' '}
                 <strong className="text-[#092B63]">රු. {studentVideoPrice.toLocaleString()}</strong> ක් පමණි.
                 (Silver, Gold හෝ Premium පැකේජ හිමි සිසුන්ද මෙම පැකේජය වෙනම ලබා ගත යුතුය.)
               </p>
@@ -1985,7 +1985,7 @@ export const VideoPackageSection: React.FC = () => {
                     >
                       රු. {item.price.toLocaleString()}
                     </div>
-                    <div className="text-[10px] text-slate-500">Life Time (පාඩම් 60)</div>
+                    <div className="text-[10px] text-slate-500">Life Time Access</div>
                   </div>
                 );
               })}
@@ -1997,7 +1997,7 @@ export const VideoPackageSection: React.FC = () => {
               <div className="flex items-center gap-2.5 text-xs text-amber-900 font-bold">
                 <Clock className="w-5 h-5 text-amber-600 shrink-0" />
                 <span>
-                  ඔබගේ පාඩම් 60 වීඩියෝ පැකේජ ගෙවීම් ස්ලිප්පත Admin පරීක්ෂාවේ පවතී (Pending Verification). අනුමත වූ සැණින් සියලුම වීඩියෝ 60 ස්වයංක්‍රියව විවෘත වේ.
+                  ඔබගේ සම්පූර්ණ වීඩියෝ පාඨමාලා ගෙවීම් ස්ලිප්පත Admin පරීක්ෂාවේ පවතී (Pending Verification). අනුමත වූ සැණින් සියලුම වීඩියෝ ස්වයංක්‍රියව විවෘත වේ.
                 </span>
               </div>
             </div>
@@ -2019,7 +2019,7 @@ export const VideoPackageSection: React.FC = () => {
               >
                 <Video className="w-4 h-4 text-amber-300 shrink-0" />
                 <span>
-                  පාඩම් 60 වීඩියෝ පැකේජය ලබාගන්න (රු. {studentVideoPrice.toLocaleString()} · Life Time)
+                  සම්පූර්ණ වීඩියෝ පාඨමාලාව ලබාගන්න (රු. {studentVideoPrice.toLocaleString()} · Life Time)
                 </span>
               </button>
             </div>

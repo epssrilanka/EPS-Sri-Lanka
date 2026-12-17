@@ -115,31 +115,29 @@ export const PackagePurchaseModal: React.FC = () => {
       setIsPreparingPayHere(false);
       setPayhereCheckoutError('');
       setPaymentMethod(defaultVisibleMethod);
+      const promoEligible =
+        selectedCheckoutPackage === 'silver' ||
+        selectedCheckoutPackage === 'gold' ||
+        selectedCheckoutPackage === 'premium';
+      if (!promoEligible) {
+        setAppliedPromo(null);
+        setPromoCodeInput('');
+        setPromoError('');
+      }
       try {
-        const qp = new URLSearchParams(window.location.search).get('promo');
+        const qp = promoEligible ? new URLSearchParams(window.location.search).get('promo') : null;
         const cleanedCode = qp ? qp.trim().toUpperCase() : '';
-        if (cleanedCode) {
+        if (cleanedCode && promoEligible) {
           setPromoCodeInput(cleanedCode);
           if (!appliedPromo?.valid || appliedPromo.promoCode !== cleanedCode) {
-            let basePrice = 1500;
-            if (selectedCheckoutPackage === 'video_course') {
-              basePrice =
-                currentUser?.role === 'student'
-                  ? VIDEO_COURSE_PRICES[currentUser?.packageTier || 'free']
-                  : VIDEO_COURSE_PRICES.free;
-            } else {
-              const found = packages.find((p) => p.tier === selectedCheckoutPackage);
-              if (found) {
-                basePrice = found.discountedPrice;
-              } else {
-                basePrice =
-                  selectedCheckoutPackage === 'silver'
-                    ? 1500
-                    : selectedCheckoutPackage === 'gold'
-                    ? 4500
-                    : 6000;
-              }
-            }
+            const found = packages.find((p) => p.tier === selectedCheckoutPackage);
+            const basePrice = found
+              ? found.discountedPrice
+              : selectedCheckoutPackage === 'silver'
+              ? 1500
+              : selectedCheckoutPackage === 'gold'
+              ? 4500
+              : 6000;
             setIsApplyingPromo(true);
             setPromoError('');
             void validatePromoCode(cleanedCode, selectedCheckoutPackage, basePrice).then((res) => {
@@ -170,14 +168,14 @@ export const PackagePurchaseModal: React.FC = () => {
         ? VIDEO_COURSE_PRICES[studentCurrentTier]
         : VIDEO_COURSE_PRICES.free;
       return {
-        name: 'පාඩම් 60 වීඩියෝ පැකේජය',
+        name: 'සම්පූර්ණ වීඩියෝ පාඨමාලාව',
         badge: 'Life Time Video Course',
-        subtitle: 'මුල සිට අගට EPS-TOPIK විභාග විෂය නිර්දේශය ආවරණය කරන සම්පූර්ණ පාඩම් 60 වීඩියෝ මාලාව.',
+        subtitle: 'මුල සිට අගට EPS-TOPIK විභාග විෂය නිර්දේශය ආවරණය කරන සම්පූර්ණ වීඩියෝ පාඨමාලා මාලාව.',
         price,
         regularPrice: VIDEO_COURSE_PRICES.free,
         duration: 'ජීවිත කාලයටම (Life Time)',
         features: [
-          'සම්පූර්ණ පාඩම් 60 HD වීඩියෝ දේශන',
+          'සම්පූර්ණ HD වීඩියෝ දේශන මාලාව',
           'ව්‍යාකරණ (Grammar) සහ වචන මාලාව සරල සිංහලෙන්',
           'දැනට පවතින පැකේජය එලෙසම තබා Life Time ප්‍රවේශය',
           'ජංගම දුරකථන සහ පරිගණක ඕනෑම උපාංගයකින් නැරඹිය හැක',
@@ -289,7 +287,13 @@ export const PackagePurchaseModal: React.FC = () => {
   const studentCurrentPkgInfo = getPkgInfo(studentCurrentTier);
 
   const originalPrice = currentPkgInfo.price;
-  const hasActivePromo = Boolean(appliedPromo?.valid && appliedPromo.promoCode);
+  const isPromoEligiblePackage =
+    selectedCheckoutPackage === 'silver' ||
+    selectedCheckoutPackage === 'gold' ||
+    selectedCheckoutPackage === 'premium';
+  const hasActivePromo = Boolean(
+    isPromoEligiblePackage && appliedPromo?.valid && appliedPromo.promoCode
+  );
   const discountAmount = hasActivePromo ? Number(appliedPromo?.discountAmount ?? 0) : 0;
   const finalPayablePrice = hasActivePromo
     ? Math.max(0, Number(appliedPromo?.finalAmount ?? originalPrice))
@@ -298,6 +302,11 @@ export const PackagePurchaseModal: React.FC = () => {
   const handleApplyPromoCode = async (overrideCode?: string, targetTier?: CheckoutPackageSelection) => {
     const code = (overrideCode ?? promoCodeInput).trim().toUpperCase();
     const pkgTier = targetTier ?? selectedCheckoutPackage;
+    if (pkgTier !== 'silver' && pkgTier !== 'gold' && pkgTier !== 'premium') {
+      setAppliedPromo(null);
+      setPromoError('Promo Code වලංගු වන්නේ Silver, Gold සහ Premium පැකේජ සඳහා පමණි.');
+      return;
+    }
     const basePrice = packagePrices[pkgTier].price;
     if (!code) {
       setPromoError('කරුණාකර Promo Code එක ඇතුළත් කරන්න.');
@@ -329,6 +338,12 @@ export const PackagePurchaseModal: React.FC = () => {
   const handlePackageSwitch = (tier: CheckoutPackageSelection) => {
     setSelectedCheckoutPackage(tier);
     setPayhereCheckoutError('');
+    if (tier !== 'silver' && tier !== 'gold' && tier !== 'premium') {
+      setAppliedPromo(null);
+      setPromoCodeInput('');
+      setPromoError('');
+      return;
+    }
     if (appliedPromo?.valid && appliedPromo.promoCode) {
       void handleApplyPromoCode(appliedPromo.promoCode, tier);
     }
@@ -641,7 +656,7 @@ export const PackagePurchaseModal: React.FC = () => {
 
     let effectivePromo = hasActivePromo ? appliedPromo : null;
     const typedPromo = promoCodeInput.trim().toUpperCase();
-    if (!effectivePromo && typedPromo) {
+    if (!effectivePromo && typedPromo && isPromoEligiblePackage) {
       const checkRes = await validatePromoCode(typedPromo, selectedCheckoutPackage, originalPrice);
       if (!checkRes.valid) {
         setIsSubmitting(false);
@@ -805,7 +820,7 @@ export const PackagePurchaseModal: React.FC = () => {
               <div className="flex items-center justify-between gap-1">
                 <span className={`text-xs font-black capitalize flex items-center gap-1 ${isSelected ? theme.titleColor : 'text-slate-800'}`}>
                   {isVideoTier && <Film className="w-3.5 h-3.5 text-rose-600 shrink-0" />}
-                  <span>{isVideoTier ? '60 Videos' : tier}</span>
+                  <span>{isVideoTier ? 'Video Course' : tier}</span>
                 </span>
                 {isSelected ? (
                   <CheckCircle2 className={`w-4 h-4 shrink-0 ${theme.checkColor}`} />
@@ -972,54 +987,60 @@ export const PackagePurchaseModal: React.FC = () => {
         )}
       </div>
 
-      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5 text-xs">
-        {hasActivePromo ? (
-          <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="font-black text-emerald-900 text-xs flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>Promo Code: {appliedPromo?.promoCode} සක්‍රියයි!</span>
+      {!isPromoEligiblePackage ? (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-900 font-semibold">
+          Promo Code වලංගු වන්නේ <strong>Silver, Gold සහ Premium</strong> පැකේජ ලබා ගැනීමේදී පමණි.
+        </div>
+      ) : (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2.5 text-xs">
+          {hasActivePromo ? (
+            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-black text-emerald-900 text-xs flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>Promo Code: {appliedPromo?.promoCode} සක්‍රියයි!</span>
+                </div>
+                <div className="text-[11px] text-emerald-800 mt-0.5 tabular-nums">
+                  මුල් මිල: <span className="line-through">රු. {originalPrice.toLocaleString()}</span> · වට්ටම:{' '}
+                  <strong>- රු. {discountAmount.toLocaleString()}</strong>
+                </div>
               </div>
-              <div className="text-[11px] text-emerald-800 mt-0.5 tabular-nums">
-                මුල් මිල: <span className="line-through">රු. {originalPrice.toLocaleString()}</span> · වට්ටම:{' '}
-                <strong>- රු. {discountAmount.toLocaleString()}</strong>
+              <div className="text-right">
+                <span className="text-[10px] font-bold text-emerald-700 block">අවසන් මුදල</span>
+                <span className="text-base font-black text-emerald-900 tabular-nums">
+                  රු. {finalPayablePrice.toLocaleString()}
+                </span>
               </div>
             </div>
-            <div className="text-right">
-              <span className="text-[10px] font-bold text-emerald-700 block">අවසන් මුදල</span>
-              <span className="text-base font-black text-emerald-900 tabular-nums">
-                රු. {finalPayablePrice.toLocaleString()}
-              </span>
+          ) : (
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={promoCodeInput}
+                onChange={(e) => {
+                  setPromoCodeInput(e.target.value.toUpperCase());
+                  if (promoError) setPromoError('');
+                }}
+                placeholder="උදා: KASUN10"
+                className="flex-1 min-h-[44px] px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white font-mono uppercase tracking-wider text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+              />
+              <button
+                type="button"
+                disabled={isApplyingPromo || !promoCodeInput.trim()}
+                onClick={() => void handleApplyPromoCode()}
+                className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+              >
+                {isApplyingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>යොදන්න (Apply)</span>
+              </button>
             </div>
-          </div>
-        ) : (
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={promoCodeInput}
-              onChange={(e) => {
-                setPromoCodeInput(e.target.value.toUpperCase());
-                if (promoError) setPromoError('');
-              }}
-              placeholder="උදා: KASUN10"
-              className="flex-1 min-h-[44px] px-3.5 py-2.5 rounded-lg border border-slate-300 bg-white font-mono uppercase tracking-wider text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
-            />
-            <button
-              type="button"
-              disabled={isApplyingPromo || !promoCodeInput.trim()}
-              onClick={() => void handleApplyPromoCode()}
-              className="min-h-[44px] px-5 py-2.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-colors"
-            >
-              {isApplyingPromo && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>යොදන්න (Apply)</span>
-            </button>
-          </div>
-        )}
+          )}
 
-        {promoError && (
-          <div className="text-[11px] font-bold text-rose-600">{promoError}</div>
-        )}
-      </div>
+          {promoError && (
+            <div className="text-[11px] font-bold text-rose-600">{promoError}</div>
+          )}
+        </div>
+      )}
     </div>
   );
 
@@ -1599,7 +1620,7 @@ export const PackagePurchaseModal: React.FC = () => {
               <h1 className="text-2xl font-black text-[#092B63]">
                 {isLoggedInStudent
                   ? selectedCheckoutPackage === 'video_course'
-                    ? 'පාඩම් 60 වීඩියෝ පැකේජ ඉල්ලීම සාර්ථකව ලැබුණි!'
+                    ? 'සම්පූර්ණ වීඩියෝ පාඨමාලා ඉල්ලීම සාර්ථකව ලැබුණි!'
                     : `${currentPkgInfo.name} Upgrade ඉල්ලීම සාර්ථකව ලැබුණි!`
                   : 'ඔබගේ ලියාපදිංචි විස්තර සහ ගෙවීම් ස්ලිප්පත සාර්ථකව ලැබුණි!'}
               </h1>

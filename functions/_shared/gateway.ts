@@ -634,6 +634,12 @@ function mapLecturerRowToClient(row: Record<string, unknown>): Record<string, un
     fullYearPackagePayhereCode:
       row.fullYearPackagePayhereCode ?? row.full_year_package_payhere_code ?? undefined,
     isActive: Boolean(isActive),
+    isPublished:
+      typeof row.isPublished === 'boolean'
+        ? row.isPublished
+        : typeof row.is_published === 'boolean'
+        ? row.is_published
+        : true,
     approvalStatus,
     createdAt: row.createdAt ?? row.created_at ?? new Date().toISOString(),
     updatedAt: row.updatedAt ?? row.updated_at ?? undefined,
@@ -678,6 +684,7 @@ function sanitizeLecturerPublicRow(row: Record<string, unknown>) {
     fullYearPackagePayhereUrl: row.full_year_package_payhere_url || undefined,
     fullYearPackagePayhereCode: row.full_year_package_payhere_code || undefined,
     isActive: Boolean(row.is_active),
+    isPublished: typeof row.is_published === 'boolean' ? row.is_published : undefined,
     approvalStatus: row.approval_status || 'approved',
     createdAt: row.created_at || new Date().toISOString(),
     updatedAt: row.updated_at || undefined,
@@ -871,6 +878,8 @@ interface StudentStudyProgressData {
   beginnerNewlyUnlockedChapterId?: string;
   beginnerNewlyUnlockedAt?: string;
   beginnerSeenUnlockChapterId?: string;
+  lecturerWatchedLessons?: Record<string, string>;
+  lecturerLessonPositions?: Record<string, number>;
 }
 
 function createEmptyStudyProgress(now: Date = new Date()): StudentStudyProgressData {
@@ -893,6 +902,8 @@ function createEmptyStudyProgress(now: Date = new Date()): StudentStudyProgressD
     beginnerCompletedChapters: {},
     beginnerChapterProgress: {},
     beginnerUnlockedCount: 1,
+    lecturerWatchedLessons: {},
+    lecturerLessonPositions: {},
   };
 }
 
@@ -1041,6 +1052,29 @@ function parseStudyProgress(raw: unknown, now: Date = new Date()): StudentStudyP
       /^chapter[1-5]$/.test(r.beginnerSeenUnlockChapterId)
         ? r.beginnerSeenUnlockChapterId
         : undefined,
+    lecturerWatchedLessons: (() => {
+      const out: Record<string, string> = {};
+      if (r.lecturerWatchedLessons && typeof r.lecturerWatchedLessons === 'object') {
+        for (const [k, v] of Object.entries(r.lecturerWatchedLessons as Record<string, unknown>)) {
+          if (k && typeof v === 'string' && !Number.isNaN(Date.parse(v))) {
+            out[k] = v;
+          }
+        }
+      }
+      return out;
+    })(),
+    lecturerLessonPositions: (() => {
+      const out: Record<string, number> = {};
+      if (r.lecturerLessonPositions && typeof r.lecturerLessonPositions === 'object') {
+        for (const [k, v] of Object.entries(r.lecturerLessonPositions as Record<string, unknown>)) {
+          const sec = Number(v);
+          if (k && Number.isFinite(sec) && sec >= 0) {
+            out[k] = Math.round(sec);
+          }
+        }
+      }
+      return out;
+    })(),
   };
 }
 
@@ -1785,6 +1819,7 @@ export async function handleGatewayBootstrap(
     reviewsRes,
     lecturersRes,
     lecturerCoursesRes,
+    lecturerModulesRes,
     lecturerLessonsRes,
     lecturerSettingsRes,
     selfStudentRes,
@@ -1796,6 +1831,8 @@ export async function handleGatewayBootstrap(
     lecturerSalesRes,
     lecturerWithdrawalsRes,
     lecturerNotifsRes,
+    lecturerLessonProgressRes,
+    lecturerCartRes,
   ] = await Promise.all([
     sbRest<Record<string, unknown>[]>(env, 'package_configs?select=*'),
     sbRest<Record<string, unknown>[]>(env, 'study_resources?select=*&order=created_at.desc'),
@@ -1818,6 +1855,7 @@ export async function handleGatewayBootstrap(
     sbRest<Record<string, unknown>[]>(env, 'student_reviews?select=*&order=date.desc'),
     sbRest<Record<string, unknown>[]>(env, 'lecturers?select=*&order=created_at.desc'),
     sbRest<Record<string, unknown>[]>(env, 'lecturer_courses?select=*&order=created_at.desc'),
+    sbRest<Record<string, unknown>[]>(env, 'lecturer_course_modules?select=*&order=module_number.asc').catch(() => ({ ok: false, data: [] })),
     sbRest<Record<string, unknown>[]>(env, 'lecturer_course_lessons?select=*&order=lesson_number.asc'),
     sbRest<Record<string, unknown>[]>(env, 'lecturer_payout_settings?select=*&id=eq.default&limit=1'),
     studentId ? sbRest<Record<string, unknown>[]>(env, `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`) : Promise.resolve(null),
@@ -1856,6 +1894,18 @@ export async function handleGatewayBootstrap(
           env,
           `lecturer_notifications?select=*&lecturer_id=eq.${encodeURIComponent(lecturerId)}&order=created_at.desc`
         )
+      : Promise.resolve(null),
+    studentId
+      ? sbRest<Record<string, unknown>[]>(
+          env,
+          `lecturer_lesson_progress?select=*&student_id=eq.${encodeURIComponent(studentId)}`
+        ).catch(() => ({ ok: false, data: [] }))
+      : Promise.resolve(null),
+    studentId
+      ? sbRest<Record<string, unknown>[]>(
+          env,
+          `lecturer_video_cart_items?select=*&student_id=eq.${encodeURIComponent(studentId)}&order=created_at.desc`
+        ).catch(() => ({ ok: false, data: [] }))
       : Promise.resolve(null),
   ]);
 
@@ -2016,6 +2066,7 @@ export async function handleGatewayBootstrap(
               fullYearPackagePayhereUrl: l.fullYearPackagePayhereUrl || undefined,
               fullYearPackagePayhereCode: l.fullYearPackagePayhereCode || undefined,
               isActive: Boolean(l.isActive),
+              isPublished: typeof l.isPublished === 'boolean' ? l.isPublished : undefined,
               approvalStatus: l.approvalStatus || 'approved',
               createdAt: l.createdAt,
             };
@@ -2208,7 +2259,16 @@ export async function handleGatewayBootstrap(
         reviews: scopedReviews,
         lecturers: scopedLecturers,
         lecturerCourses: lecturerCoursesRes.data || [],
+        lecturerModules: lecturerModulesRes?.ok && Array.isArray(lecturerModulesRes.data) ? lecturerModulesRes.data : [],
         lecturerLessons: lecturerLessonsRes.data || [],
+        lecturerLessonProgress:
+          lecturerLessonProgressRes?.ok && Array.isArray(lecturerLessonProgressRes.data)
+            ? lecturerLessonProgressRes.data
+            : [],
+        lecturerVideoCart:
+          lecturerCartRes?.ok && Array.isArray(lecturerCartRes.data)
+            ? lecturerCartRes.data
+            : [],
         lecturerPayoutSettings: Array.isArray(lecturerSettingsRes.data)
           ? lecturerSettingsRes.data[0] || null
           : null,
@@ -2740,6 +2800,19 @@ export async function handleGatewayAction(
 
     // -------------------- PUBLIC: CHECKOUT / PAYHERE / DICTIONARY / SUPPORT --------------------
     case 'validate_promo_code': {
+      const targetTier = String(payload.packageTier || '').toLowerCase();
+      if (!['silver', 'gold', 'premium'].includes(targetTier)) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            data: {
+              valid: false,
+              error: 'Promo Code වලංගු වන්නේ Silver, Gold සහ Premium පැකේජ සඳහා පමණි.',
+            },
+          },
+        };
+      }
       const res = await sbRpc(env, 'validate_promo_code_for_checkout', {
         p_promo_code: String(payload.code || '').trim().toUpperCase(),
         p_package_tier: payload.packageTier,
@@ -2835,6 +2908,16 @@ export async function handleGatewayAction(
         typeof payload.publisherId === 'string' ? payload.publisherId : undefined;
 
       if (verifiedPromoCode) {
+        const orderPkgTier = String(payload.packageTier || '').toLowerCase();
+        if (!['silver', 'gold', 'premium'].includes(orderPkgTier)) {
+          return {
+            status: 200,
+            body: {
+              ok: false,
+              error: 'Promo Code වලංගු වන්නේ Silver, Gold සහ Premium පැකේජ සඳහා පමණි.',
+            },
+          };
+        }
         const promoCheck = await sbRpc<{
           valid?: boolean;
           error?: string;
@@ -2944,7 +3027,7 @@ export async function handleGatewayAction(
           : packageTier;
         const fallbackMethod = isPayHereOrder ? 'qr' : paymentMethod;
         const noteTags: string[] = [];
-        if (isVideoOrder) noteTags.push('[VIDEO_COURSE_ADDON] 60-Lesson Lifetime Video Course');
+        if (isVideoOrder) noteTags.push('[VIDEO_COURSE_ADDON] Complete Lifetime Video Course');
         if (isPayHereOrder) noteTags.push('[PAYHERE_METHOD] PayHere Online Payment');
         if (verifiedPromoCode) noteTags.push(`[PROMO:${verifiedPromoCode}]`);
         if (verifiedOriginalAmount !== undefined) noteTags.push(`[ORIG:${verifiedOriginalAmount}]`);
@@ -3516,12 +3599,31 @@ export async function handleGatewayAction(
     }
 
     case 'submit_lecturer_course_order': {
-      const saleId = String(payload.saleId || `ls_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      // Mandatory student account enforcement: buyer must be logged in as a registered student or admin
+      if (!claims || (claims.role !== 'student' && claims.role !== 'admin')) {
+        return {
+          status: 401,
+          body: {
+            ok: false,
+            error:
+              'ගුරුවරුන්ගේ වීඩියෝ පැකේජ මිලදී ගැනීමට පෙර කරුණාකර ගිණුමට පිවිසෙන්න හෝ නව ගිණුමක් සාදන්න.',
+          },
+        };
+      }
+      const cartBatchId = typeof payload.cartBatchId === 'string' ? payload.cartBatchId.trim() : '';
+      const saleId = String(
+        cartBatchId || payload.saleId || `ls_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+      );
       let slipUrl = typeof payload.slipUrl === 'string' ? payload.slipUrl : undefined;
       if (typeof payload.slipDataUrl === 'string' && payload.slipDataUrl.startsWith('data:')) {
         const decoded = decodeBase64DataUrl(payload.slipDataUrl);
         if (decoded) {
-          const ext = decoded.contentType === 'image/png' ? 'png' : 'jpg';
+          const ext =
+            decoded.contentType === 'image/png'
+              ? 'png'
+              : decoded.contentType === 'application/pdf'
+              ? 'pdf'
+              : 'jpg';
           const up = await sbStorageUpload(
             env,
             'payment-slips',
@@ -3532,10 +3634,22 @@ export async function handleGatewayAction(
           if (up.ok && up.publicUrl) slipUrl = up.publicUrl;
         }
       }
-      if (payload.dbSaleRow && typeof payload.dbSaleRow === 'object') {
+
+      const rawRows: Record<string, unknown>[] = Array.isArray(payload.dbSaleRows)
+        ? (payload.dbSaleRows as Record<string, unknown>[])
+        : payload.dbSaleRow && typeof payload.dbSaleRow === 'object'
+        ? [payload.dbSaleRow as Record<string, unknown>]
+        : [];
+
+      for (const row of rawRows) {
+        if (!row || typeof row !== 'object') continue;
         const rawSale: Record<string, unknown> = {
-          ...(payload.dbSaleRow as Record<string, unknown>),
-          slip_url: slipUrl || null,
+          ...row,
+          student_user_id:
+            claims.role === 'student' && claims.userId
+              ? claims.userId
+              : row.student_user_id || null,
+          slip_url: slipUrl || row.slip_url || null,
         };
         const resSale = await sbRest(env, 'lecturer_sales', {
           method: 'POST',
@@ -3543,10 +3657,16 @@ export async function handleGatewayAction(
         });
         if (!resSale.ok) {
           const fallbackSale: Record<string, unknown> = { ...rawSale };
+          delete fallbackSale.cart_batch_id;
+          delete fallbackSale.module_id;
+          delete fallbackSale.module_title;
           delete fallbackSale.batch_year;
           delete fallbackSale.validity_days;
           delete fallbackSale.access_expires_at;
-          if (fallbackSale.purchase_scope === 'year_package') {
+          if (
+            fallbackSale.purchase_scope === 'year_package' ||
+            fallbackSale.purchase_scope === 'module_package'
+          ) {
             fallbackSale.purchase_scope = 'full_package';
           }
           await sbRest(env, 'lecturer_sales', {
@@ -3555,6 +3675,15 @@ export async function handleGatewayAction(
           }).catch(() => {});
         }
       }
+
+      if (payload.clearCart && claims.role === 'student' && claims.userId) {
+        await sbRest(
+          env,
+          `lecturer_video_cart_items?student_id=eq.${encodeURIComponent(claims.userId)}`,
+          { method: 'DELETE' }
+        ).catch(() => {});
+      }
+
       if (payload.fallbackStoreSnapshot) {
         await sbRest(env, 'notification_ads', {
           method: 'POST',
@@ -3573,6 +3702,41 @@ export async function handleGatewayAction(
         });
       }
       return { status: 200, body: { ok: true, slipUrl } };
+    }
+
+    case 'sync_video_cart': {
+      if (!claims || claims.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true, skipped: true } };
+      }
+      const studentId = claims.userId;
+      await sbRest(
+        env,
+        `lecturer_video_cart_items?student_id=eq.${encodeURIComponent(studentId)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+      const items = Array.isArray(payload.items) ? (payload.items as Record<string, unknown>[]) : [];
+      if (items.length > 0) {
+        const nowIso = new Date().toISOString();
+        const rows = items.slice(0, 50).map((it, idx) => ({
+          id: `lvc_${studentId}_${idx}_${Date.now().toString(36)}`,
+          student_id: studentId,
+          item_key: String(it.key || ''),
+          lecturer_id: String(it.lecturerId || ''),
+          course_id: it.courseId ? String(it.courseId) : null,
+          module_id: it.moduleId ? String(it.moduleId) : null,
+          lesson_id: it.lessonId ? String(it.lessonId) : null,
+          purchase_scope: String(it.scope || 'full_package'),
+          unit_price: Number(it.price ?? 0),
+          validity_days: Number(it.validityDays ?? -1),
+          created_at: String(it.addedAt || nowIso),
+          updated_at: nowIso,
+        }));
+        await sbRest(env, 'lecturer_video_cart_items', {
+          method: 'POST',
+          body: rows,
+        }).catch(() => {});
+      }
+      return { status: 200, body: { ok: true } };
     }
 
     case 'request_lecturer_withdrawal': {
@@ -4742,6 +4906,110 @@ export async function handleGatewayAction(
       return { status: 200, body: { ok: true, studyProgress: prog } };
     }
 
+    case 'save_lecturer_lesson_progress': {
+      const denied = requireStudentOrAdmin();
+      if (denied) return denied;
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true } };
+      }
+      const studentId = claims.userId;
+      const courseId = String(payload.courseId || '').trim();
+      const lessonId = String(payload.lessonId || '').trim();
+      if (!courseId || !lessonId) {
+        return { status: 400, body: { ok: false, error: 'Missing courseId or lessonId' } };
+      }
+
+      const watched = Boolean(payload.watched);
+      const watchedSeconds = Math.max(0, Number(payload.watchedSeconds ?? 0) || 0);
+      const durationSeconds = Math.max(0, Number(payload.durationSeconds ?? 0) || 0);
+      const lastPositionSeconds = Math.max(0, Number(payload.lastPositionSeconds ?? 0) || 0);
+      const nowIso = new Date().toISOString();
+
+      // 1) Upsert into dedicated lecturer_lesson_progress table
+      const progressRowId = `llp_${studentId}_${lessonId}`;
+      const existingProgressRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `lecturer_lesson_progress?select=*&student_id=eq.${encodeURIComponent(studentId)}&lesson_id=eq.${encodeURIComponent(lessonId)}&limit=1`
+      ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+      const existingRow = existingProgressRes.data?.[0];
+      const finalWatched = Boolean(watched || existingRow?.watched);
+      const completedAt =
+        (typeof existingRow?.completed_at === 'string' && existingRow.completed_at) ||
+        (finalWatched ? nowIso : null);
+
+      await sbRest(env, 'lecturer_lesson_progress', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: {
+          id: existingRow?.id ? String(existingRow.id) : progressRowId,
+          student_id: studentId,
+          course_id: courseId,
+          lesson_id: lessonId,
+          watched: finalWatched,
+          watched_seconds: Math.max(Number(existingRow?.watched_seconds ?? 0), watchedSeconds),
+          duration_seconds: Math.max(Number(existingRow?.duration_seconds ?? 0), durationSeconds),
+          last_position_seconds: lastPositionSeconds,
+          completed_at: completedAt,
+          updated_at: nowIso,
+        },
+      }).catch(() => {});
+
+      // 2) Also persist in students.study_progress fallback store so UI stays 100% synced even if table is migrated later
+      const stuRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
+      );
+      const rawStu = stuRes.data?.[0];
+      let updatedProg: StudentStudyProgressData | undefined;
+      if (rawStu) {
+        const stu = normalizeStudentRowForClient(rawStu);
+        const fallbackMap = stu.study_progress ? null : await loadStudentProgressMap(env);
+        const prog = parseStudyProgress(stu.study_progress || fallbackMap?.[studentId]);
+        if (!prog.lecturerWatchedLessons) prog.lecturerWatchedLessons = {};
+        if (!prog.lecturerLessonPositions) prog.lecturerLessonPositions = {};
+        if (finalWatched && !prog.lecturerWatchedLessons[lessonId]) {
+          prog.lecturerWatchedLessons[lessonId] = completedAt || nowIso;
+        }
+        prog.lecturerLessonPositions[lessonId] = Math.round(lastPositionSeconds);
+        let deltaMeta: { date: string; cycleKey: string } | null = null;
+        if (watched && !existingRow?.watched) {
+          deltaMeta = incrementDailyActivityLog(prog, 'books_audio_video', 1, 0);
+        }
+        await saveStudentProgressRecord(
+          env,
+          studentId,
+          prog,
+          deltaMeta
+            ? {
+                date: deltaMeta.date,
+                cycleKey: deltaMeta.cycleKey,
+                section: 'books_audio_video',
+                amount: 1,
+              }
+            : undefined
+        );
+        updatedProg = prog;
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          progress: {
+            lessonId,
+            courseId,
+            watched: finalWatched,
+            watchedSeconds,
+            durationSeconds,
+            lastPositionSeconds,
+            completedAt: completedAt || undefined,
+            updatedAt: nowIso,
+          },
+          studyProgress: updatedProg,
+        },
+      };
+    }
+
     case 'record_question_solved': {
       const denied = requireStudentOrAdmin();
       if (denied) return denied;
@@ -5463,6 +5731,183 @@ export async function handleGatewayAction(
       const effectivePayId = String(notifRow.payment_id || paymentId || orderId).trim();
       const effectiveSig = String(notifRow.md5sig || rawNotifPayload.md5sig || payload.md5sig || '').trim();
       const effectiveAmount = Number(notifRow.payhere_amount ?? payload.amount ?? 0);
+
+      // 1b. Check if this PayHere notification corresponds to Lecturer Course Sale(s)
+      const lecFilters = [
+        orderId ? `order_id.eq.${encodeURIComponent(orderId)}` : '',
+        orderId ? `cart_batch_id.eq.${encodeURIComponent(orderId)}` : '',
+        orderId ? `transaction_id.eq.${encodeURIComponent(orderId)}` : '',
+        effectivePayId ? `transaction_id.eq.${encodeURIComponent(effectivePayId)}` : '',
+      ]
+        .filter(Boolean)
+        .join(',');
+
+      const matchedLecRes = lecFilters
+        ? await sbRest<Record<string, unknown>[]>(
+            env,
+            `lecturer_sales?or=(${lecFilters})&order=purchased_at.desc`
+          ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }))
+        : { ok: false, data: [] as Record<string, unknown>[] };
+      const matchedLecRows = Array.isArray(matchedLecRes.data) ? matchedLecRes.data : [];
+
+      if (
+        matchedLecRows.length > 0 ||
+        String(notifRow.custom_2 || custom2 || '').toLowerCase() === 'lecturer_course'
+      ) {
+        if (matchedLecRows.length === 0) {
+          return {
+            status: 404,
+            body: {
+              ok: false,
+              error: 'මෙම PayHere ගෙවීමට අදාළ ගුරු වීඩියෝ ඇණවුම දත්ත ගබඩාවේ හමු නොවීය.',
+            },
+          };
+        }
+
+        const nowIso = new Date().toISOString();
+        const approvedSales: Record<string, unknown>[] = [];
+        let buyerStudentRow: Record<string, unknown> | undefined;
+
+        for (const sRow of matchedLecRows) {
+          const vDays = Number(sRow.validity_days ?? -1);
+          const purchasedAtStr = String(sRow.purchased_at || nowIso);
+          const purchasedMs = new Date(purchasedAtStr).getTime();
+          const safePurchasedMs = Number.isFinite(purchasedMs) ? purchasedMs : Date.now();
+          const expiresIso =
+            sRow.access_expires_at ||
+            (Number.isFinite(vDays) && vDays > 0
+              ? new Date(safePurchasedMs + Math.round(vDays) * 86400000).toISOString()
+              : null);
+
+          const salePatch: Record<string, unknown> = {
+            status: 'approved',
+            approved_at: sRow.approved_at || nowIso,
+            access_expires_at: expiresIso,
+            payment_method: 'payhere',
+            transaction_id: effectivePayId || sRow.transaction_id || orderId,
+          };
+
+          const updSaleRes = await sbRest<Record<string, unknown>[]>(
+            env,
+            `lecturer_sales?id=eq.${encodeURIComponent(String(sRow.id))}`,
+            {
+              method: 'PATCH',
+              prefer: 'return=representation',
+              body: salePatch,
+            }
+          );
+          const finalRow =
+            Array.isArray(updSaleRes.data) && updSaleRes.data[0]
+              ? updSaleRes.data[0]
+              : { ...sRow, ...salePatch };
+          approvedSales.push(finalRow);
+
+          if (String(sRow.status || '').toLowerCase() !== 'approved' && sRow.lecturer_id) {
+            const earning = Number(sRow.lecturer_earning_amount ?? 0);
+            const notifBody = {
+              id: `ln_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              lecturer_id: String(sRow.lecturer_id),
+              status_step: 'sale_credited',
+              title: 'PayHere Course Order Approved & Credited',
+              message: `Order for "${String(sRow.lesson_title || sRow.module_title || sRow.course_title || 'Video Course')}" by ${String(sRow.student_name || 'Student')} has been approved via PayHere Signature. Net LKR ${earning.toLocaleString('en-US', { minimumFractionDigits: 2 })} credited.`,
+              is_read: false,
+              created_at: nowIso,
+            };
+            await sbRest(env, 'lecturer_notifications', {
+              method: 'POST',
+              body: notifBody,
+            }).catch(() => {});
+          }
+
+          const stuId = String(sRow.student_user_id || '').trim();
+          if (stuId) {
+            const stuRes = await sbRest<Record<string, unknown>[]>(
+              env,
+              `students?select=*&id=eq.${encodeURIComponent(stuId)}&limit=1`
+            ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+            const stu = stuRes.data?.[0];
+            if (stu) {
+              if (stu.is_active !== true || stu.package_valid_until === 'pending') {
+                const stuPatch: Record<string, unknown> = {
+                  is_active: true,
+                  approval_status: 'approved',
+                  activated_at: stu.activated_at || nowIso,
+                };
+                if (stu.package_valid_until === 'pending') {
+                  stuPatch.package_valid_until = 'unlimited';
+                }
+                const updStu = await sbRest<Record<string, unknown>[]>(
+                  env,
+                  `students?id=eq.${encodeURIComponent(stuId)}`,
+                  {
+                    method: 'PATCH',
+                    prefer: 'return=representation',
+                    body: stuPatch,
+                  }
+                ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+                buyerStudentRow = updStu.data?.[0] || { ...stu, ...stuPatch };
+              } else {
+                buyerStudentRow = stu;
+              }
+            }
+          }
+        }
+
+        // Keep fallback snapshot in notification_ads synchronized if it exists
+        try {
+          const snapRes = await sbRest<Array<{ message?: string }>>(
+            env,
+            `notification_ads?id=eq.eps_lecturer_portal_store&select=message&limit=1`
+          );
+          const rawMsg = snapRes.data?.[0]?.message;
+          if (rawMsg) {
+            const parsedSnap = JSON.parse(rawMsg) as {
+              sales?: Array<Record<string, unknown>>;
+              [key: string]: unknown;
+            };
+            if (Array.isArray(parsedSnap.sales)) {
+              const updatedIds = new Map(approvedSales.map((r) => [String(r.id), r]));
+              parsedSnap.sales = parsedSnap.sales.map((s) => {
+                const match = updatedIds.get(String(s.id));
+                return match
+                  ? {
+                      ...s,
+                      status: 'approved',
+                      approvedAt: match.approved_at || nowIso,
+                      accessExpiresAt: match.access_expires_at ?? s.accessExpiresAt ?? null,
+                      transactionId: match.transaction_id || s.transactionId,
+                    }
+                  : s;
+              });
+              await sbRest(env, 'notification_ads', {
+                method: 'POST',
+                prefer: 'resolution=merge-duplicates',
+                body: {
+                  id: 'eps_lecturer_portal_store',
+                  title: 'EPS Lecturer Portal Store',
+                  message: JSON.stringify(parsedSnap),
+                  image_url: null,
+                  action_text: 'Lecturer Portal',
+                  action_url: '/lecturer',
+                  target_placement: 'all',
+                  type: 'info',
+                  is_active: false,
+                },
+              }).catch(() => {});
+            }
+          }
+        } catch {}
+
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            isLecturerCourseOrder: true,
+            approvedLecturerSales: approvedSales,
+            student: buyerStudentRow,
+          },
+        };
+      }
 
       // 2. Check existing payment_orders or hydrate from payhere_checkout_intents
       const orderFilters = [
@@ -6255,6 +6700,7 @@ export async function handleGatewayAction(
         if (!resLec.ok) {
           const legacyLec = { ...lecRow };
           for (const col of [
+            'is_published',
             'cover_banner_url',
             'qualification',
             'subject',
@@ -6274,6 +6720,12 @@ export async function handleGatewayAction(
             body: legacyLec,
           }).catch(() => {});
         }
+      } else if (op === 'toggle_lecturer_publish' && payload.id) {
+        const isPub = Boolean(payload.isPublished);
+        await sbRest(env, `lecturers?id=eq.${encodeURIComponent(String(payload.id))}`, {
+          method: 'PATCH',
+          body: { is_published: isPub },
+        }).catch(() => {});
       } else if (op === 'delete_lecturer' && payload.id) {
         await sbRest(env, `lecturers?id=eq.${encodeURIComponent(String(payload.id))}`, {
           method: 'DELETE',
@@ -6302,7 +6754,7 @@ export async function handleGatewayAction(
         });
         if (!resCourse.ok) {
           const legacyCourse = { ...cRow };
-          for (const col of ['course_type', 'batch_year', 'subject', 'validity_days']) {
+          for (const col of ['course_type', 'batch_year', 'subject', 'validity_days', 'is_free']) {
             delete legacyCourse[col];
           }
           await sbRest(env, 'lecturer_courses', {
@@ -6313,6 +6765,28 @@ export async function handleGatewayAction(
         }
         const cId = String(cRow.id || '');
         if (cId) {
+          await sbRest(env, `lecturer_course_modules?course_id=eq.${encodeURIComponent(cId)}`, {
+            method: 'DELETE',
+          }).catch(() => {});
+          if (Array.isArray(payload.moduleRows) && payload.moduleRows.length > 0) {
+            const rawMods = payload.moduleRows as Array<Record<string, unknown>>;
+            const resMods = await sbRest(env, 'lecturer_course_modules', {
+              method: 'POST',
+              body: rawMods,
+            });
+            if (!resMods.ok) {
+              const legacyMods = rawMods.map((mr) => {
+                const clone = { ...mr };
+                delete clone.is_free;
+                return clone;
+              });
+              await sbRest(env, 'lecturer_course_modules', {
+                method: 'POST',
+                body: legacyMods,
+              }).catch(() => {});
+            }
+          }
+
           await sbRest(env, `lecturer_course_lessons?course_id=eq.${encodeURIComponent(cId)}`, {
             method: 'DELETE',
           }).catch(() => {});
@@ -6325,6 +6799,7 @@ export async function handleGatewayAction(
             if (!resLessons.ok) {
               const legacyLessons = rawLessons.map((lr) => {
                 const clone = { ...lr };
+                delete clone.module_id;
                 delete clone.lesson_type;
                 delete clone.validity_days;
                 return clone;
@@ -6365,6 +6840,38 @@ export async function handleGatewayAction(
             method: 'PATCH',
             body: legacyPatch,
           }).catch(() => {});
+        }
+
+        // If approved, also activate any pending newly registered buyer student account so they can immediately watch
+        if (sPatch.status === 'approved') {
+          let targetStuId = typeof payload.studentUserId === 'string' ? payload.studentUserId.trim() : '';
+          if (!targetStuId) {
+            const saleRowRes = await sbRest<Record<string, unknown>[]>(
+              env,
+              `lecturer_sales?select=student_user_id&id=eq.${encodeURIComponent(String(payload.saleId))}&limit=1`
+            ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+            targetStuId = String(saleRowRes.data?.[0]?.student_user_id || '').trim();
+          }
+          if (targetStuId) {
+            const stuCheck = await sbRest<Record<string, unknown>[]>(
+              env,
+              `students?select=id,is_active,package_valid_until&id=eq.${encodeURIComponent(targetStuId)}&limit=1`
+            ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+            const stuRow = stuCheck.data?.[0];
+            if (stuRow && (stuRow.is_active !== true || stuRow.package_valid_until === 'pending')) {
+              const stuPatch: Record<string, unknown> = {
+                is_active: true,
+                approval_status: 'approved',
+              };
+              if (stuRow.package_valid_until === 'pending') {
+                stuPatch.package_valid_until = 'unlimited';
+              }
+              await sbRest(env, `students?id=eq.${encodeURIComponent(targetStuId)}`, {
+                method: 'PATCH',
+                body: stuPatch,
+              }).catch(() => {});
+            }
+          }
         }
       }
 

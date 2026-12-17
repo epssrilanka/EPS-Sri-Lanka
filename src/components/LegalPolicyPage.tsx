@@ -127,7 +127,9 @@ export const LegalPolicyPage: React.FC<LegalPolicyPageProps> = ({ policyKey }) =
                     ? 'පබ්ලිෂර් පුවරුවට ආපසු'
                     : 'Back to Publisher Portal'
                   : isLecturerPolicy
-                  ? 'Back to Lecturer Registration'
+                  ? language === 'si'
+                    ? 'කථිකාචාර්ය ලියාපදිංචියට ආපසු'
+                    : 'Back to Lecturer Registration'
                   : language === 'si'
                   ? currentUser?.role === 'student'
                     ? 'Dashboard වෙත ආපසු'

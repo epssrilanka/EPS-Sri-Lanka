@@ -150,7 +150,7 @@ export function extractYouTubeVideoId(rawUrl: string | undefined | null): string
 export function getSafeYouTubeEmbedUrl(rawUrl: string | undefined | null): string | null {
   const id = extractYouTubeVideoId(rawUrl);
   if (id) {
-    return `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1`;
+    return `https://www.youtube-nocookie.com/embed/${id}?rel=0&modestbranding=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&cc_load_policy=0`;
   }
   return null;
 }
@@ -263,7 +263,7 @@ export function getSaleExpiryStatus(
   const resolvedExpiresIso =
     sale.accessExpiresAt ||
     (Number.isFinite(vDays) && vDays > 0
-      ? computeExpiryDateIso(sale.approvedAt || sale.purchasedAt, vDays)
+      ? computeExpiryDateIso(sale.purchasedAt || sale.approvedAt, vDays)
       : null);
 
   if (!resolvedExpiresIso) {
@@ -279,3 +279,107 @@ export function getSaleExpiryStatus(
   const daysRemaining = Math.max(1, Math.ceil((expMs - nowMs) / 86400000));
   return { isActive: true, isExpired: false, daysRemaining, expiresAtIso: resolvedExpiresIso };
 }
+
+export interface RemainingCountdownParts {
+  isExpired: boolean;
+  isLifetime: boolean;
+  months: number;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  formattedSinhala: string;
+  formattedCompact: string;
+}
+
+export function getRemainingCountdownParts(
+  expiresAtIso: string | null | undefined,
+  nowMs: number = Date.now()
+): RemainingCountdownParts {
+  if (!expiresAtIso) {
+    return {
+      isExpired: false,
+      isLifetime: true,
+      months: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+      formattedSinhala: 'සදහටම වලංගුයි (Lifetime)',
+      formattedCompact: 'Lifetime',
+    };
+  }
+  const expMs = new Date(expiresAtIso).getTime();
+  if (!Number.isFinite(expMs)) {
+    return {
+      isExpired: false,
+      isLifetime: true,
+      months: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+      formattedSinhala: 'සදහටම වලංගුයි (Lifetime)',
+      formattedCompact: 'Lifetime',
+    };
+  }
+  if (expMs <= nowMs) {
+    return {
+      isExpired: true,
+      isLifetime: false,
+      months: 0,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+      formattedSinhala: 'කාලසීමාව අවසන් (Expired)',
+      formattedCompact: '00:00:00',
+    };
+  }
+
+  let cursor = new Date(nowMs);
+  let months = 0;
+  for (let i = 0; i < 120; i += 1) {
+    const next = new Date(cursor.getTime());
+    next.setMonth(next.getMonth() + 1);
+    if (next.getTime() <= expMs) {
+      months += 1;
+      cursor = next;
+    } else {
+      break;
+    }
+  }
+
+  const diffMs = Math.max(0, expMs - cursor.getTime());
+  const totalSec = Math.floor(diffMs / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const remAfterDays = totalSec % 86400;
+  const hours = Math.floor(remAfterDays / 3600);
+  const minutes = Math.floor((remAfterDays % 3600) / 60);
+  const seconds = remAfterDays % 60;
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hms = `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+  const segmentsSi: string[] = [];
+  if (months > 0) segmentsSi.push(`මාස ${months}`);
+  if (days > 0 || months > 0) segmentsSi.push(`දින ${days}`);
+  segmentsSi.push(hms);
+
+  const segmentsCompact: string[] = [];
+  if (months > 0) segmentsCompact.push(`${months}m`);
+  if (days > 0 || months > 0) segmentsCompact.push(`${days}d`);
+  segmentsCompact.push(hms);
+
+  return {
+    isExpired: false,
+    isLifetime: false,
+    months,
+    days,
+    hours,
+    minutes,
+    seconds,
+    formattedSinhala: segmentsSi.join(' · '),
+    formattedCompact: segmentsCompact.join(' '),
+  };
+}
+

@@ -448,7 +448,7 @@ export const StudentDashboard: React.FC = () => {
       id: 'videos',
       label: 'ගුරුවරුන් සහ වීඩියෝ',
       englishLabel: 'Teachers & Video Courses',
-      description: 'ප්‍රවීණ ගුරුවරුන්ගේ වීඩියෝ පාඨමාලා සහ පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය',
+      description: 'ප්‍රවීණ ගුරුවරුන්ගේ වීඩියෝ පාඨමාලා සහ සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය',
       group: 'resources',
     },
     {
@@ -1072,7 +1072,7 @@ export const StudentDashboard: React.FC = () => {
                   onNavigateCategory={(cat) => handleSelectCategory(cat)}
                 />
 
-                {/* 60-Lesson Paid Lifetime Video Course Card (Visible to ALL Students) */}
+                {/* Complete Paid Lifetime Video Course Card (Visible to ALL Students) */}
                 <div className="bg-[#092B63] bg-gradient-to-br from-[#092B63] via-[#0F397D] to-[#164B9B] text-white rounded-2xl p-4 sm:p-6 shadow-md border border-blue-900/40">
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                     <div className="space-y-2.5 flex-1">
@@ -1091,10 +1091,10 @@ export const StudentDashboard: React.FC = () => {
                       </div>
 
                       <h2 className="text-lg sm:text-xl font-black text-white">
-                        පාඩම් 60 සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)
+                        සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)
                       </h2>
                       <p className="text-xs sm:text-sm text-blue-100 leading-relaxed max-w-2xl">
-                        EPS-TOPIK නිල පෙළපොත් 1 සහ 2 හි පාඩම් 60ම සරල සිංහලෙන්. Silver, Gold සහ Premium පැකේජ ලබාගත් සිසුන්ද මෙම වීඩියෝ පැකේජය වෙනම මුදල් ගෙවා Life Time ලබාගත යුතුය.
+                        EPS-TOPIK නිල පෙළපොත් 1 සහ 2 හි සියලුම පාඩම් සරල සිංහලෙන්. Silver, Gold සහ Premium පැකේජ ලබාගත් සිසුන්ද මෙම වීඩියෝ පාඨමාලාව වෙනම මුදල් ගෙවා Life Time ලබාගත යුතුය.
                       </p>
 
                       {/* 4-Tier Price Comparison Strip */}
@@ -1145,7 +1145,7 @@ export const StudentDashboard: React.FC = () => {
                           className="w-full sm:w-auto px-5 py-3 rounded-xl text-xs font-black text-slate-900 bg-emerald-400 hover:bg-emerald-300 transition-colors flex items-center justify-center gap-2 cursor-pointer"
                         >
                           <Video className="w-4 h-4" />
-                          <span>වීඩියෝ පාඩම් 60 නරඹන්න →</span>
+                          <span>වීඩියෝ පාඨමාලා නරඹන්න →</span>
                         </button>
                       ) : hasPendingVideoOrder ? (
                         <button
@@ -1318,7 +1318,7 @@ export const StudentDashboard: React.FC = () => {
                       </div>
                       <div>
                         <div className="text-sm font-extrabold text-slate-900 group-hover:text-indigo-700 transition-colors">
-                          පාඩම් 60 වීඩියෝ පාඨමාලාව
+                          සම්පූර්ණ වීඩියෝ පාඨමාලාව
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
                           {hasVideoPackageAccess
@@ -1892,7 +1892,7 @@ export const StudentDashboard: React.FC = () => {
                       <div className="mt-2 inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-lg border bg-indigo-50 border-indigo-200 text-indigo-900">
                         <Film className="w-3.5 h-3.5 text-indigo-700" />
                         <span>
-                          පාඩම් 60 වීඩියෝ පැකේජය:{' '}
+                          සම්පූර්ණ වීඩියෝ පාඨමාලාව:{' '}
                           {hasVideoPackageAccess
                             ? 'Lifetime Active ✓'
                             : hasPendingVideoOrder
@@ -2070,7 +2070,7 @@ export const StudentDashboard: React.FC = () => {
                       })}
                   </div>
 
-                  {/* Separate Paid Add-on: 60-Lesson Video Package */}
+                  {/* Separate Paid Add-on: Complete Video Course Package */}
                   <div className="mt-4 rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -2078,7 +2078,7 @@ export const StudentDashboard: React.FC = () => {
                           Life Time Video Add-on
                         </span>
                         <span className="text-[11px] font-bold text-indigo-900">
-                          පාඩම් 60 සම්පූර්ණ වීඩියෝ පැකේජය (වෙනම මිලදී ගත යුතුය)
+                          සම්පූර්ණ වීඩියෝ පාඨමාලාව (වෙනම මිලදී ගත යුතුය)
                         </span>
                       </div>
                       <h4 className="text-base font-black text-slate-900">
@@ -2108,7 +2108,7 @@ export const StudentDashboard: React.FC = () => {
                         }}
                         className="w-full lg:w-auto px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold bg-[#092B63] hover:bg-[#164B9B] text-white transition-colors sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
                       >
-                        පාඩම් 60 වීඩියෝ පැකේජය ගන්න →
+                        සම්පූර්ණ වීඩියෝ පාඨමාලාව ගන්න →
                       </button>
                     )}
                   </div>
@@ -2142,7 +2142,7 @@ export const StudentDashboard: React.FC = () => {
                             <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
                               <span className="uppercase">
                                 {ord.packageTier === 'video_course'
-                                  ? 'පාඩම් 60 වීඩියෝ පැකේජය (Life Time)'
+                                  ? 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)'
                                   : `${ord.packageTier} පැකේජය`}
                               </span>
                               <span className="text-slate-500">·</span>

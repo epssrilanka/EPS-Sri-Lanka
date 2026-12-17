@@ -3,6 +3,7 @@ import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useApp } from '../context/AppContext';
 import {
   LecturerApprovalStatus,
+  LecturerCourseModule,
   LecturerCoursePackage,
   LecturerCourseType,
   LecturerLessonItem,
@@ -27,6 +28,9 @@ import {
   CreditCard,
   Edit,
   Eye,
+  EyeOff,
+  FolderPlus,
+  Globe,
   GraduationCap,
   Link2,
   Plus,
@@ -68,7 +72,10 @@ export const AdminLecturerSection: React.FC = () => {
     lecturerSales,
     lecturerWithdrawals,
     lecturerPayoutSettings,
+    payhereNotifications,
+    acceptPayHereWebhookSignature,
     saveAdminLecturer,
+    toggleAdminLecturerPublish,
     acceptRejectLecturer,
     deleteAdminLecturer,
     saveAdminLecturerCourse,
@@ -77,11 +84,16 @@ export const AdminLecturerSection: React.FC = () => {
     advanceAdminLecturerWithdrawal,
     approveLecturerSaleOrder,
     rejectLecturerSaleOrder,
+    setActiveView,
   } = useApp();
 
   const [subTab, setSubTab] = useState<'lecturers' | 'courses' | 'orders_withdrawals' | 'fees'>('lecturers');
   const [slipPreview, setSlipPreview] = useState<string | null>(null);
   const [copiedInviteLink, setCopiedInviteLink] = useState(false);
+  const [copiedPromoLink, setCopiedPromoLink] = useState(false);
+  const [copiedPromoMessage, setCopiedPromoMessage] = useState(false);
+  const [promoTargetPhone, setPromoTargetPhone] = useState('');
+  const [promoMsgDraft, setPromoMsgDraft] = useState<string | null>(null);
 
   // Lecturer Modal State
   const [lecModalOpen, setLecModalOpen] = useState(false);
@@ -107,6 +119,7 @@ export const AdminLecturerSection: React.FC = () => {
   const [lecYearPackValidity, setLecYearPackValidity] = useState<number>(-1);
   const [lecYearPackPayhere, setLecYearPackPayhere] = useState('');
   const [lecActive, setLecActive] = useState(true);
+  const [lecPublished, setLecPublished] = useState(true);
   const [lecApproval, setLecApproval] = useState<LecturerApprovalStatus>('approved');
   const [lecError, setLecError] = useState('');
 
@@ -122,11 +135,13 @@ export const AdminLecturerSection: React.FC = () => {
   const [cBatchYear, setCBatchYear] = useState('2026');
   const [cSubject, setCSubject] = useState('EPS-TOPIK Korean');
   const [cPrice, setCPrice] = useState(4500);
+  const [cIsFree, setCIsFree] = useState(false);
   const [cValidityDays, setCValidityDays] = useState<number>(30);
   const [cPlaylistUrl, setCPlaylistUrl] = useState('');
   const [cPayhereInput, setCPayhereInput] = useState('');
   const [cAllowSingle, setCAllowSingle] = useState(true);
   const [cActive, setCActive] = useState(true);
+  const [cModules, setCModules] = useState<LecturerCourseModule[]>([]);
   const [cLessons, setCLessons] = useState<LecturerLessonItem[]>([]);
   const [cError, setCError] = useState('');
 
@@ -172,6 +187,7 @@ export const AdminLecturerSection: React.FC = () => {
     setLecYearPackValidity(90);
     setLecYearPackPayhere('');
     setLecActive(true);
+    setLecPublished(true);
     setLecApproval('approved');
     setLecError('');
     setLecModalOpen(true);
@@ -204,6 +220,7 @@ export const AdminLecturerSection: React.FC = () => {
     );
     setLecYearPackPayhere(l.fullYearPackagePayhereUrl || l.fullYearPackagePayhereCode || '');
     setLecActive(l.isActive);
+    setLecPublished(l.isPublished !== false);
     setLecApproval(l.approvalStatus);
     setLecError('');
     setLecModalOpen(true);
@@ -242,6 +259,7 @@ export const AdminLecturerSection: React.FC = () => {
         (lecYearPackPayhere.startsWith('http') ? lecYearPackPayhere.trim() : undefined),
       fullYearPackagePayhereCode: parsedYearPh?.payId || lecYearPackPayhere.trim() || undefined,
       isActive: lecActive,
+      isPublished: lecPublished,
       approvalStatus: lecApproval,
     });
     if (!res.ok) {
@@ -263,15 +281,33 @@ export const AdminLecturerSection: React.FC = () => {
     setCBatchYear(firstLec?.batchYear || '2026');
     setCSubject(firstLec?.subject || 'EPS-TOPIK Korean');
     setCPrice(4500);
+    setCIsFree(false);
     setCValidityDays(30);
     setCPlaylistUrl('');
     setCPayhereInput('');
     setCAllowSingle(true);
     setCActive(true);
+    const defaultModId = `lm_${Date.now()}_1`;
+    setCModules([
+      {
+        id: defaultModId,
+        courseId: '',
+        moduleNumber: 1,
+        title: 'Unit 01 — ප්‍රධාන පාඩම',
+        description: '',
+        price: 0,
+        isFree: false,
+        validityDays: 0,
+        payhereUrl: '',
+        payhereCode: '',
+        isActive: true,
+      },
+    ]);
     setCLessons([
       {
         id: `ll_${Date.now()}_1`,
         courseId: '',
+        moduleId: defaultModId,
         lessonNumber: 1,
         title: 'Lesson 01 — Introduction',
         youtubeUrl: '',
@@ -300,6 +336,7 @@ export const AdminLecturerSection: React.FC = () => {
     setCBatchYear(c.batchYear || '2026');
     setCSubject(c.subject || 'EPS-TOPIK Korean');
     setCPrice(c.packagePrice);
+    setCIsFree(Boolean(c.isFree));
     setCValidityDays(
       c.validityDays !== undefined && c.validityDays !== null ? Number(c.validityDays) : -1
     );
@@ -307,9 +344,33 @@ export const AdminLecturerSection: React.FC = () => {
     setCPayhereInput(c.payhereUrl || c.payhereCode || '');
     setCAllowSingle(c.allowSingleLessonPurchase);
     setCActive(c.isActive);
+    const existingMods = (c.modules || []).map((m) => ({
+      ...m,
+      isFree: Boolean(m.isFree),
+      validityDays: m.validityDays !== undefined && m.validityDays !== null ? Number(m.validityDays) : 0,
+    }));
+    const fallbackModId = existingMods[0]?.id || `lm_${Date.now()}_1`;
+    const seededMods =
+      existingMods.length > 0
+        ? existingMods
+        : [
+            {
+              id: fallbackModId,
+              courseId: c.id,
+              moduleNumber: 1,
+              title: 'Unit 01 — ප්‍රධාන පාඩම්',
+              description: '',
+              price: 0,
+              isFree: false,
+              validityDays: 0,
+              isActive: true,
+            },
+          ];
+    setCModules(seededMods);
     setCLessons(
       c.lessons.map((l) => ({
         ...l,
+        moduleId: l.moduleId || fallbackModId,
         lessonType: l.lessonType || 'video',
         validityDays:
           l.validityDays !== undefined && l.validityDays !== null ? Number(l.validityDays) : -1,
@@ -319,12 +380,50 @@ export const AdminLecturerSection: React.FC = () => {
     setCourseModalOpen(true);
   };
 
-  const handleAddLessonRow = () => {
+  const handleAddModuleRow = () => {
+    setCModules((prev) => [
+      ...prev,
+      {
+        id: `lm_${Date.now()}_${prev.length + 1}`,
+        courseId: editingCourseId || '',
+        moduleNumber: prev.length + 1,
+        title: `Unit ${String(prev.length + 1).padStart(2, '0')} — Main Lesson`,
+        description: '',
+        price: 0,
+        isFree: false,
+        validityDays: 0,
+        payhereUrl: '',
+        payhereCode: '',
+        isActive: true,
+      },
+    ]);
+  };
+
+  const handleUpdateModuleField = (
+    idx: number,
+    patch: Partial<LecturerCourseModule>
+  ) => {
+    setCModules((prev) => prev.map((m, i) => (i === idx ? { ...m, ...patch } : m)));
+  };
+
+  const handleRemoveModuleRow = (modId: string) => {
+    setCModules((prev) => {
+      const next = prev.filter((m) => m.id !== modId);
+      const fallbackId = next[0]?.id;
+      setCLessons((lessonsPrev) =>
+        lessonsPrev.map((l) => (l.moduleId === modId ? { ...l, moduleId: fallbackId } : l))
+      );
+      return next;
+    });
+  };
+
+  const handleAddLessonRow = (targetModuleId?: string) => {
     setCLessons((prev) => [
       ...prev,
       {
         id: `ll_${Date.now()}_${prev.length + 1}`,
         courseId: editingCourseId || '',
+        moduleId: targetModuleId || cModules[0]?.id || undefined,
         lessonNumber: prev.length + 1,
         title: `Lesson ${String(prev.length + 1).padStart(2, '0')}`,
         youtubeUrl: '',
@@ -351,11 +450,26 @@ export const AdminLecturerSection: React.FC = () => {
     e.preventDefault();
     setCError('');
     const parsedPackPh = cPayhereInput.trim() ? parsePayHereLinkOrCode(cPayhereInput) : null;
+    const preparedModules: LecturerCourseModule[] = cModules
+      .filter((m) => m.title.trim())
+      .map((m) => {
+        const phRaw = (m.payhereUrl || m.payhereCode || '').trim();
+        const parsedModPh = phRaw ? parsePayHereLinkOrCode(phRaw) : null;
+        return {
+          ...m,
+          validityDays:
+            m.validityDays !== undefined && m.validityDays !== null ? Number(m.validityDays) : 0,
+          payhereUrl: (parsedModPh?.valid ? parsedModPh.normalizedUrl : '') || m.payhereUrl || undefined,
+          payhereCode: parsedModPh?.payId || m.payhereCode || undefined,
+        };
+      });
+
     const preparedLessons = cLessons.map((l) => {
       const phRaw = (l.payhereUrl || l.payhereCode || '').trim();
       const parsedLessonPh = phRaw ? parsePayHereLinkOrCode(phRaw) : null;
       return {
         ...l,
+        moduleId: l.moduleId || preparedModules[0]?.id || undefined,
         lessonType: l.lessonType || 'video',
         validityDays:
           l.validityDays !== undefined && l.validityDays !== null ? Number(l.validityDays) : -1,
@@ -374,13 +488,19 @@ export const AdminLecturerSection: React.FC = () => {
       courseType: cCourseType,
       batchYear: cBatchYear,
       subject: cSubject,
-      packagePrice: Number(cPrice || 0),
+      packagePrice: cIsFree ? 0 : Number(cPrice || 0),
+      isFree: cIsFree,
       validityDays: Number(cValidityDays ?? -1),
       youtubePlaylistUrl: cPlaylistUrl,
       payhereUrl: (parsedPackPh?.valid ? parsedPackPh.normalizedUrl : '') || undefined,
       payhereCode: parsedPackPh?.payId || cPayhereInput.trim() || undefined,
       allowSingleLessonPurchase: cAllowSingle,
       isActive: cActive,
+      modules: preparedModules.map((m) => ({
+        ...m,
+        price: m.isFree ? 0 : Number(m.price || 0),
+        isFree: Boolean(m.isFree),
+      })),
       lessons: preparedLessons,
     });
     if (!res.ok) {
@@ -417,63 +537,182 @@ export const AdminLecturerSection: React.FC = () => {
     updatedAt: '',
   });
 
-  const lecturerInviteUrl = `${
-    typeof window !== 'undefined' ? window.location.origin : ''
-  }/lecturer/register`;
+  const siteOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const lecturerPromoUrl = `${siteOrigin}/lecturer/join`;
+  const lecturerInviteUrl = `${siteOrigin}/lecturer/register`;
+  const lecturerTermsUrl = `${siteOrigin}/lecturer/terms`;
+  const lecturerPrivacyUrl = `${siteOrigin}/lecturer/privacy`;
 
-  const handleCopyInviteLink = () => {
+  const defaultWhatsAppPromoMessage = useMemo(() => {
+    const feeLine =
+      Number(phFeePct ?? 4) > 0
+        ? `PayHere Online (${phFeePct}% gateway fee) හෝ Bank Transfer (0% gateway fee)`
+        : 'PayHere Online සහ Bank Transfer';
+    return [
+      'ආයුබෝවන් ගුරුතුමනි / ගුරුතුමියනි,',
+      '',
+      'දිවයින පුරා EPS-TOPIK කොරියානු භාෂා සිසුන් සඳහා වෙන්වූ *EPS Sri Lanka* ඩිජිටල් අධ්‍යාපන වේදිකාව සමඟ කථිකාචාර්යවරයෙකු (Lecturer Partner) ලෙස සම්බන්ධ වීමට ඔබට ආරාධනා කරමු.',
+      '',
+      'ඔබට ලැබෙන ප්‍රධාන ප්‍රතිලාභ:',
+      '• සම්මත 70% කථිකාචාර්ය ආදායම් කොටස (සජීවී Wallet සහ සෘජු බැංකු Withdrawals)',
+      '• සම්පූර්ණ පාඨමාලා, පරිච්ඡේද, තනි වීඩියෝ පාඩම් හෝ Free Trial ලෙස විකිණීමේ පහසුකම',
+      `• ${feeLine} හරහා ස්වයංක්‍රීය ශිෂ්‍ය ප්‍රවේශය`,
+      '• වීඩියෝ පාඩම් සඳහා දින ගණන අනුව Auto-Expiry ආරක්ෂාව හා 100% බුද්ධිමය දේපළ අයිතිය',
+      '• සිසුන්ගේ ගෙවීම් රිසිට්පත් හා තාක්ෂණික සහාය පරිපාලක කණ්ඩායම මගින් සිදු කිරීම',
+      '',
+      `වැඩි විස්තර සහ ආදායම් සටහන (Promo Page): ${lecturerPromoUrl}`,
+      `සෘජුවම ලියාපදිංචි වීමට (Registration): ${lecturerInviteUrl}`,
+      `නීති සහ කොන්දේසි (Terms): ${lecturerTermsUrl}`,
+      `පෞද්ගලිකත්ව ප්‍රතිපත්තිය (Privacy): ${lecturerPrivacyUrl}`,
+    ].join('\n');
+  }, [phFeePct, lecturerPromoUrl, lecturerInviteUrl, lecturerTermsUrl, lecturerPrivacyUrl]);
+
+  const effectiveWhatsAppPromoMessage = promoMsgDraft ?? defaultWhatsAppPromoMessage;
+
+  const handleCopyText = (text: string, onSuccess: () => void) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard
-        .writeText(lecturerInviteUrl)
-        .then(() => {
-          setCopiedInviteLink(true);
-          setTimeout(() => setCopiedInviteLink(false), 2500);
-        })
+        .writeText(text)
+        .then(() => onSuccess())
         .catch(() => {});
     }
   };
 
   return (
     <div className="space-y-6">
-      {/* Lecturer Registration Invite Link Bar */}
-      <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-        <div className="space-y-1 min-w-0">
-          <div className="font-black text-[#092B63] flex items-center gap-1.5">
+      {/* Lecturer Promotional Page & WhatsApp Invite Tools */}
+      <div className="bg-blue-50/70 border border-blue-200 rounded-2xl p-4 sm:p-5 space-y-4 text-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="font-black text-[#092B63] text-sm flex items-center gap-2">
             <Link2 className="w-4 h-4 shrink-0" />
-            <span>Lecturer Onboarding Invite Link (Share privately via WhatsApp)</span>
+            <span>Lecturer Promotional Page &amp; WhatsApp Onboarding Outreach</span>
           </div>
-          <div className="font-mono text-[11px] text-slate-700 bg-white border border-blue-200 rounded-lg px-3 py-1.5 truncate">
-            {lecturerInviteUrl}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={handleCopyInviteLink}
-            className="px-3.5 py-2 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            onClick={() => setActiveView('lecturer_promo')}
+            className="px-3 py-1.5 rounded-lg bg-white border border-blue-300 hover:bg-blue-100 text-[#092B63] font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors self-start sm:self-auto"
           >
-            <Copy className="w-3.5 h-3.5" />
-            <span>{copiedInviteLink ? 'Copied!' : 'Copy Invite Link'}</span>
+            <Eye className="w-3.5 h-3.5" />
+            <span>Preview Promo Page (/lecturer/join)</span>
           </button>
-          <a
-            href={formatWhatsAppDirectUrl(
-              '',
-              `EPS Sri Lanka Lecturer Registration Form: ${lecturerInviteUrl}`
+        </div>
+
+        <div className="grid lg:grid-cols-2 gap-3">
+          {/* Promo Page Link */}
+          <div className="bg-white border border-blue-200 rounded-xl p-3 space-y-2">
+            <div className="font-extrabold text-slate-700">
+              1. Promotional Overview Page Link (Benefits, Commission &amp; Security)
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="font-mono text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 truncate flex-1">
+                {lecturerPromoUrl}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyText(lecturerPromoUrl, () => {
+                    setCopiedPromoLink(true);
+                    setTimeout(() => setCopiedPromoLink(false), 2500);
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] text-white font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedPromoLink ? 'Copied!' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Direct Registration Link */}
+          <div className="bg-white border border-blue-200 rounded-xl p-3 space-y-2">
+            <div className="font-extrabold text-slate-700">
+              2. Direct Lecturer Registration Link
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="font-mono text-[11px] text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 truncate flex-1">
+                {lecturerInviteUrl}
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyText(lecturerInviteUrl, () => {
+                    setCopiedInviteLink(true);
+                    setTimeout(() => setCopiedInviteLink(false), 2500);
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] text-white font-bold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedInviteLink ? 'Copied!' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Auto-Generated Promotional WhatsApp Message */}
+        <div className="bg-white border border-blue-200 rounded-xl p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-extrabold text-slate-800">
+              3. Auto-Generated WhatsApp Promotional Message (Editable before sending)
+            </span>
+            {promoMsgDraft !== null && (
+              <button
+                type="button"
+                onClick={() => setPromoMsgDraft(null)}
+                className="text-[11px] font-bold text-[#092B63] hover:underline cursor-pointer"
+              >
+                Reset to Default Message
+              </button>
             )}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) =>
-              openWhatsAppBusinessDirect(
-                '',
-                `EPS Sri Lanka Lecturer Registration Form: ${lecturerInviteUrl}`,
-                e
-              )
-            }
-            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 transition-colors"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>Share on WhatsApp Business</span>
-          </a>
+          </div>
+
+          <textarea
+            value={effectiveWhatsAppPromoMessage}
+            onChange={(e) => setPromoMsgDraft(e.target.value)}
+            rows={7}
+            className="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-xs text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#092B63]/20 focus:border-[#092B63]"
+          />
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+            <div className="flex items-center gap-2 flex-1 max-w-xs">
+              <input
+                type="text"
+                value={promoTargetPhone}
+                onChange={(e) => setPromoTargetPhone(e.target.value)}
+                placeholder="Optional WhatsApp No (e.g. 0771234567)"
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-[#092B63]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  handleCopyText(effectiveWhatsAppPromoMessage, () => {
+                    setCopiedPromoMessage(true);
+                    setTimeout(() => setCopiedPromoMessage(false), 2500);
+                  })
+                }
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>{copiedPromoMessage ? 'Message Copied!' : 'Copy Full Message'}</span>
+              </button>
+
+              <a
+                href={formatWhatsAppDirectUrl(promoTargetPhone, effectiveWhatsAppPromoMessage)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) =>
+                  openWhatsAppBusinessDirect(promoTargetPhone, effectiveWhatsAppPromoMessage, e)
+                }
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send via WhatsApp Business</span>
+              </a>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -592,25 +831,46 @@ export const AdminLecturerSection: React.FC = () => {
                           </div>
                         </div>
                       </div>
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase shrink-0 ${
-                          l.approvalStatus === 'pending'
-                            ? 'bg-amber-100 text-amber-900'
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase shrink-0 ${
+                            l.approvalStatus === 'pending'
+                              ? 'bg-amber-100 text-amber-900'
+                              : l.approvalStatus === 'rejected'
+                              ? 'bg-rose-100 text-rose-800'
+                              : l.isActive
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-200 text-slate-700'
+                          }`}
+                        >
+                          {l.approvalStatus === 'pending'
+                            ? 'Pending Approval'
                             : l.approvalStatus === 'rejected'
-                            ? 'bg-rose-100 text-rose-800'
+                            ? 'Rejected'
                             : l.isActive
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-slate-200 text-slate-700'
-                        }`}
-                      >
-                        {l.approvalStatus === 'pending'
-                          ? 'Pending Approval'
-                          : l.approvalStatus === 'rejected'
-                          ? 'Rejected'
-                          : l.isActive
-                          ? 'Active'
-                          : 'Disabled'}
-                      </span>
+                            ? 'Active'
+                            : 'Disabled'}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                            l.isPublished !== false
+                              ? 'bg-blue-50 text-[#092B63] border border-blue-200'
+                              : 'bg-slate-200 text-slate-700 border border-slate-300'
+                          }`}
+                        >
+                          {l.isPublished !== false ? (
+                            <>
+                              <Globe className="w-3 h-3" />
+                              <span>Public</span>
+                            </>
+                          ) : (
+                            <>
+                              <EyeOff className="w-3 h-3" />
+                              <span>Hidden Draft</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-3 gap-2 bg-white border border-slate-200 rounded-xl p-2.5 text-[11px]">
@@ -671,6 +931,29 @@ export const AdminLecturerSection: React.FC = () => {
                           </button>
                         </>
                       )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void toggleAdminLecturerPublish(l.id, l.isPublished === false)
+                        }
+                        className={`px-3 py-1.5 rounded-lg font-bold flex items-center gap-1 cursor-pointer border ${
+                          l.isPublished !== false
+                            ? 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-600'
+                        }`}
+                      >
+                        {l.isPublished !== false ? (
+                          <>
+                            <EyeOff className="w-3.5 h-3.5" />
+                            <span>Hide</span>
+                          </>
+                        ) : (
+                          <>
+                            <Globe className="w-3.5 h-3.5" />
+                            <span>Publish</span>
+                          </>
+                        )}
+                      </button>
                       <button
                         type="button"
                         onClick={() => openEditLecturerModal(l)}
@@ -755,10 +1038,21 @@ export const AdminLecturerSection: React.FC = () => {
                         >
                           {c.isActive ? 'Published' : 'Hidden'}
                         </span>
+                        {c.isFree && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-emerald-600 text-white">
+                            FREE COURSE
+                          </span>
+                        )}
                       </div>
                       <div className="text-slate-600 flex flex-wrap gap-3">
-                        <span>Package Price: <strong>{formatLkrCurrency(c.packagePrice)}</strong></span>
+                        <span>
+                          Package Price:{' '}
+                          <strong className={c.isFree ? 'text-emerald-700' : ''}>
+                            {c.isFree ? 'FREE (නොමිලේ)' : formatLkrCurrency(c.packagePrice)}
+                          </strong>
+                        </span>
                         <span>Valid For: <strong className="text-[#092B63]">{formatValidityShortLabel(c.validityDays)}</strong></span>
+                        <span>Main Units: <strong>{c.modules?.length || 0}</strong></span>
                         <span>Lessons: <strong>{c.lessons.length}</strong></span>
                         <span>Single Lesson Sales: <strong>{c.allowSingleLessonPurchase ? 'Enabled' : 'Disabled'}</strong></span>
                         {c.payhereCode && <span className="font-mono text-indigo-700">PayHere: {c.payhereCode}</span>}
@@ -809,9 +1103,25 @@ export const AdminLecturerSection: React.FC = () => {
                   const scopeLabel =
                     s.purchaseScope === 'year_package'
                       ? 'Complete Year Pack'
+                      : s.purchaseScope === 'module_package' && s.moduleTitle
+                      ? s.moduleTitle
                       : s.lessonTitle
                       ? s.lessonTitle
                       : 'Full Pack';
+                  const matchedPhNotif =
+                    s.paymentMethod === 'payhere'
+                      ? payhereNotifications.find(
+                          (n) =>
+                            n.orderId === s.orderId ||
+                            (s.cartBatchId && n.orderId === s.cartBatchId) ||
+                            n.orderId === s.transactionId ||
+                            (n.paymentId && n.paymentId === s.transactionId)
+                        )
+                      : undefined;
+                  const hasVerifiedPhSig = Boolean(
+                    matchedPhNotif && matchedPhNotif.statusCode === 2 && matchedPhNotif.md5sigVerified
+                  );
+
                   return (
                     <div
                       key={s.id}
@@ -826,16 +1136,21 @@ export const AdminLecturerSection: React.FC = () => {
                           <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">
                             {formatValidityShortLabel(s.validityDays)}
                           </span>
+                          {hasVerifiedPhSig && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 font-black">
+                              PayHere md5sig ✓ Verified
+                            </span>
+                          )}
                           <span className="text-slate-500 font-mono">{s.orderId}</span>
                         </div>
-                        <div className="text-slate-600 flex flex-wrap gap-3">
+                        <div className="text-slate-600 flex flex-wrap gap-3 tabular-nums">
                           <span>Lecturer: <strong>{lec?.fullName || s.lecturerId}</strong></span>
                           <span>Method: <strong className="uppercase">{s.paymentMethod}</strong> ({formatLkrCurrency(s.grossAmount)})</span>
                           <span>PayHere 4% Fee: <strong className="text-rose-700">{formatLkrCurrency(s.payhereFeeAmount)}</strong></span>
                           <span>Lecturer Credit: <strong className="text-emerald-700">{formatLkrCurrency(s.lecturerEarningAmount)}</strong></span>
                           {s.accessExpiresAt && (
                             <span>
-                              Expires: <strong className="text-[#092B63]">{s.accessExpiresAt.slice(0, 10)}</strong>
+                              Expires: <strong className="text-[#092B63]">{new Date(s.accessExpiresAt).toLocaleString()}</strong>
                             </span>
                           )}
                         </div>
@@ -854,6 +1169,16 @@ export const AdminLecturerSection: React.FC = () => {
                         )}
                         {s.status === 'pending' ? (
                           <>
+                            {hasVerifiedPhSig && matchedPhNotif && (
+                              <button
+                                type="button"
+                                onClick={() => void acceptPayHereWebhookSignature(matchedPhNotif)}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#092B63] hover:bg-[#164B9B] text-white font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5 text-amber-300" />
+                                <span>Accept Signature &amp; Unlock</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => void approveLecturerSaleOrder(s.id)}
@@ -1329,14 +1654,25 @@ export const AdminLecturerSection: React.FC = () => {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={lecActive}
-                  onChange={(e) => setLecActive(e.target.checked)}
-                />
-                <span>Keep this lecturer account active</span>
-              </label>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lecActive}
+                    onChange={(e) => setLecActive(e.target.checked)}
+                  />
+                  <span>Keep this lecturer account active</span>
+                </label>
+
+                <label className="flex items-center gap-2 font-bold text-[#092B63] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={lecPublished}
+                    onChange={(e) => setLecPublished(e.target.checked)}
+                  />
+                  <span>Publish teacher publicly on website (Uncheck to hide while setting up)</span>
+                </label>
+              </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
                 <button
@@ -1450,14 +1786,17 @@ export const AdminLecturerSection: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="block font-bold text-slate-700 mb-1">Full Course Package Price (LKR) *</label>
+                  <label className="block font-bold text-slate-700 mb-1">
+                    Full Course Package Price (LKR) {cIsFree ? '(FREE)' : '*'}
+                  </label>
                   <input
                     type="number"
                     min={0}
-                    required
-                    value={cPrice}
+                    required={!cIsFree}
+                    disabled={cIsFree}
+                    value={cIsFree ? 0 : cPrice}
                     onChange={(e) => setCPrice(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold disabled:bg-emerald-50 disabled:text-emerald-700"
                   />
                 </div>
                 <div>
@@ -1540,6 +1879,14 @@ export const AdminLecturerSection: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap gap-4">
+                <label className="flex items-center gap-2 font-black text-emerald-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={cIsFree}
+                    onChange={(e) => setCIsFree(e.target.checked)}
+                  />
+                  <span>සම්පූර්ණ පාඨමාලාවම නොමිලේ ලබා දෙන්න (Mark Course FREE)</span>
+                </label>
                 <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -1558,162 +1905,339 @@ export const AdminLecturerSection: React.FC = () => {
                 </label>
               </div>
 
-              {/* Lessons Builder */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-slate-900">Video Lessons List ({cLessons.length})</span>
-                  <button
-                    type="button"
-                    onClick={handleAddLessonRow}
-                    className="px-3 py-1.5 rounded-lg bg-[#092B63] text-white font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add Lesson</span>
-                  </button>
+              {/* Hierarchical Main Modules -> Sub-Lessons Builder */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-black text-slate-900">
+                      Main Lessons / Units ({cModules.length}) · Video Lessons ({cLessons.length})
+                    </span>
+                    <p className="text-[11px] text-slate-500">
+                      පළමුව ප්‍රධාන පාඩම් (Main Units) එක් කර ඒ එක් පාඩම යටතේ වීඩියෝ ලෙසන්ස් (Lessons) ඇතුළත් කරන්න.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAddModuleRow}
+                      className="px-3 py-1.5 rounded-lg bg-[#092B63] text-white font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Add Main Lesson (Unit)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddLessonRow()}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add Video Lesson</span>
+                    </button>
+                  </div>
                 </div>
 
-                {cLessons.map((lesson, idx) => {
-                  const lessonValidityVal =
-                    lesson.validityDays !== undefined && lesson.validityDays !== null
-                      ? Number(lesson.validityDays)
+                {cModules.map((mod, mIdx) => {
+                  const modLessons = cLessons
+                    .map((l, idx) => ({ l, idx }))
+                    .filter((item) => item.l.moduleId === mod.id || (mIdx === 0 && !item.l.moduleId));
+                  const modVal =
+                    mod.validityDays !== undefined && mod.validityDays !== null
+                      ? Number(mod.validityDays)
                       : 0;
-                  const isLessonPreset =
-                    lessonValidityVal === 0 ||
-                    VALIDITY_DAY_PRESETS.some((p) => p.value === lessonValidityVal);
+                  const isModPreset =
+                    modVal === 0 || VALIDITY_DAY_PRESETS.some((p) => p.value === modVal);
+
                   return (
                     <div
-                      key={lesson.id || idx}
-                      className="p-3 rounded-xl bg-white border border-slate-200 space-y-2"
+                      key={mod.id}
+                      className="p-3.5 rounded-2xl bg-blue-50/50 border border-blue-200 space-y-3"
                     >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 pb-2.5">
+                        <span className="text-[11px] font-black text-[#092B63] uppercase tracking-wider">
+                          Main Unit #{mod.moduleNumber} ({modLessons.length} Lessons)
+                        </span>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="flex items-center gap-1.5 font-black text-emerald-700 text-[11px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(mod.isFree)}
+                              onChange={(e) =>
+                                handleUpdateModuleField(mIdx, { isFree: e.target.checked })
+                              }
+                            />
+                            <span>Free Unit (නොමිලේ)</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => handleAddLessonRow(mod.id)}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Add Lesson Here</span>
+                          </button>
+                          {cModules.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveModuleRow(mod.id)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[11px] cursor-pointer"
+                            >
+                              Delete Unit
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
                         <input
                           type="number"
                           min={1}
-                          value={lesson.lessonNumber}
+                          value={mod.moduleNumber}
                           onChange={(e) =>
-                            handleUpdateLessonField(idx, { lessonNumber: Number(e.target.value) })
+                            handleUpdateModuleField(mIdx, { moduleNumber: Number(e.target.value) })
                           }
                           placeholder="#"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
                         />
                         <input
                           type="text"
                           required
-                          value={lesson.title}
-                          onChange={(e) => handleUpdateLessonField(idx, { title: e.target.value })}
-                          placeholder="Lesson Title *"
-                          className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
+                          value={mod.title}
+                          onChange={(e) => handleUpdateModuleField(mIdx, { title: e.target.value })}
+                          placeholder="Main Lesson / Unit Title *"
+                          className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
                         />
                         <input
                           type="number"
                           min={0}
-                          value={lesson.price}
+                          disabled={Boolean(mod.isFree)}
+                          value={mod.isFree ? 0 : mod.price}
                           onChange={(e) =>
-                            handleUpdateLessonField(idx, { price: Number(e.target.value) })
+                            handleUpdateModuleField(mIdx, { price: Number(e.target.value) })
                           }
-                          placeholder="Single Price LKR"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
+                          placeholder={mod.isFree ? 'FREE Unit' : 'Unit Price LKR (0 = Pack Only)'}
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold disabled:bg-emerald-50 disabled:text-emerald-700"
                         />
-                        <input
-                          type="text"
-                          value={lesson.durationText || ''}
-                          onChange={(e) =>
-                            handleUpdateLessonField(idx, { durationText: e.target.value })
-                          }
-                          placeholder="Duration (30m)"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300"
-                        />
+                        <select
+                          value={isModPreset ? modVal : 'custom'}
+                          onChange={(e) => {
+                            if (e.target.value === 'custom') {
+                              handleUpdateModuleField(mIdx, { validityDays: 30 });
+                            } else {
+                              handleUpdateModuleField(mIdx, { validityDays: Number(e.target.value) });
+                            }
+                          }}
+                          className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-[11px]"
+                        >
+                          <option value={0}>Validity: Same as Course</option>
+                          {VALIDITY_DAY_PRESETS.map((p) => (
+                            <option key={p.value} value={p.value}>
+                              {p.shortLabel}
+                            </option>
+                          ))}
+                          <option value="custom">30 Days Custom</option>
+                        </select>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <input
-                          type="url"
-                          required
-                          value={lesson.youtubeUrl}
+                          type="text"
+                          value={mod.description || ''}
                           onChange={(e) =>
-                            handleUpdateLessonField(idx, { youtubeUrl: e.target.value })
+                            handleUpdateModuleField(mIdx, { description: e.target.value })
                           }
-                          placeholder="YouTube Video URL *"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                          placeholder="Main Unit Short Description (Optional)"
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
                         />
                         <input
                           type="text"
-                          value={lesson.payhereUrl || lesson.payhereCode || ''}
+                          value={mod.payhereUrl || mod.payhereCode || ''}
                           onChange={(e) =>
-                            handleUpdateLessonField(idx, {
+                            handleUpdateModuleField(mIdx, {
                               payhereUrl: e.target.value,
                               payhereCode: e.target.value,
                             })
                           }
-                          placeholder="PayHere Link / Code for Single Lesson"
-                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-[11px]"
+                          placeholder="PayHere Link / Code for Unit Purchase (Optional)"
+                          className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-[11px]"
                         />
-                        <div className="flex gap-1">
-                          <select
-                            value={isLessonPreset ? lessonValidityVal : 'custom'}
-                            onChange={(e) => {
-                              if (e.target.value === 'custom') {
-                                handleUpdateLessonField(idx, { validityDays: 14 });
-                              } else {
-                                handleUpdateLessonField(idx, { validityDays: Number(e.target.value) });
-                              }
-                            }}
-                            className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 font-semibold text-[11px]"
-                          >
-                            <option value={0}>Validity: Same as Course</option>
-                            {VALIDITY_DAY_PRESETS.map((p) => (
-                              <option key={p.value} value={p.value}>
-                                {p.shortLabel}
-                              </option>
-                            ))}
-                            <option value="custom">Custom...</option>
-                          </select>
-                          {!isLessonPreset && (
-                            <input
-                              type="number"
-                              min={1}
-                              value={lessonValidityVal}
-                              onChange={(e) =>
-                                handleUpdateLessonField(idx, {
-                                  validityDays: Math.max(1, Number(e.target.value)),
-                                })
-                              }
-                              className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-[11px]"
-                            />
-                          )}
-                        </div>
                       </div>
-                      <div className="flex items-center justify-between pt-1">
-                        <div className="flex items-center gap-4">
-                          <label className="flex items-center gap-1.5 font-semibold text-emerald-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(lesson.isFreePreview)}
-                              onChange={(e) =>
-                                handleUpdateLessonField(idx, { isFreePreview: e.target.checked })
-                              }
-                            />
-                            <span>Free Preview</span>
-                          </label>
-                          <label className="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={lesson.isActive !== false}
-                              onChange={(e) =>
-                                handleUpdateLessonField(idx, { isActive: e.target.checked })
-                              }
-                            />
-                            <span>Active</span>
-                          </label>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCLessons((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="text-rose-600 hover:underline font-bold cursor-pointer"
-                        >
-                          Remove
-                        </button>
+
+                      {/* Nested Lessons inside this Main Unit */}
+                      <div className="space-y-2 p-2.5 sm:p-3 rounded-xl bg-white/70 border border-blue-200/80">
+                        {modLessons.length === 0 ? (
+                          <div className="text-[11px] text-slate-500 italic py-2">
+                            මෙම ප්‍රධාන පාඩම යටතේ තවම වීඩියෝ ලෙසන්ස් නොමැත. &quot;+ Add Lesson Here&quot; ඔබන්න.
+                          </div>
+                        ) : (
+                          modLessons.map(({ l: lesson, idx }) => {
+                            const lessonValidityVal =
+                              lesson.validityDays !== undefined && lesson.validityDays !== null
+                                ? Number(lesson.validityDays)
+                                : 0;
+                            const isLessonPreset =
+                              lessonValidityVal === 0 ||
+                              VALIDITY_DAY_PRESETS.some((p) => p.value === lessonValidityVal);
+                            return (
+                              <div
+                                key={lesson.id || idx}
+                                className="p-3 rounded-xl bg-white border border-slate-200 space-y-2"
+                              >
+                                <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    value={lesson.lessonNumber}
+                                    onChange={(e) =>
+                                      handleUpdateLessonField(idx, {
+                                        lessonNumber: Number(e.target.value),
+                                      })
+                                    }
+                                    placeholder="#"
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
+                                  />
+                                  <input
+                                    type="text"
+                                    required
+                                    value={lesson.title}
+                                    onChange={(e) =>
+                                      handleUpdateLessonField(idx, { title: e.target.value })
+                                    }
+                                    placeholder="Lesson Title *"
+                                    className="sm:col-span-3 px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
+                                  />
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={lesson.price}
+                                    onChange={(e) =>
+                                      handleUpdateLessonField(idx, { price: Number(e.target.value) })
+                                    }
+                                    placeholder="Single Price LKR"
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-bold"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={lesson.durationText || ''}
+                                    onChange={(e) =>
+                                      handleUpdateLessonField(idx, { durationText: e.target.value })
+                                    }
+                                    placeholder="Duration (30m)"
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                                  />
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                                  <input
+                                    type="url"
+                                    required
+                                    value={lesson.youtubeUrl}
+                                    onChange={(e) =>
+                                      handleUpdateLessonField(idx, { youtubeUrl: e.target.value })
+                                    }
+                                    placeholder="Unlisted YouTube URL *"
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300"
+                                  />
+                                  <input
+                                    type="text"
+                                    value={lesson.payhereUrl || lesson.payhereCode || ''}
+                                    onChange={(e) =>
+                                      handleUpdateLessonField(idx, {
+                                        payhereUrl: e.target.value,
+                                        payhereCode: e.target.value,
+                                      })
+                                    }
+                                    placeholder="PayHere Link / Code for Single Lesson"
+                                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-[11px]"
+                                  />
+                                  <select
+                                    value={lesson.moduleId || mod.id}
+                                    onChange={(e) =>
+                                      handleUpdateLessonField(idx, { moduleId: e.target.value })
+                                    }
+                                    className="px-2 py-1.5 rounded-lg border border-slate-300 font-semibold text-[11px]"
+                                    title="Assign to Main Lesson / Unit"
+                                  >
+                                    {cModules.map((mOpt) => (
+                                      <option key={mOpt.id} value={mOpt.id}>
+                                        Unit #{mOpt.moduleNumber}: {mOpt.title}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <div className="flex gap-1">
+                                    <select
+                                      value={isLessonPreset ? lessonValidityVal : 'custom'}
+                                      onChange={(e) => {
+                                        if (e.target.value === 'custom') {
+                                          handleUpdateLessonField(idx, { validityDays: 14 });
+                                        } else {
+                                          handleUpdateLessonField(idx, {
+                                            validityDays: Number(e.target.value),
+                                          });
+                                        }
+                                      }}
+                                      className="flex-1 px-2 py-1.5 rounded-lg border border-slate-300 font-semibold text-[11px]"
+                                    >
+                                      <option value={0}>Validity: Same as Course</option>
+                                      {VALIDITY_DAY_PRESETS.map((p) => (
+                                        <option key={p.value} value={p.value}>
+                                          {p.shortLabel}
+                                        </option>
+                                      ))}
+                                      <option value="custom">Custom...</option>
+                                    </select>
+                                    {!isLessonPreset && (
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        value={lessonValidityVal}
+                                        onChange={(e) =>
+                                          handleUpdateLessonField(idx, {
+                                            validityDays: Math.max(1, Number(e.target.value)),
+                                          })
+                                        }
+                                        className="w-16 px-2 py-1.5 rounded-lg border border-slate-300 font-bold text-[11px]"
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="flex items-center justify-between pt-1">
+                                  <div className="flex items-center gap-4">
+                                    <label className="flex items-center gap-1.5 font-semibold text-emerald-700 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(lesson.isFreePreview)}
+                                        onChange={(e) =>
+                                          handleUpdateLessonField(idx, {
+                                            isFreePreview: e.target.checked,
+                                          })
+                                        }
+                                      />
+                                      <span>Free Video / Preview (නොමිලේ)</span>
+                                    </label>
+                                    <label className="flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                                      <input
+                                        type="checkbox"
+                                        checked={lesson.isActive !== false}
+                                        onChange={(e) =>
+                                          handleUpdateLessonField(idx, { isActive: e.target.checked })
+                                        }
+                                      />
+                                      <span>Active</span>
+                                    </label>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setCLessons((prev) => prev.filter((_, i) => i !== idx))
+                                    }
+                                    className="text-rose-600 hover:underline font-bold cursor-pointer"
+                                  >
+                                    Remove
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
                       </div>
                     </div>
                   );

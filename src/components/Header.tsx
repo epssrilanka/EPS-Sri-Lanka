@@ -171,8 +171,8 @@ export const Header: React.FC = () => {
     },
     {
       target: 'videos',
-      title: 'පාඩම් 60 වීඩියෝ',
-      subtitle: 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Lifetime)',
+      title: 'සම්පූර්ණ වීඩියෝ පාඨමාලාව',
+      subtitle: 'ගුරු පන්ති සහ සම්පූර්ණ වීඩියෝ පාඨමාලා',
       icon: <Video className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />,
     },
   ];
