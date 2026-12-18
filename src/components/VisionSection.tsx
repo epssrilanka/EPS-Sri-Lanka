@@ -61,7 +61,7 @@ export const VisionSection: React.FC = () => {
           <div className="space-y-2 text-center md:text-left">
             <h3 className="text-xl sm:text-2xl font-black text-white">ඔබේ කොරියානු ඉලක්කය අදම සැබෑ කරගන්න.</h3>
             <p className="text-xs sm:text-sm text-blue-100 max-w-xl">
-              දැන්ම ලියාපදිංචි වී නොමිලේ සම්පත් ලබාගන්න, නැතහොත් වැඩිම වාසි සහිත Lifetime Premium පැකේජය තෝරාගන්න.
+              දැන්ම ලියාපදිංචි වී නොමිලේ සම්පත් ලබාගන්න, නැතහොත් වැඩිම වාසි සහිත අවුරුදු 2ක Premium පැකේජය තෝරාගන්න.
             </p>
           </div>
 

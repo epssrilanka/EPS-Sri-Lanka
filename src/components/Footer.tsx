@@ -4,7 +4,7 @@ import { LEGAL_POLICY_LINKS } from '../data/legalPoliciesData';
 import type { EpsServiceTabKey } from '../types';
 
 export const Footer: React.FC = () => {
-  const { activeView, setActiveView, selectedEpsServiceTab, openEpsService, packages } = useApp();
+  const { activeView, setActiveView, selectedEpsServiceTab, openEpsService, packages, currentUser } = useApp();
 
   const handleRouteNav = (
     e: React.MouseEvent<HTMLAnchorElement>,
@@ -85,22 +85,24 @@ export const Footer: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <a
-              href="/login"
-              onClick={(e) => handleRouteNav(e, 'login')}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors whitespace-nowrap"
-            >
-              Student Login
-            </a>
-            <a
-              href="/register"
-              onClick={(e) => handleRouteNav(e, 'register')}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-[#071D42] transition-colors whitespace-nowrap"
-            >
-              Register Free
-            </a>
-          </div>
+          {!currentUser && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <a
+                href="/login"
+                onClick={(e) => handleRouteNav(e, 'login')}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors whitespace-nowrap"
+              >
+                Student Login
+              </a>
+              <a
+                href="/register"
+                onClick={(e) => handleRouteNav(e, 'register')}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-amber-400 hover:bg-amber-300 text-[#071D42] transition-colors whitespace-nowrap"
+              >
+                Register Free
+              </a>
+            </div>
+          )}
         </div>
 
         {/* 4 Cleanly Separated Footer Sections */}
@@ -161,33 +163,49 @@ export const Footer: React.FC = () => {
                   පැකේජ මිලදී ගැනීම් (Checkout)
                 </a>
               </li>
-              <li>
-                <a
-                  href="/login"
-                  onClick={(e) => handleRouteNav(e, 'login')}
-                  className={linkClass(activeView === 'login')}
-                >
-                  Student Login
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/register"
-                  onClick={(e) => handleRouteNav(e, 'register')}
-                  className={linkClass(activeView === 'register')}
-                >
-                  Student Register
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/dashboard"
-                  onClick={(e) => handleRouteNav(e, 'dashboard')}
-                  className={linkClass(activeView === 'dashboard')}
-                >
-                  Student Dashboard
-                </a>
-              </li>
+              {!currentUser && (
+                <>
+                  <li>
+                    <a
+                      href="/login"
+                      onClick={(e) => handleRouteNav(e, 'login')}
+                      className={linkClass(activeView === 'login')}
+                    >
+                      Student Login
+                    </a>
+                  </li>
+                  <li>
+                    <a
+                      href="/register"
+                      onClick={(e) => handleRouteNav(e, 'register')}
+                      className={linkClass(activeView === 'register')}
+                    >
+                      Student Register
+                    </a>
+                  </li>
+                </>
+              )}
+              {currentUser?.role === 'admin' ? (
+                <li>
+                  <a
+                    href="/admin"
+                    onClick={(e) => handleRouteNav(e, 'admin')}
+                    className={linkClass(activeView === 'admin')}
+                  >
+                    Admin Panel
+                  </a>
+                </li>
+              ) : (
+                <li>
+                  <a
+                    href="/dashboard"
+                    onClick={(e) => handleRouteNav(e, 'dashboard')}
+                    className={linkClass(activeView === 'dashboard')}
+                  >
+                    Student Dashboard
+                  </a>
+                </li>
+              )}
             </ul>
           </div>
 

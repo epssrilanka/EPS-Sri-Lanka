@@ -327,7 +327,7 @@ export interface KoreanPronunciationResult {
 }
 
 export function getKoreanPronunciation(text: string): KoreanPronunciationResult {
-  const clean = text.trim();
+  const clean = text.trim().normalize('NFC');
   if (!clean) return { romanized: '', sinhala: '' };
 
   const romanParts: string[] = [];
@@ -363,7 +363,7 @@ export function getKoreanPronunciation(text: string): KoreanPronunciationResult 
 }
 
 export function detectQueryLanguage(text: string): 'ko' | 'si' | 'en' {
-  const clean = text.trim();
+  const clean = text.trim().normalize('NFC');
   if (/[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]/.test(clean)) {
     return 'ko';
   }

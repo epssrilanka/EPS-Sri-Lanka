@@ -97,7 +97,7 @@ function formatPaidDateTime(raw?: string | null): string {
 
 function formatValidityLabel(validUntil?: string | null): string {
   if (!validUntil) return 'සක්‍රියයි (Active)';
-  if (validUntil === 'unlimited') return 'සදාකාලිකව (Lifetime Access)';
+  if (validUntil === 'unlimited') return 'අවුරුදු 2ක් (2 Years Validity)';
   return `${validUntil} දක්වා වලංගුයි`;
 }
 

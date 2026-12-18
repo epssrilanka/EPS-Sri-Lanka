@@ -10,6 +10,10 @@ import { BeginnerKoreanSection } from './BeginnerKoreanSection';
 import { StudentProgressAnalyticsHero } from './StudentProgressAnalyticsHero';
 import { formatLkrCurrency, getSaleExpiryStatus } from '../utils/lecturerUtils';
 import {
+  evaluateTargetPlanEligibility,
+  getPackageExpiryStatus,
+} from '../utils/packageValidity';
+import {
   ArrowRight,
   Bell,
   BookOpen,
@@ -73,6 +77,7 @@ export const StudentDashboard: React.FC = () => {
     setActiveExamId,
     setActiveModal,
     setSelectedCheckoutPackage,
+    openPlanCheckout,
     studentStudyProgress,
     syncStudyProgress,
     setTargetBeginnerModule,
@@ -174,7 +179,7 @@ export const StudentDashboard: React.FC = () => {
 
   const isInactiveStudent = currentUser?.role === 'student' && currentUser.isActive !== true;
   const userTier: PackageTier = currentUser?.packageTier || 'free';
-  const validUntil = currentUser?.packageValidUntil || 'unlimited';
+  const validUntil = currentUser?.packageValidUntil || 'free';
   const isExpiredStudent =
     currentUser?.role === 'student' && !isInactiveStudent && validUntil === 'expired';
   const hasPaidExamResultAccess = Boolean(
@@ -285,43 +290,41 @@ export const StudentDashboard: React.FC = () => {
   const audioLimitDisplay = packageUsageSummary.audio.isUnlimited
     ? '∞'
     : packageUsageSummary.audio.limit;
+  const packageExpiryStatus = useMemo(
+    () => getPackageExpiryStatus(currentUser),
+    [currentUser]
+  );
+
   const validityInfo = useMemo(() => {
-    if (isInactiveStudent || validUntil === 'pending') {
+    if (isInactiveStudent || packageExpiryStatus.isPending) {
       return {
         shortText: 'Pending Approval',
         statusColor: 'text-amber-700',
-        dotColor: 'bg-amber-500',
         label: 'Admin අනුමැතිය බලාපොරොත්තුවෙන් (Pending Activation)',
       };
     }
-    if (validUntil === 'expired') {
+    if (packageExpiryStatus.isExpired) {
       return {
         shortText: 'Expired · Free Plan',
         statusColor: 'text-red-700',
-        dotColor: 'bg-red-500',
         label: 'පැකේජ කාලසීමාව අවසන් (Free සැලැස්ම)',
       };
     }
-    if (validUntil === 'unlimited') {
+    if (packageExpiryStatus.tier === 'free') {
       return {
-        shortText: userTier === 'free' ? 'Free Plan' : 'Lifetime Active',
+        shortText: 'Free Plan',
         statusColor: 'text-emerald-700',
-        dotColor: 'bg-emerald-500',
-        label:
-          userTier === 'free'
-            ? 'නොමිලේ සැලැස්ම (Free Plan)'
-            : 'සදාකාලිකව වලංගුයි (Lifetime Access)',
+        label: 'නොමිලේ සැලැස්ම (Free Plan)',
       };
     }
-    const targetMs = new Date(`${validUntil}T23:59:59`).getTime();
-    const daysLeft = Math.max(0, Math.ceil((targetMs - Date.now()) / 86400000));
+    const daysLeft = packageExpiryStatus.daysRemaining ?? 0;
+    const expStr = packageExpiryStatus.expiresAt || '';
     return {
-      shortText: daysLeft > 0 ? `Active · දින ${daysLeft}` : 'Expiring Today',
-      statusColor: 'text-emerald-700',
-      dotColor: 'bg-emerald-500',
-      label: `වලංගු කාලය: ${validUntil} දක්වා (තව දින ${daysLeft} ක්)`,
+      shortText: daysLeft > 0 ? `Exp: ${expStr} (${daysLeft}d)` : 'Expiring Today',
+      statusColor: daysLeft <= 2 ? 'text-amber-700' : 'text-emerald-700',
+      label: `වලංගු කාලය: ${expStr} දක්වා (තව දින ${daysLeft} ක්)`,
     };
-  }, [isInactiveStudent, validUntil, userTier]);
+  }, [isInactiveStudent, packageExpiryStatus]);
 
   const studentOrders = useMemo(() => {
     if (!currentUser) return [];
@@ -520,7 +523,7 @@ export const StudentDashboard: React.FC = () => {
         return 'PDF';
       case 'videos':
         return hasVideoPackageAccess
-          ? 'Lifetime ✓'
+          ? 'Active ✓'
           : `රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()}`;
       case 'package':
         return userTier.toUpperCase();
@@ -640,9 +643,8 @@ export const StudentDashboard: React.FC = () => {
               </div>
               <div className="mt-3 flex items-center justify-between text-[11px] font-semibold bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
                 <span className="text-slate-600 uppercase font-bold">{userTier} Plan</span>
-                <span className={`flex items-center gap-1.5 ${validityInfo.statusColor}`}>
-                  <span className={`w-1.5 h-1.5 rounded-full ${validityInfo.dotColor}`} />
-                  <span>{validityInfo.shortText}</span>
+                <span className={`${validityInfo.statusColor} tabular-nums`}>
+                  {validityInfo.shortText}
                 </span>
               </div>
             </div>
@@ -1072,18 +1074,18 @@ export const StudentDashboard: React.FC = () => {
                   onNavigateCategory={(cat) => handleSelectCategory(cat)}
                 />
 
-                {/* Complete Paid Lifetime Video Course Card (Visible to ALL Students) */}
+                {/* Complete Paid Video Course Add-on Card */}
                 <div className="bg-[#092B63] bg-gradient-to-br from-[#092B63] via-[#0F397D] to-[#164B9B] text-white rounded-2xl p-4 sm:p-6 shadow-md border border-blue-900/40">
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                     <div className="space-y-2.5 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase bg-amber-400 text-slate-900 px-2.5 py-0.5 rounded">
                           <Film className="w-3.5 h-3.5" />
-                          <span>Life Time Video Package</span>
+                          <span>Video Course Add-on</span>
                         </span>
                         <span className="text-[11px] font-bold bg-white/15 text-blue-100 px-2.5 py-0.5 rounded">
                           {hasVideoPackageAccess
-                            ? '✓ ඔබට මෙම පැකේජය සක්‍රියයි (Lifetime Access)'
+                            ? '✓ ඔබට මෙම පැකේජය සක්‍රියයි (Active)'
                             : hasPendingVideoOrder
                             ? '⏳ ගෙවීම පරීක්ෂා වෙමින් පවතී'
                             : 'වෙනම මිලදී ගත යුතු විශේෂ පාඨමාලාවකි'}
@@ -1091,10 +1093,10 @@ export const StudentDashboard: React.FC = () => {
                       </div>
 
                       <h2 className="text-lg sm:text-xl font-black text-white">
-                        සම්පූර්ණ වීඩියෝ පාඨමාලාව (Life Time)
+                        සම්පූර්ණ වීඩියෝ පාඨමාලාව (Complete Course)
                       </h2>
                       <p className="text-xs sm:text-sm text-blue-100 leading-relaxed max-w-2xl">
-                        EPS-TOPIK නිල පෙළපොත් 1 සහ 2 හි සියලුම පාඩම් සරල සිංහලෙන්. Silver, Gold සහ Premium පැකේජ ලබාගත් සිසුන්ද මෙම වීඩියෝ පාඨමාලාව වෙනම මුදල් ගෙවා Life Time ලබාගත යුතුය.
+                        EPS-TOPIK නිල පෙළපොත් 1 සහ 2 හි සියලුම පාඩම් සරල සිංහලෙන්. Silver, Gold සහ Premium පැකේජ ලබාගත් සිසුන්ද මෙම වීඩියෝ පාඨමාලාව වෙනම මුදල් ගෙවා ලබාගත යුතුය.
                       </p>
 
                       {/* 4-Tier Price Comparison Strip */}
@@ -1312,8 +1314,8 @@ export const StudentDashboard: React.FC = () => {
                           }`}
                         >
                           {hasVideoPackageAccess
-                            ? 'Lifetime Active ✓'
-                            : `රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()} · Life Time`}
+                            ? '2 Years Active ✓'
+                            : `රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()} · 2 Years`}
                         </span>
                       </div>
                       <div>
@@ -1323,7 +1325,7 @@ export const StudentDashboard: React.FC = () => {
                         <p className="text-xs text-slate-500 mt-1">
                           {hasVideoPackageAccess
                             ? `වීඩියෝ කැටගරි ${activeVideoCategoriesCount || 1} ක් · තෝරාගෙන නරඹන්න.`
-                            : `ඔබට (${userTier.toUpperCase()}) රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()} (Life Time)`}
+                            : `ඔබට (${userTier.toUpperCase()}) රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()} (2 Years)`}
                         </p>
                       </div>
                     </button>
@@ -1853,7 +1855,7 @@ export const StudentDashboard: React.FC = () => {
                                   <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-black tabular-nums">
                                     {exp.daysRemaining !== null
                                       ? `තව දින ${exp.daysRemaining}ක්`
-                                      : 'Lifetime Active'}
+                                      : 'Active'}
                                   </span>
                                 )}
                               </div>
@@ -1894,7 +1896,7 @@ export const StudentDashboard: React.FC = () => {
                         <span>
                           සම්පූර්ණ වීඩියෝ පාඨමාලාව:{' '}
                           {hasVideoPackageAccess
-                            ? 'Lifetime Active ✓'
+                            ? 'Active ✓'
                             : hasPendingVideoOrder
                             ? 'Pending Verification'
                             : `ලබාගෙන නොමැත (රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()})`}
@@ -1904,13 +1906,10 @@ export const StudentDashboard: React.FC = () => {
 
                     {userTier !== 'premium' && (
                       <button
-                        onClick={() => {
-                          setSelectedCheckoutPackage('premium');
-                          setActiveModal('checkout');
-                        }}
+                        onClick={() => openPlanCheckout('premium')}
                         className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-[#092B63] hover:bg-[#164B9B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                       >
-                        ⭐ ඉහළ පැකේජයකට මාරු වන්න
+                        ⭐ Premium (2 Years) වෙත Upgrade වන්න
                       </button>
                     )}
                   </div>
@@ -2009,11 +2008,18 @@ export const StudentDashboard: React.FC = () => {
 
                 {/* Upgrade Options */}
                 <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
-                  <div>
-                    <h3 className="text-sm font-black text-slate-900">ලබාගත හැකි පැකේජ (Packages)</h3>
-                    <p className="text-xs text-slate-500">
-                      ඔබට ගැළපෙන පැකේජයක් තෝරාගෙන බැංකු රිසිට්පත (Slip) ඇතුළත් කර ගිණුම Upgrade කරගන්න.
-                    </p>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900">ලබාගත හැකි පැකේජ (Packages)</h3>
+                      <p className="text-xs text-slate-500">
+                        ඉහළ පැකේජයකට ඕනෑම වේලාවක Upgrade විය හැක. දැනට ඇති පැකේජය දීර්ඝ කළ හැක්කේ කල් ඉකුත් වීමට දින 2කට පෙර සිට පමණි.
+                      </p>
+                    </div>
+                    {packageExpiryStatus.expiresAt && packageExpiryStatus.isActivePaid && (
+                      <div className="text-xs font-bold text-[#092B63] bg-blue-50 border border-blue-200 rounded-lg px-3 py-1.5 tabular-nums whitespace-nowrap">
+                        Expire: {packageExpiryStatus.expiresAt} (තව දින {packageExpiryStatus.daysRemaining})
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -2021,22 +2027,43 @@ export const StudentDashboard: React.FC = () => {
                       .filter((p) => p.tier !== 'free')
                       .map((pkg) => {
                         const isCurrent = pkg.tier === userTier;
+                        const elig = evaluateTargetPlanEligibility(currentUser, pkg.tier);
+                        const isRecommendedUpgrade = pkg.tier === 'premium' && userTier !== 'premium';
                         return (
                           <div
                             key={pkg.tier}
-                            className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${
+                            className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 transition-all ${
                               isCurrent
-                                ? 'border-[#092B63] bg-blue-50/40'
+                                ? 'border-[#092B63] bg-blue-50/40 ring-1 ring-[#092B63]/20'
+                                : isRecommendedUpgrade
+                                ? 'border-indigo-400 bg-indigo-50/20 shadow-sm'
                                 : 'border-slate-200 bg-white'
                             }`}
                           >
                             <div className="space-y-2">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-sm font-black text-slate-900">{pkg.name}</span>
+                                <span className="text-sm font-black text-slate-900">
+                                  {pkg.name}
+                                  {isCurrent && (
+                                    <span className="ml-1.5 text-[10px] font-black text-emerald-700">
+                                      (දැනට සක්‍රියයි)
+                                    </span>
+                                  )}
+                                </span>
                                 <span className="text-[11px] font-bold text-[#092B63]">
-                                  {pkg.durationText}
+                                  {pkg.tier === 'premium' ? 'අවුරුදු 2 (2 Years)' : pkg.durationText}
                                 </span>
                               </div>
+                              {isCurrent && packageExpiryStatus.expiresAt && (
+                                <div className="text-[11px] font-semibold text-slate-700 tabular-nums">
+                                  වලංගු කාලය අවසන් දිනය: {packageExpiryStatus.expiresAt}
+                                </div>
+                              )}
+                              {isRecommendedUpgrade && (
+                                <div className="text-[11px] font-bold text-indigo-700">
+                                  ⭐ වසර 2ක සම්පූර්ණ අසීමිත පුහුණුව සඳහා හොඳම තේරීම
+                                </div>
+                              )}
                               <div className="text-2xl font-black text-[#092B63] tabular-nums">
                                 රු. {pkg.discountedPrice.toLocaleString()}
                               </div>
@@ -2050,39 +2077,60 @@ export const StudentDashboard: React.FC = () => {
                               </ul>
                             </div>
 
-                            <button
-                              onClick={() => {
-                                setSelectedCheckoutPackage(
-                                  pkg.tier as 'silver' | 'gold' | 'premium'
-                                );
-                                setActiveModal('checkout');
-                              }}
-                              className={`w-full py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
-                                isCurrent
-                                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                  : 'bg-[#092B63] hover:bg-[#164B9B] text-white'
-                              }`}
-                            >
-                              {isCurrent ? 'කාලය දීර්ඝ කරන්න (Renew)' : 'මෙම පැකේජය ගන්න →'}
-                            </button>
+                            {elig.allowed ? (
+                              <button
+                                onClick={() => openPlanCheckout(pkg.tier as 'silver' | 'gold' | 'premium')}
+                                className={`w-full py-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                                  isCurrent
+                                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                    : isRecommendedUpgrade
+                                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                                    : 'bg-[#092B63] hover:bg-[#164B9B] text-white'
+                                }`}
+                              >
+                                {isCurrent
+                                  ? 'කාලය දීර්ඝ කරන්න (Renew Now)'
+                                  : elig.isUpgrade
+                                  ? `BUY NOW · Upgrade to ${pkg.tier.toUpperCase()} →`
+                                  : 'මෙම පැකේජය ගන්න →'}
+                              </button>
+                            ) : (
+                              <div className="space-y-1">
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="w-full py-2.5 rounded-xl text-xs font-bold bg-slate-100 text-slate-500 border border-slate-200 cursor-not-allowed flex items-center justify-center gap-1.5"
+                                >
+                                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {isCurrent
+                                      ? `Renew opens ${elig.renewalUnlockDate || ''}`
+                                      : 'Active higher plan'}
+                                  </span>
+                                </button>
+                                <p className="text-[10px] text-slate-500 text-center tabular-nums">
+                                  කල් ඉකුත් වීමට දින 2කට පෙර ({elig.renewalUnlockDate}) දීර්ඝ කළ හැක
+                                </p>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
                   </div>
 
                   {/* Separate Paid Add-on: Complete Video Course Package */}
-                  <div className="mt-4 rounded-2xl border-2 border-indigo-200 bg-indigo-50/40 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="mt-4 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[10px] font-black uppercase bg-[#092B63] text-white px-2.5 py-0.5 rounded">
-                          Life Time Video Add-on
+                          Special Video Add-on
                         </span>
                         <span className="text-[11px] font-bold text-indigo-900">
                           සම්පූර්ණ වීඩියෝ පාඨමාලාව (වෙනම මිලදී ගත යුතුය)
                         </span>
                       </div>
                       <h4 className="text-base font-black text-slate-900">
-                        ඔබගේ මිල ({userTier.toUpperCase()} Plan): රු. {VIDEO_COURSE_PRICES[userTier].toLocaleString()} · Life Time
+                        ඔබගේ මිල ({userTier.toUpperCase()} Plan): රු. {VIDEO_COURSE_PRICES[userTier].toLocaleString()}
                       </h4>
                       <p className="text-xs text-slate-600">
                         Free: රු. 5,500 · Silver: රු. 5,000 · Gold: රු. 4,000 · Premium: රු. 3,000
@@ -2094,7 +2142,7 @@ export const StudentDashboard: React.FC = () => {
                         onClick={() => handleSelectCategory('videos')}
                         className="w-full lg:w-auto px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
                       >
-                        Lifetime Active ✓ · වීඩියෝ නරඹන්න →
+                        Active ✓ · වීඩියෝ නරඹන්න →
                       </button>
                     ) : hasPendingVideoOrder ? (
                       <span className="w-full lg:w-auto px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300 sm:whitespace-nowrap text-center shrink-0">
@@ -2102,10 +2150,7 @@ export const StudentDashboard: React.FC = () => {
                       </span>
                     ) : (
                       <button
-                        onClick={() => {
-                          setSelectedCheckoutPackage('video_course');
-                          setActiveModal('checkout');
-                        }}
+                        onClick={() => openPlanCheckout('video_course')}
                         className="w-full lg:w-auto px-4 sm:px-5 py-2.5 rounded-xl text-xs font-bold bg-[#092B63] hover:bg-[#164B9B] text-white transition-colors sm:whitespace-nowrap text-center shrink-0 cursor-pointer"
                       >
                         සම්පූර්ණ වීඩියෝ පාඨමාලාව ගන්න →

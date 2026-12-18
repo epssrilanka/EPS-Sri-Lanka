@@ -593,7 +593,7 @@ export const PayHereReturnPage: React.FC = () => {
                       <span className="font-bold text-slate-900">
                         {viewState === 'success'
                           ? receiptData.validUntil === 'unlimited'
-                            ? 'සදාකාලිකව (Lifetime)'
+                            ? 'අවුරුදු 2 (2 Years · 730 Days)'
                             : receiptData.validUntil
                             ? `${receiptData.validUntil} දක්වා`
                             : 'සක්‍රියයි (Active)'

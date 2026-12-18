@@ -1107,7 +1107,7 @@ export const AdminPanel: React.FC = () => {
   const [upgradeModalOpen, setUpgradeModalOpen] = useState(false);
   const [upgradingStudent, setUpgradingStudent] = useState<User | null>(null);
   const [targetUpgradeTier, setTargetUpgradeTier] = useState<PackageTier>('premium');
-  const [upgradeDuration, setUpgradeDuration] = useState<'1_month' | '6_months' | 'unlimited'>('unlimited');
+  const [upgradeDuration, setUpgradeDuration] = useState<'1_month' | '6_months' | '2_years'>('2_years');
 
   const handleOpenEditStudent = (user: User) => {
     setEditingStudentId(user.id);
@@ -1135,13 +1135,13 @@ export const AdminPanel: React.FC = () => {
   const handleOpenUpgradeStudent = (user: User) => {
     setUpgradingStudent(user);
     setTargetUpgradeTier('premium');
-    setUpgradeDuration('unlimited');
+    setUpgradeDuration('2_years');
     setUpgradeModalOpen(true);
   };
 
   const handleConfirmUpgrade = () => {
     if (!upgradingStudent) return;
-    let validity = 'unlimited';
+    let validity = new Date(Date.now() + 730 * 86400000).toISOString().split('T')[0];
     if (upgradeDuration === '1_month') {
       validity = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
     } else if (upgradeDuration === '6_months') {
@@ -1194,6 +1194,7 @@ export const AdminPanel: React.FC = () => {
       merchantIdValid?: boolean;
       merchantIdLooksLikeSandbox?: boolean;
       merchantSecretLength?: number;
+      merchantSecretLooksTruncated?: boolean;
       merchantSecretFormatOk?: boolean;
       merchantSecretMatchesAppSecret?: boolean;
       merchantSecretLooksLikeMd5Hex?: boolean;
@@ -1213,6 +1214,7 @@ export const AdminPanel: React.FC = () => {
     matchesWww?: boolean;
     matchesAppSecret?: boolean;
     candidateLength?: number;
+    candidateLooksTruncated?: boolean;
     candidateFingerprint?: string | null;
     activePrimaryFingerprint?: string | null;
     activeWwwFingerprint?: string | null;
@@ -2061,6 +2063,7 @@ export const AdminPanel: React.FC = () => {
             merchantIdValid?: boolean;
             merchantIdLooksLikeSandbox?: boolean;
             merchantSecretLength?: number;
+            merchantSecretLooksTruncated?: boolean;
             merchantSecretFormatOk?: boolean;
             merchantSecretMatchesAppSecret?: boolean;
             merchantSecretLooksLikeMd5Hex?: boolean;
@@ -2102,6 +2105,7 @@ export const AdminPanel: React.FC = () => {
         matchesWww: Boolean(res.matchesWww),
         matchesAppSecret: Boolean(res.matchesAppSecret),
         candidateLength: Number(res.candidateLength ?? 0),
+        candidateLooksTruncated: Boolean(res.candidateLooksTruncated),
         candidateFingerprint:
           typeof res.candidateFingerprint === 'string' ? res.candidateFingerprint : null,
         activePrimaryFingerprint:
@@ -2921,12 +2925,17 @@ export const AdminPanel: React.FC = () => {
                 <div className="space-y-4">
                   {filteredPendingOrders.map((ord) => {
                     const pkg = packages.find((p) => p.tier === ord.packageTier);
-                    const durationDays = pkg?.durationDays ?? (ord.packageTier === 'silver' ? 30 : ord.packageTier === 'gold' ? 180 : -1);
+                    const durationDays =
+                      pkg?.durationDays && pkg.durationDays > 0
+                        ? pkg.durationDays
+                        : ord.packageTier === 'silver'
+                        ? 30
+                        : ord.packageTier === 'gold'
+                        ? 180
+                        : 730;
                     const durationLabel =
                       ord.packageTier === 'video_course'
-                        ? 'Life Time'
-                        : durationDays <= 0 || durationDays === -1
-                        ? 'Lifetime'
+                        ? 'Video Course'
                         : `දින ${durationDays}`;
                     const isBusy = processingOrderId === ord.id;
                     const matchedPayHereNotif =
@@ -5097,7 +5106,7 @@ NOTIFY pgrst, 'reload schema';`}
                           )}
                           {hasVid && (
                             <span className="text-[10px] font-black bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded">
-                              Video Course: Lifetime ✓
+                              Video Course ✓
                             </span>
                           )}
                         </div>
@@ -5110,7 +5119,9 @@ NOTIFY pgrst, 'reload schema';`}
                             වලංගු කාලය:{' '}
                             <strong>
                               {u.packageValidUntil === 'unlimited'
-                                ? 'සදාකාලිකයි (Lifetime)'
+                                ? u.packageTier === 'free'
+                                  ? 'Free Plan'
+                                  : 'අවුරුදු 2 (2 Years)'
                                 : u.packageValidUntil === 'pending'
                                 ? 'අනුමැතිය බලාපොරොත්තුවෙන් (Pending)'
                                 : u.packageValidUntil === 'expired'
@@ -6122,11 +6133,17 @@ NOTIFY pgrst, 'reload schema';`}
                               {[
                                 { key: 'merchantId', label: 'PAYHERE_MERCHANT_ID' },
                                 { key: 'merchantSecret', label: 'PAYHERE_MERCHANT_SECRET' },
-                                { key: 'wwwMerchantSecret', label: 'PAYHERE_WWW_MERCHANT_SECRET (Optional)' },
+                                { key: 'payhereEnv', label: 'PAYHERE_ENV (live)' },
+                                { key: 'registeredDomainEnv', label: 'PAYHERE_REGISTERED_DOMAIN' },
                                 { key: 'serviceRoleKey', label: 'SUPABASE_SERVICE_ROLE_KEY' },
+                                { key: 'appId', label: 'PAYHERE_APP_ID (Optional)' },
+                                { key: 'appSecret', label: 'PAYHERE_APP_SECRET (Optional)' },
                               ].map((item) => {
                                 const ok = Boolean(integrationsStatus.configured?.[item.key]);
-                                const isOptional = item.key === 'wwwMerchantSecret';
+                                const isOptional =
+                                  item.key === 'appId' ||
+                                  item.key === 'appSecret' ||
+                                  item.key === 'wwwMerchantSecret';
                                 return (
                                   <span
                                     key={item.key}
@@ -6167,10 +6184,16 @@ NOTIFY pgrst, 'reload schema';`}
                                     Domain: {integrationsStatus.registeredDomain || 'epssrilanka.lk'}
                                   </span>
                                 </div>
-                                {(integrationsStatus.diagnostics.merchantSecretMatchesAppSecret ||
+                                {(integrationsStatus.diagnostics.merchantSecretLooksTruncated ||
+                                  integrationsStatus.diagnostics.merchantSecretMatchesAppSecret ||
                                   integrationsStatus.diagnostics.merchantSecretLooksLikeMd5Hex ||
                                   integrationsStatus.diagnostics.merchantIdLooksLikeSandbox) && (
                                   <div className="bg-rose-50 border border-rose-200 rounded-lg p-2.5 text-[11px] text-rose-900 font-bold space-y-1">
+                                    {integrationsStatus.diagnostics.merchantSecretLooksTruncated && (
+                                      <p>
+                                        ⚠ දෝෂය: Cloudflare හි PAYHERE_MERCHANT_SECRET අගය ඉතා කෙටියි ({integrationsStatus.diagnostics.merchantSecretLength} chars)! PayHere Portal හි කහ පැහැති කොටුව තුළ පෙනෙන්නේ මුල් අකුරු කිහිපය පමණක් වන බැවින් කොටුව තුළ click කර Ctrl+A → Ctrl+C මගින් සම්පූර්ණ Secret එකම (= ලකුණු ඇතුළුව) copy කර යොදන්න (PH-0014 ඇතිවීමට ප්‍රධාන හේතුවකි).
+                                      </p>
+                                    )}
                                     {integrationsStatus.diagnostics.merchantSecretMatchesAppSecret && (
                                       <p>
                                         ⚠ දෝෂය: ඔබ Cloudflare හි PAYHERE_MERCHANT_SECRET සඳහා Business App හි APP SECRET එක යොදා ඇත! PayHere Portal හි Domain Integration පේළියේ ඇති Merchant Secret එක යොදන්න.
@@ -6252,6 +6275,10 @@ NOTIFY pgrst, 'reload schema';`}
                         >
                           {verifySecretResult.error ? (
                             <p>{verifySecretResult.error}</p>
+                          ) : verifySecretResult.candidateLooksTruncated ? (
+                            <p>
+                              ⚠ ඔබ paste කළ Secret අගය කෙටියි ({verifySecretResult.candidateLength} chars)! PayHere Portal හි කහ පැහැති කොටුව ඇතුළත click කර <strong>Ctrl + A</strong> → <strong>Ctrl + C</strong> ඔබා සම්පූර්ණ Secret එකම copy කර නැවත පරීක්ෂා කරන්න.
+                            </p>
                           ) : verifySecretResult.matchesPrimary ? (
                             <p>
                               ✓ ගැළපේ! ඔබ ඇතුළත් කළ Secret එක Cloudflare Production හි <code>PAYHERE_MERCHANT_SECRET</code> සමඟ 100% සමානයි (Hash#{verifySecretResult.candidateFingerprint}).
@@ -8656,9 +8683,9 @@ NOTIFY pgrst, 'reload schema';`}
                   onChange={(e) => setTargetUpgradeTier(e.target.value as any)}
                   className="w-full p-2.5 rounded-lg border border-slate-300 font-bold bg-white"
                 >
-                  <option value="premium">⭐ Premium Plan (Unlimited Access)</option>
-                  <option value="gold">Gold Package (මාස 6)</option>
-                  <option value="silver">Silver Package (මාස 1)</option>
+                  <option value="premium">⭐ Premium Plan (අවුරුදු 2 / 730 Days)</option>
+                  <option value="gold">Gold Package (මාස 6 / 180 Days)</option>
+                  <option value="silver">Silver Package (මාස 1 / 30 Days)</option>
                   <option value="free">Free Plan</option>
                 </select>
               </div>
@@ -8670,9 +8697,9 @@ NOTIFY pgrst, 'reload schema';`}
                   onChange={(e) => setUpgradeDuration(e.target.value as any)}
                   className="w-full p-2.5 rounded-lg border border-slate-300 bg-white"
                 >
-                  <option value="unlimited">Unlimited (සදහටම / Lifetime)</option>
-                  <option value="6_months">මාස 6ක් (6 Months)</option>
-                  <option value="1_month">මාස 1ක් (1 Month)</option>
+                  <option value="2_years">අවුරුදු 2ක් (2 Years · දින 730)</option>
+                  <option value="6_months">මාස 6ක් (6 Months · දින 180)</option>
+                  <option value="1_month">මාස 1ක් (1 Month · දින 30)</option>
                 </select>
               </div>
 
@@ -9375,10 +9402,10 @@ NOTIFY pgrst, 'reload schema';`}
                   </div>
 
                   <div>
-                    <label className="font-bold text-slate-700 block mb-1">වලංගු දින ගණන (Days, -1 = Lifetime)</label>
+                    <label className="font-bold text-slate-700 block mb-1">වලංගු දින ගණන (Days — Silver: 30, Gold: 180, Premium: 730)</label>
                     <input
                       type="number"
-                      min={-1}
+                      min={0}
                       value={pkgDurationDays}
                       onChange={(e) => setPkgDurationDays(Number(e.target.value))}
                       className="w-full p-2.5 rounded-lg border border-slate-300 font-mono"

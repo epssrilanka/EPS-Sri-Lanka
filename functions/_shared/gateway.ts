@@ -1707,7 +1707,7 @@ async function persistStudentWhatsappSentState(
 
 function normalizeStudentRowForClient(row: Record<string, unknown>): Record<string, unknown> {
   const pkgValid = String(row.package_valid_until || 'pending');
-  const pkgTier = String(row.package_tier || 'free');
+  const pkgTier = String(row.package_tier || 'free').toLowerCase();
   const approvalStatus =
     row.approval_status === 'pending' || row.approval_status === 'rejected' || row.approval_status === 'approved'
       ? row.approval_status
@@ -1720,22 +1720,34 @@ function normalizeStudentRowForClient(row: Record<string, unknown>): Record<stri
       : approvalStatus === 'approved' && pkgValid !== 'pending';
   const isActive = Boolean(rawIsActive && approvalStatus === 'approved');
 
+  const today = new Date().toISOString().split('T')[0];
   let finalTier = pkgTier;
   let finalValid = pkgValid;
   let expired = false;
-  if (
-    row.role !== 'admin' &&
-    pkgTier !== 'free' &&
-    pkgValid &&
-    pkgValid !== 'unlimited' &&
-    pkgValid !== 'pending' &&
-    pkgValid !== 'expired'
-  ) {
-    const today = new Date().toISOString().split('T')[0];
-    if (pkgValid < today) {
-      finalTier = 'free';
-      finalValid = 'expired';
-      expired = true;
+
+  if (row.role !== 'admin') {
+    if (pkgTier === 'free') {
+      if (pkgValid === 'unlimited') finalValid = 'free';
+    } else if (pkgValid !== 'pending' && pkgValid !== 'expired') {
+      let concreteValid = pkgValid;
+      if (pkgValid === 'unlimited' || !/^\d{4}-\d{2}-\d{2}$/.test(pkgValid)) {
+        const anchorRaw = String(row.activated_at || row.registered_at || row.created_at || '');
+        const anchorDate =
+          anchorRaw && !Number.isNaN(Date.parse(anchorRaw))
+            ? new Date(anchorRaw).toISOString().split('T')[0]
+            : today;
+        const defaultDays = pkgTier === 'silver' ? 30 : pkgTier === 'gold' ? 180 : 730;
+        const anchorMs = Date.parse(`${anchorDate}T00:00:00.000Z`);
+        concreteValid = new Date((Number.isNaN(anchorMs) ? Date.now() : anchorMs) + defaultDays * 86400000)
+          .toISOString()
+          .split('T')[0];
+      }
+      finalValid = concreteValid;
+      if (concreteValid < today) {
+        finalTier = 'free';
+        finalValid = 'expired';
+        expired = true;
+      }
     }
   }
 
@@ -2978,6 +2990,44 @@ export async function handleGatewayAction(
           normalizeFullPhone(String(byNic.data[0].whatsapp || '')) === normPhone
         ) {
           existingStudent = byNic.data[0];
+        }
+      }
+
+      // Enforce 2-day renewal/downgrade window rule on Silver / Gold / Premium orders
+      if (
+        existingStudent &&
+        ['silver', 'gold', 'premium'].includes(packageTier.toLowerCase())
+      ) {
+        const tierRankMap: Record<string, number> = { free: 0, silver: 1, gold: 2, premium: 3 };
+        const normStu = normalizeStudentRowForClient(existingStudent);
+        const activeTier = String(normStu.package_tier || 'free').toLowerCase();
+        const activeValid = String(normStu.package_valid_until || 'pending');
+        const activeRank = tierRankMap[activeTier] ?? 0;
+        const targetRank = tierRankMap[packageTier.toLowerCase()] ?? 0;
+
+        if (
+          normStu.is_active === true &&
+          activeRank > 0 &&
+          targetRank <= activeRank &&
+          /^\d{4}-\d{2}-\d{2}$/.test(activeValid)
+        ) {
+          const todayIso = new Date().toISOString().split('T')[0];
+          const todayMs = Date.parse(`${todayIso}T00:00:00.000Z`);
+          const expMs = Date.parse(`${activeValid}T00:00:00.000Z`);
+          const daysRemaining = Math.ceil((expMs - todayMs) / 86400000);
+          if (daysRemaining > 2) {
+            const unlockDate = new Date(expMs - 2 * 86400000).toISOString().split('T')[0];
+            return {
+              status: 200,
+              body: {
+                ok: false,
+                error:
+                  targetRank === activeRank
+                    ? `Your ${activeTier.toUpperCase()} plan is active until ${activeValid} (${daysRemaining} days left). Renewal opens on ${unlockDate} (2 days before expiry).`
+                    : `You are currently on ${activeTier.toUpperCase()} until ${activeValid}. Lower-tier plans open on ${unlockDate}.`,
+              },
+            };
+          }
         }
       }
 
@@ -5329,14 +5379,23 @@ export async function handleGatewayAction(
       if (!stu) return { status: 200, body: { ok: false, error: 'Student not found' } };
 
       const nowIso = new Date().toISOString();
+      const stuTier = String(stu.package_tier || 'free').toLowerCase();
+      const defaultPaidValidity = () => {
+        const d = stuTier === 'silver' ? 30 : stuTier === 'gold' ? 180 : 730;
+        return new Date(Date.now() + d * 86400000).toISOString().split('T')[0];
+      };
       const nextValidUntil =
         active && stu.package_valid_until === 'pending'
-          ? stu.package_tier === 'free'
-            ? 'unlimited'
-            : String(stu.package_valid_until)
-          : !active && stu.package_tier === 'free'
+          ? stuTier === 'free'
+            ? 'free'
+            : defaultPaidValidity()
+          : !active && stuTier === 'free'
           ? 'pending'
-          : String(stu.package_valid_until || 'unlimited');
+          : stuTier === 'free'
+          ? 'free'
+          : /^\d{4}-\d{2}-\d{2}$/.test(String(stu.package_valid_until || ''))
+          ? String(stu.package_valid_until)
+          : defaultPaidValidity();
 
       const upd = await sbRest(env, `students?id=eq.${encodeURIComponent(targetId)}`, {
         method: 'PATCH',
@@ -5350,7 +5409,7 @@ export async function handleGatewayAction(
       if (!upd.ok && String(upd.error || '').includes('is_active')) {
         await sbRest(env, `students?id=eq.${encodeURIComponent(targetId)}`, {
           method: 'PATCH',
-          body: { package_valid_until: active ? 'unlimited' : 'pending' },
+          body: { package_valid_until: active ? nextValidUntil : 'pending' },
         });
       }
 
@@ -5834,7 +5893,13 @@ export async function handleGatewayAction(
                   activated_at: stu.activated_at || nowIso,
                 };
                 if (stu.package_valid_until === 'pending') {
-                  stuPatch.package_valid_until = 'unlimited';
+                  const stTier = String(stu.package_tier || 'free').toLowerCase();
+                  if (stTier === 'free') {
+                    stuPatch.package_valid_until = 'free';
+                  } else {
+                    const d = stTier === 'silver' ? 30 : stTier === 'gold' ? 180 : 730;
+                    stuPatch.package_valid_until = new Date(Date.now() + d * 86400000).toISOString().split('T')[0];
+                  }
                 }
                 const updStu = await sbRest<Record<string, unknown>[]>(
                   env,
@@ -5974,14 +6039,15 @@ export async function handleGatewayAction(
       );
       const pkgRow = Array.isArray(pkgsRes.data) ? pkgsRes.data[0] : undefined;
       const defaultDurationDays =
-        resolvedTier === 'silver' ? 30 : resolvedTier === 'gold' ? 180 : -1;
+        resolvedTier === 'silver' ? 30 : resolvedTier === 'gold' ? 180 : 730;
+      const rawPkgDuration = Number(pkgRow?.duration_days ?? defaultDurationDays);
       const durationDays = isVideoCourseOrder
-        ? -1
-        : Number(pkgRow?.duration_days ?? defaultDurationDays);
-      const validity =
-        durationDays <= 0 || durationDays === -1
-          ? 'unlimited'
-          : new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0];
+        ? 730
+        : resolvedTier === 'premium'
+        ? (rawPkgDuration > 0 && rawPkgDuration <= 730 ? rawPkgDuration : 730)
+        : rawPkgDuration > 0
+        ? rawPkgDuration
+        : defaultDurationDays;
 
       // 4. Find or create matching student account in students table
       const allStuRes = await sbRest<Record<string, unknown>[]>(env, 'students?select=*');
@@ -6007,6 +6073,27 @@ export async function handleGatewayAction(
       const isNewStudent = !matchedStudent;
       const nowIso = new Date().toISOString();
       const todayIso = nowIso.split('T')[0];
+
+      // Compute expiry: if renewing SAME active tier within 2 days of expiry, extend from existing expiry date
+      let validity = new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0];
+      if (!isVideoCourseOrder && matchedStudent) {
+        const existingNorm = normalizeStudentRowForClient(matchedStudent);
+        const existingTierNorm = String(existingNorm.package_tier || 'free').toLowerCase();
+        const existingValidNorm = String(existingNorm.package_valid_until || '');
+        if (
+          existingTierNorm === resolvedTier.toLowerCase() &&
+          /^\d{4}-\d{2}-\d{2}$/.test(existingValidNorm) &&
+          existingValidNorm >= todayIso
+        ) {
+          const baseMs = Date.parse(`${existingValidNorm}T00:00:00.000Z`);
+          const todayMs = Date.parse(`${todayIso}T00:00:00.000Z`);
+          const remDays = Math.ceil((baseMs - todayMs) / 86400000);
+          if (remDays <= 2 && !Number.isNaN(baseMs)) {
+            validity = new Date(baseMs + durationDays * 86400000).toISOString().split('T')[0];
+          }
+        }
+      }
+
       const studentIdToSync = matchedStudent
         ? String(matchedStudent.id)
         : `user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -6019,11 +6106,9 @@ export async function handleGatewayAction(
         ).trim();
 
       const preservedTier = String(matchedStudent?.package_tier || 'free');
-      const preservedValidUntil =
-        matchedStudent?.package_valid_until &&
-        String(matchedStudent.package_valid_until) !== 'pending'
-          ? String(matchedStudent.package_valid_until)
-          : 'unlimited';
+      const preservedValidUntil = matchedStudent
+        ? String(normalizeStudentRowForClient(matchedStudent).package_valid_until || 'free')
+        : 'free';
 
       const nextPkgTier = isVideoCourseOrder ? preservedTier : resolvedTier;
       const nextValidUntil = isVideoCourseOrder ? preservedValidUntil : validity;
@@ -6864,7 +6949,7 @@ export async function handleGatewayAction(
                 approval_status: 'approved',
               };
               if (stuRow.package_valid_until === 'pending') {
-                stuPatch.package_valid_until = 'unlimited';
+                stuPatch.package_valid_until = 'free';
               }
               await sbRest(env, `students?id=eq.${encodeURIComponent(targetStuId)}`, {
                 method: 'PATCH',

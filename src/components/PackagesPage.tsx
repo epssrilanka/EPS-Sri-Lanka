@@ -1,11 +1,16 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
 import { PackagesSection } from './PackagesSection';
-import { LecturerVideoCoursesSection } from './LecturerVideoCoursesSection';
-import { ArrowLeft, ArrowRight, CreditCard, LogIn, UserPlus } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CreditCard, LogIn, ShoppingCart, UserPlus } from 'lucide-react';
 
 export const PackagesPage: React.FC = () => {
-  const { currentUser, setActiveView, setSelectedCheckoutPackage } = useApp();
+  const {
+    currentUser,
+    setActiveView,
+    openPlanCheckout,
+    lecturerVideoCart,
+    openLecturerCheckout,
+  } = useApp();
   const isStudent = currentUser?.role === 'student';
 
   return (
@@ -42,16 +47,23 @@ export const PackagesPage: React.FC = () => {
                 </button>
               </>
             )}
+            {lecturerVideoCart.length > 0 && (
+              <button
+                type="button"
+                onClick={() => openLecturerCheckout(lecturerVideoCart, true)}
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <ShoppingCart className="w-3.5 h-3.5" />
+                <span>Cart ({lecturerVideoCart.length})</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => {
-                setSelectedCheckoutPackage('premium');
-                setActiveView('checkout');
-              }}
+              onClick={() => openPlanCheckout('premium')}
               className="min-h-[40px] px-4 py-2 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <CreditCard className="w-3.5 h-3.5 text-amber-300" />
-              <span>පැකේජ මිලදී ගැනීම්</span>
+              <span>Checkout & Upgrade</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
@@ -59,10 +71,6 @@ export const PackagesPage: React.FC = () => {
       </div>
 
       <PackagesSection />
-
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16">
-        <LecturerVideoCoursesSection variant="home" />
-      </div>
     </div>
   );
 };

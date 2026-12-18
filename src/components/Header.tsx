@@ -147,32 +147,32 @@ export const Header: React.FC = () => {
   }> = [
     {
       target: 'beginner',
-      title: 'මුල සිට කොරියානු',
-      subtitle: 'හෝඩිය, ස්වර හා ව්‍යංජන අකුරු',
+      title: 'Beginner Korean (Hangul)',
+      subtitle: 'Korean alphabet, vowels, consonants & pronunciation',
       icon: <Languages className="w-4 h-4 text-[#C51D3A] shrink-0 mt-0.5" />,
     },
     {
       target: 'books',
-      title: 'පොත් 1 & 2 (PDF)',
-      subtitle: 'නිල EPS-TOPIK පෙළ පොත් සහ අත්පොත්',
+      title: 'EPS-TOPIK Textbooks (PDF)',
+      subtitle: 'Official EPS-TOPIK Books 1 & 2 and study guides',
       icon: <BookOpen className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />,
     },
     {
       target: 'audio',
-      title: 'ශබ්ද පට (Audio Pack)',
-      subtitle: 'Listening & Audio පුහුණු පට',
+      title: 'Listening Audio Pack',
+      subtitle: 'Official Korean listening tracks & audio practice',
       icon: <Headphones className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />,
     },
     {
       target: 'dictionary',
-      title: 'කොරියානු ඩික්ෂනරිය',
-      subtitle: 'සිංහල අර්ථ හා ශබ්ද උච්චාරණය',
+      title: 'Korean–Sinhala Dictionary',
+      subtitle: 'Instant Korean translation, phonetics & voice',
       icon: <Search className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />,
     },
     {
       target: 'videos',
-      title: 'සම්පූර්ණ වීඩියෝ පාඨමාලාව',
-      subtitle: 'ගුරු පන්ති සහ සම්පූර්ණ වීඩියෝ පාඨමාලා',
+      title: 'Video Courses & Classes',
+      subtitle: 'Expert lecturer courses & full video lessons',
       icon: <Video className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />,
     },
   ];
@@ -186,13 +186,13 @@ export const Header: React.FC = () => {
     {
       target: 'ubt_exam',
       title: 'UBT Online Exams',
-      subtitle: 'දිනපතා සැබෑ විභාග ආකෘති පත්‍ර',
+      subtitle: 'Realistic timed EPS-TOPIK UBT mock exam papers',
       icon: <GraduationCap className="w-4 h-4 text-[#164B9B] shrink-0 mt-0.5" />,
     },
     {
       target: 'questions',
-      title: 'ප්‍රශ්න බැංකුව 2000+',
-      subtitle: 'සිංහල විවරණ සහිත දෛනික පුහුණුව',
+      title: '2,000+ Question Bank',
+      subtitle: 'Daily EPS-TOPIK practice with Sinhala answers',
       icon: <FileQuestion className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />,
     },
   ];
@@ -207,48 +207,48 @@ export const Header: React.FC = () => {
   }> = [
     {
       key: 'notices',
-      title: 'Notifications සහ නිවේදන',
-      subtitle: 'නවතම Notifications සහ විශේෂ දැන්වීම්',
+      title: 'Notices & Announcements',
+      subtitle: 'Latest notifications, exam alerts & updates',
       icon: <Bell className="w-4 h-4 text-[#C51D3A] shrink-0 mt-0.5" />,
       onSelect: () => handleNav('notices'),
       isActive: activeView === 'notices',
     },
     {
       key: 'registration',
-      title: 'විභාග ලියාපදිංචිය (Register)',
-      subtitle: 'SLBFE EPS-TOPIK විභාගයට ලියාපදිංචි වීම',
+      title: 'EPS Exam Registration',
+      subtitle: 'SLBFE EPS-TOPIK online registration guide',
       icon: <ClipboardCheck className="w-4 h-4 text-[#092B63] shrink-0 mt-0.5" />,
       onSelect: () => handleOpenEpsTab('registration'),
       isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'registration',
     },
     {
       key: 'admission',
-      title: 'Admission ලබා ගැනීම',
-      subtitle: 'SLBFE Korean Exam Admission Portal',
+      title: 'Admission Card Portal',
+      subtitle: 'Check & download SLBFE Korean exam admission',
       icon: <FileBadge2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />,
       onSelect: () => handleOpenEpsTab('admission'),
       isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'admission',
     },
     {
       key: 'dates',
-      title: 'විභාග දින ලබා ගැනීම',
-      subtitle: 'විභාග කාලසටහන් සහ දින පරීක්ෂාව',
+      title: 'EPS Exam Dates',
+      subtitle: 'Official EPS-TOPIK schedules & exam calendar',
       icon: <CalendarDays className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />,
       onSelect: () => handleOpenEpsTab('dates'),
       isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'dates',
     },
     {
       key: 'passport',
-      title: 'පාස්පෝට් සකස් කරගැනීම',
-      subtitle: 'ආගමන විගමන නිල සේවා සහ උපදෙස්',
+      title: 'Passport Services',
+      subtitle: 'Sri Lanka immigration & passport application help',
       icon: <IdCard className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />,
       onSelect: () => handleOpenEpsTab('passport'),
       isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'passport',
     },
     {
       key: 'news',
-      title: 'EPS NEWS & Updates',
-      subtitle: 'SLBFE Official Latest NEWS',
+      title: 'EPS News & Updates',
+      subtitle: 'Latest SLBFE & Korea EPS employment news',
       icon: <Newspaper className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />,
       onSelect: () => handleOpenEpsTab('news'),
       isActive: activeView === 'eps_services' && selectedEpsServiceTab === 'news',
@@ -297,7 +297,7 @@ export const Header: React.FC = () => {
               className={navBtnClass(activeView === 'dashboard')}
             >
               <LayoutDashboard className="w-4 h-4 text-[#092B63]" />
-              <span>මගේ Dashboard</span>
+              <span>My Dashboard</span>
             </button>
           ) : (
             <button
@@ -307,7 +307,7 @@ export const Header: React.FC = () => {
               className={navBtnClass(activeView === 'home')}
             >
               <Home className="w-4 h-4 text-[#092B63]" />
-              <span>මුල් පිටුව</span>
+              <span>Home</span>
             </button>
           )}
 
@@ -328,7 +328,7 @@ export const Header: React.FC = () => {
               className={navBtnClass(isLearnGroupActive || openDropdown === 'learn')}
             >
               <BookOpen className="w-4 h-4 text-[#C51D3A]" />
-              <span>ඉගෙනුම් සම්පත්</span>
+              <span>Learning Resources</span>
               <ChevronDown
                 className={`w-3.5 h-3.5 transition-transform duration-200 ${
                   openDropdown === 'learn' ? 'rotate-180' : ''
@@ -381,7 +381,7 @@ export const Header: React.FC = () => {
               className={navBtnClass(isPracticeGroupActive || openDropdown === 'practice')}
             >
               <GraduationCap className="w-4 h-4 text-[#164B9B]" />
-              <span>විභාග සහ පුහුණු</span>
+              <span>Exams &amp; Practice</span>
               <ChevronDown
                 className={`w-3.5 h-3.5 transition-transform duration-200 ${
                   openDropdown === 'practice' ? 'rotate-180' : ''
@@ -434,7 +434,7 @@ export const Header: React.FC = () => {
               className={navBtnClass(isEpsGroupActive || openDropdown === 'eps')}
             >
               <Compass className="w-4 h-4 text-emerald-700" />
-              <span>EPS සේවා &amp; නිවේදන</span>
+              <span>EPS Services &amp; Notices</span>
               <ChevronDown
                 className={`w-3.5 h-3.5 transition-transform duration-200 ${
                   openDropdown === 'eps' ? 'rotate-180' : ''
@@ -483,7 +483,7 @@ export const Header: React.FC = () => {
               className={navBtnClass(activeView === 'packages')}
             >
               <Package className="w-4 h-4 text-amber-600" />
-              <span>පැකේජ</span>
+              <span>Packages</span>
             </a>
           )}
 
@@ -495,7 +495,7 @@ export const Header: React.FC = () => {
             className={navBtnClass(activeView === 'support')}
           >
             <LifeBuoy className="w-4 h-4 text-rose-600" />
-            <span>සහය</span>
+            <span>Support</span>
           </button>
         </nav>
 
@@ -529,7 +529,7 @@ export const Header: React.FC = () => {
                 >
                   <LayoutDashboard className="w-4 h-4 shrink-0" />
                   <span className="sm:hidden">Dashboard</span>
-                  <span className="hidden sm:inline">මගේ Dashboard</span>
+                  <span className="hidden sm:inline">My Dashboard</span>
                 </button>
               )}
 
@@ -546,7 +546,7 @@ export const Header: React.FC = () => {
                 type="button"
                 onClick={logout}
                 className="p-2 text-slate-600 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors cursor-pointer"
-                title="ඉවත් වන්න (Logout)"
+                title="Logout"
                 aria-label="Logout"
               >
                 <LogOut className="w-4 h-4" />
@@ -612,7 +612,7 @@ export const Header: React.FC = () => {
               className="w-full text-left px-3.5 py-2.5 font-bold text-[#092B63] bg-blue-50 rounded-xl flex items-center gap-2.5 text-sm"
             >
               <LayoutDashboard className="w-4 h-4 shrink-0" />
-              <span>මගේ Dashboard</span>
+              <span>My Dashboard</span>
             </button>
           ) : (
             <button
@@ -621,7 +621,7 @@ export const Header: React.FC = () => {
               className="w-full text-left px-3.5 py-2.5 font-bold text-slate-800 hover:bg-slate-50 rounded-xl flex items-center gap-2.5 text-sm"
             >
               <Home className="w-4 h-4 text-[#092B63] shrink-0" />
-              <span>මුල් පිටුව</span>
+              <span>Home</span>
             </button>
           )}
 
@@ -636,7 +636,7 @@ export const Header: React.FC = () => {
             >
               <span className="flex items-center gap-2">
                 <BookOpen className="w-4 h-4 text-[#C51D3A]" />
-                <span>ඉගෙනුම් සම්පත්</span>
+                <span>Learning Resources</span>
               </span>
               <ChevronDown
                 className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
@@ -676,7 +676,7 @@ export const Header: React.FC = () => {
             >
               <span className="flex items-center gap-2">
                 <GraduationCap className="w-4 h-4 text-[#164B9B]" />
-                <span>විභාග සහ පුහුණු</span>
+                <span>Exams &amp; Practice</span>
               </span>
               <ChevronDown
                 className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
@@ -716,7 +716,7 @@ export const Header: React.FC = () => {
             >
               <span className="flex items-center gap-2">
                 <Compass className="w-4 h-4 text-emerald-700" />
-                <span>EPS සේවා &amp; නිවේදන</span>
+                <span>EPS Services &amp; Notices</span>
               </span>
               <ChevronDown
                 className={`w-4 h-4 text-slate-500 transition-transform duration-200 ${
@@ -756,7 +756,7 @@ export const Header: React.FC = () => {
               }`}
             >
               <Package className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>පැකේජ සහ මිල ගණන්</span>
+              <span>Packages &amp; Pricing</span>
             </button>
           )}
 
@@ -770,7 +770,7 @@ export const Header: React.FC = () => {
             }`}
           >
             <LifeBuoy className="w-4 h-4 text-rose-600 shrink-0" />
-            <span>සහය &amp; Support</span>
+            <span>Support &amp; Help</span>
           </button>
 
           {!currentUser && (
@@ -810,7 +810,7 @@ export const Header: React.FC = () => {
                   onClick={() => handleNav('admin')}
                   className="flex-1 text-left px-3 py-2 font-bold text-blue-900 bg-blue-50 rounded-xl text-xs"
                 >
-                  Admin Panel වෙත යන්න
+                  Open Admin Panel
                 </button>
               ) : (
                 <div className="px-3 py-1 text-xs text-slate-600 font-semibold truncate">
@@ -825,7 +825,7 @@ export const Header: React.FC = () => {
                 }}
                 className="px-3 py-2 text-xs font-bold text-red-600 bg-red-50 rounded-xl shrink-0"
               >
-                ඉවත් වන්න
+                Logout
               </button>
             </div>
           )}

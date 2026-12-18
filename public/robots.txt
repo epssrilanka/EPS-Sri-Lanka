@@ -1,3 +1,10 @@
 User-agent: *
 Allow: /
 Disallow: /api/
+Disallow: /admin
+Disallow: /dashboard
+Disallow: /checkout
+Disallow: /thankyou
+
+Sitemap: https://epssrilanka.lk/sitemap.xml
+

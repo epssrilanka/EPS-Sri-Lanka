@@ -20,7 +20,7 @@ export interface PackageConfig {
   discountedPrice: number;
   discountPercentage?: number;
   durationText: string;
-  durationDays: number; // 0 for free, 30 for silver, 180 for gold, -1 for unlimited
+  durationDays: number; // 0 for free, 30 for silver, 180 for gold, 730 for premium (2 years)
   dailyQuestionsLimit: number; // e.g. 5, 20, 50, 9999 for unlimited
   dailyUbtExamsLimit: number; // e.g. 1, 2, 3, 9999 for unlimited
   dailyDictionarySearchesLimit: number; // e.g. 50, 100, 9999 for unlimited

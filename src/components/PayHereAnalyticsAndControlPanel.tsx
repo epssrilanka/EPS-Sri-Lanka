@@ -966,7 +966,7 @@ export const PayHereAnalyticsAndControlPanel: React.FC<PayHereAnalyticsAndContro
                           <div className="text-[10px] text-slate-500 mt-0.5">
                             වලංගු:{' '}
                             {matchedStudent.packageValidUntil === 'unlimited'
-                              ? 'Lifetime'
+                              ? 'අවුරුදු 2 (2 Years)'
                               : matchedStudent.packageValidUntil}
                           </div>
                         )}

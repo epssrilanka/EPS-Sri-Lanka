@@ -1893,11 +1893,11 @@ export const VideoPackageSection: React.FC = () => {
               {hasVideoPackageAccess ? (
                 <span className="px-2.5 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[11px] font-black flex items-center gap-1">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Lifetime Active</span>
+                  <span>2 Years Active</span>
                 </span>
               ) : (
                 <span className="px-2.5 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[11px] font-black">
-                  වෙනම Lifetime පැකේජයකි · රු. {studentVideoPrice.toLocaleString()}
+                  වෙනම 2-Year පැකේජයකි · රු. {studentVideoPrice.toLocaleString()}
                 </span>
               )}
             </div>
@@ -1906,7 +1906,7 @@ export const VideoPackageSection: React.FC = () => {
                 ? selectedPackage
                   ? `${selectedPackage.title} — තම්නේල් මත ක්ලික් කර වීඩියෝ නරඹන්න.`
                   : 'ඔබට අවශ්‍ය වීඩියෝ කැටගරිය මත ටච් කර අදාළ පාඩම් වීඩියෝ ලැයිස්තුව විවෘත කරගන්න.'
-                : 'Silver, Gold සහ Premium පැකේජ හිමි සිසුන් ඇතුළු සියලුම සිසුන් සම්පූර්ණ වීඩියෝ පාඨමාලාව වෙනම මුදල් ගෙවා (Life Time) ලබා ගත යුතුය.'}
+                : 'Silver, Gold සහ Premium පැකේජ හිමි සිසුන් ඇතුළු සියලුම සිසුන් සම්පූර්ණ වීඩියෝ පාඨමාලාව වෙනම මුදල් ගෙවා (අවුරුදු 2 / 730 Days) ලබා ගත යුතුය.'}
             </p>
           </div>
         </div>
@@ -1929,13 +1929,13 @@ export const VideoPackageSection: React.FC = () => {
             <div className="space-y-3 max-w-2xl">
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-xs font-black">
                 <Lock className="w-3.5 h-3.5 text-amber-600" />
-                <span>වෙනම මිලදී ගත යුතු Life Time වීඩියෝ පැකේජය</span>
+                <span>වෙනම මිලදී ගත යුතු 2-Year වීඩියෝ පැකේජය</span>
               </div>
               <h3 className="text-xl sm:text-2xl font-black text-slate-900">
                 සම්පූර්ණ වීඩියෝ පාඨමාලාව — ඔබට රු. {studentVideoPrice.toLocaleString()} පමණයි!
               </h3>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                ඔබ දැනට <strong className="uppercase text-[#092B63]">{studentTier}</strong> පැකේජයේ සිටින බැවින් ඔබට මෙම සම්පූර්ණ වීඩියෝ පාඨමාලාව ජීවිත කාලයටම (<strong>Life Time</strong>) විවෘත කර ගැනීම සඳහා ගෙවිය යුත්තේ{' '}
+                ඔබ දැනට <strong className="uppercase text-[#092B63]">{studentTier}</strong> පැකේජයේ සිටින බැවින් ඔබට මෙම සම්පූර්ණ වීඩියෝ පාඨමාලාව අවුරුදු 2ක් (<strong>730 Days</strong>) විවෘත කර ගැනීම සඳහා ගෙවිය යුත්තේ{' '}
                 <strong className="text-[#092B63]">රු. {studentVideoPrice.toLocaleString()}</strong> ක් පමණි.
                 (Silver, Gold හෝ Premium පැකේජ හිමි සිසුන්ද මෙම පැකේජය වෙනම ලබා ගත යුතුය.)
               </p>
@@ -1949,14 +1949,14 @@ export const VideoPackageSection: React.FC = () => {
                 රු. {studentVideoPrice.toLocaleString()}
               </div>
               <div className="text-[11px] text-blue-200 font-semibold">
-                සදාකාලික ප්‍රවේශය · Life Time Access
+                වසර 2ක ප්‍රවේශය · 2 Years Access
               </div>
             </div>
           </div>
 
           <div className="space-y-2">
             <div className="text-xs font-extrabold text-slate-700">
-              සියලුම පැකේජ මට්ටම් සඳහා වීඩියෝ පැකේජ මිල ගණන් (Life Time):
+              සියලුම පැකේජ මට්ටම් සඳහා වීඩියෝ පැකේජ මිල ගණන් (2 Years · 730 Days):
             </div>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
               {tierPricingList.map((item) => {
@@ -1985,7 +1985,7 @@ export const VideoPackageSection: React.FC = () => {
                     >
                       රු. {item.price.toLocaleString()}
                     </div>
-                    <div className="text-[10px] text-slate-500">Life Time Access</div>
+                    <div className="text-[10px] text-slate-500">2 Years Access (730 Days)</div>
                   </div>
                 );
               })}

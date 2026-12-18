@@ -42,16 +42,98 @@ interface PopularWordItem {
   searchCount: number;
 }
 
-async function clientBackupLookup(cleanQuery: string): Promise<LiveDictionaryEntry | null> {
+const VALID_SINGLE_SINHALA_WORDS = new Set(['ලේ', 'තේ', 'රෑ', 'නෑ', 'බෑ', 'මේ', 'ඒ', 'පෑ']);
+
+function findLocalDictionaryMatch(
+  rawQuery: string,
+  words: DictionaryWord[]
+): DictionaryWord | undefined {
+  const normalized = rawQuery.trim().normalize('NFC').toLowerCase();
+  if (!normalized) return undefined;
+
+  const exact = words.find(
+    (w) =>
+      w.korean.trim().normalize('NFC').toLowerCase() === normalized ||
+      w.sinhala.trim().normalize('NFC').toLowerCase() === normalized ||
+      (w.english && w.english.trim().normalize('NFC').toLowerCase() === normalized)
+  );
+  if (exact) return exact;
+
+  return words.find((w) => {
+    const tokens = [
+      ...w.sinhala.normalize('NFC').toLowerCase().split(/[\/,;()]+/),
+      ...(w.english ? w.english.normalize('NFC').toLowerCase().split(/[\/,;()]+/) : []),
+      ...w.korean.normalize('NFC').toLowerCase().split(/[\/,;()]+/),
+    ]
+      .map((t) => t.trim())
+      .filter(Boolean);
+    return tokens.includes(normalized);
+  });
+}
+
+async function clientBackupLookup(rawQuery: string): Promise<LiveDictionaryEntry | null> {
+  const cleanQuery = rawQuery.trim().normalize('NFC');
+  if (!cleanQuery) return null;
+
   const sourceLang = detectQueryLanguage(cleanQuery);
-  const fetchMM = async (sl: string, tl: string) => {
-    const res = await fetch(
-      `https://api.mymemory.translated.net/get?q=${encodeURIComponent(cleanQuery)}&langpair=${sl}|${tl}`
-    );
-    if (!res.ok) return '';
-    const data = await res.json();
-    const txt = String(data?.responseData?.translatedText || '').trim();
-    return txt && !txt.includes('***') ? txt : '';
+  const hasHangul = (s: string) => /[\uAC00-\uD7A3]/.test(s.normalize('NFC'));
+  const hasSinhala = (s: string) => /[\u0D80-\u0DFF]/.test(s.normalize('NFC'));
+
+  const fetchGtx = async (text: string, sl: string, tl: string): Promise<string> => {
+    if (!text || sl === tl) return text;
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(
+        `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(
+          text
+        )}`,
+        { signal: controller.signal }
+      );
+      window.clearTimeout(timer);
+      if (!res.ok) return '';
+      const data = (await res.json()) as unknown[];
+      const sentences = Array.isArray(data?.[0]) ? (data[0] as Array<unknown[]>) : [];
+      return sentences
+        .map((s) => (typeof s?.[0] === 'string' ? s[0] : ''))
+        .join(' ')
+        .trim()
+        .normalize('NFC');
+    } catch {
+      return '';
+    }
+  };
+
+  const fetchMM = async (text: string, sl: string, tl: string): Promise<string> => {
+    if (!text || sl === tl) return text;
+    try {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(
+        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${sl}|${tl}`,
+        { signal: controller.signal }
+      );
+      window.clearTimeout(timer);
+      if (!res.ok) return '';
+      const data = await res.json();
+      const txt = String(data?.responseData?.translatedText || '')
+        .trim()
+        .normalize('NFC');
+      if (!txt || txt.includes('***') || /MYMEMORY WARNING/i.test(txt)) return '';
+      return txt;
+    } catch {
+      return '';
+    }
+  };
+
+  const translateReliable = async (
+    text: string,
+    sl: string,
+    tl: string
+  ): Promise<string> => {
+    const gtx = await fetchGtx(text, sl, tl);
+    if (gtx) return gtx;
+    return await fetchMM(text, sl, tl);
   };
 
   let korean = '';
@@ -60,21 +142,50 @@ async function clientBackupLookup(cleanQuery: string): Promise<LiveDictionaryEnt
 
   if (sourceLang === 'ko') {
     korean = cleanQuery;
-    [sinhala, english] = await Promise.all([fetchMM('ko', 'si'), fetchMM('ko', 'en')]);
+    const [siVal, enVal] = await Promise.all([
+      translateReliable(cleanQuery, 'ko', 'si'),
+      translateReliable(cleanQuery, 'ko', 'en'),
+    ]);
+    sinhala = hasSinhala(siVal) ? siVal : '';
+    english = sanitizeOptionalEnglish(enVal) || '';
+    if (!sinhala && english) {
+      const pivotSi = await translateReliable(english, 'en', 'si');
+      if (hasSinhala(pivotSi)) sinhala = pivotSi;
+    }
+    if (!sinhala) return null;
   } else if (sourceLang === 'si') {
     sinhala = cleanQuery;
-    [korean, english] = await Promise.all([fetchMM('si', 'ko'), fetchMM('si', 'en')]);
+    const [koVal, enVal] = await Promise.all([
+      translateReliable(cleanQuery, 'si', 'ko'),
+      translateReliable(cleanQuery, 'si', 'en'),
+    ]);
+    korean = hasHangul(koVal) ? koVal : '';
+    english = sanitizeOptionalEnglish(enVal) || '';
+    if (!korean && english) {
+      const pivotKo = await translateReliable(english, 'en', 'ko');
+      if (hasHangul(pivotKo)) korean = pivotKo;
+    }
+    if (!korean) return null;
   } else {
     english = cleanQuery;
-    [korean, sinhala] = await Promise.all([fetchMM('en', 'ko'), fetchMM('en', 'si')]);
+    const [koVal, siVal] = await Promise.all([
+      translateReliable(cleanQuery, 'en', 'ko'),
+      translateReliable(cleanQuery, 'en', 'si'),
+    ]);
+    korean = hasHangul(koVal) ? koVal : '';
+    sinhala = hasSinhala(siVal) ? siVal : '';
+    if (!korean && cleanQuery !== cleanQuery.toLowerCase()) {
+      const lowerKo = await translateReliable(cleanQuery.toLowerCase(), 'en', 'ko');
+      if (hasHangul(lowerKo)) korean = lowerKo;
+    }
+    if (!korean) return null;
   }
 
-  if (!korean && !sinhala) return null;
-  const pron = getKoreanPronunciation(korean || cleanQuery);
+  const pron = getKoreanPronunciation(korean);
   return {
     query: cleanQuery,
     sourceLang,
-    korean: korean || cleanQuery,
+    korean,
     sinhala: sinhala || cleanQuery,
     english: english || undefined,
     pronunciation: pron.romanized,
@@ -118,6 +229,11 @@ export const DictionarySection: React.FC = () => {
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const lastCountedQueryRef = useRef<string>('');
   const abortControllerRef = useRef<AbortController | null>(null);
+  const inFlightLookupRef = useRef<{
+    normalized: string;
+    promise: Promise<{ resolvedEntry: LiveDictionaryEntry | null; savedWord: DictionaryWord | null; serverLimitBlocked: boolean }>;
+  } | null>(null);
+  const isComposingRef = useRef(false);
   const clientMemoryCacheRef = useRef<Map<string, LiveDictionaryEntry>>(new Map());
   const committedKoreanRef = useRef<Set<string>>(new Set());
 
@@ -162,14 +278,14 @@ export const DictionarySection: React.FC = () => {
 
   // Curated + auto-saved database words filtered by selected category & search
   const filteredWords = useMemo(() => {
+    const term = searchTerm.trim().normalize('NFC').toLowerCase();
     return dictionaryWords.filter((w) => {
       const matchCat = selectedCategory === 'all' || w.category === selectedCategory;
-      const term = searchTerm.trim().toLowerCase();
       if (!term) return matchCat;
       const matchText =
-        w.korean.toLowerCase().includes(term) ||
+        w.korean.normalize('NFC').toLowerCase().includes(term) ||
         w.pronunciation.toLowerCase().includes(term) ||
-        w.sinhala.toLowerCase().includes(term) ||
+        w.sinhala.normalize('NFC').toLowerCase().includes(term) ||
         (w.english && w.english.toLowerCase().includes(term));
       return matchCat && matchText;
     });
@@ -185,17 +301,17 @@ export const DictionarySection: React.FC = () => {
   );
 
   const isIncompleteTypingFragment = (raw: string): boolean => {
-    const q = raw.trim();
+    const q = raw.trim().normalize('NFC');
     if (!q) return true;
-    // Standalone Korean Jamo (mid-syllable typing)
+    // Standalone Korean Jamo (mid-syllable typing before syllable composition finishes)
     if (/[\u1100-\u11FF\u3130-\u318F]/.test(q)) return true;
-    // Trailing Sinhala halant/virama or zero-width joiner (mid-word keystroke)
-    if (/[\u0DCA\u200D]$/.test(q)) return true;
+    // Trailing zero-width joiner (mid-conjunct Sinhala keystroke; do NOT block \u0DCA halant since valid nouns end in halant like බත්/පොත්/මල්)
+    if (/\u200D$/.test(q)) return true;
 
     const lang = detectQueryLanguage(q);
     if (lang === 'si') {
       const baseCount = (q.match(/[\u0D85-\u0DC6]/g) || []).length;
-      if (baseCount < 2 && q !== 'ලේ') return true;
+      if (baseCount < 2 && !VALID_SINGLE_SINHALA_WORDS.has(q)) return true;
     } else if (lang === 'en') {
       if (q.replace(/[^a-zA-Z]/g, '').length < 2) return true;
     } else {
@@ -311,7 +427,7 @@ export const DictionarySection: React.FC = () => {
     options: { commit?: boolean; forceImmediate?: boolean } = {}
   ) => {
     const { commit = false, forceImmediate = false } = options;
-    const clean = rawQuery.trim();
+    const clean = rawQuery.trim().normalize('NFC');
     if (!clean) {
       setLiveEntry(null);
       setIsLookingUp(false);
@@ -361,13 +477,8 @@ export const DictionarySection: React.FC = () => {
       return;
     }
 
-    // 2. 0ms Exact Saved DB Word Hit
-    const exactLocal = dictionaryWords.find(
-      (w) =>
-        w.korean.trim().toLowerCase() === normalized ||
-        w.sinhala.trim().toLowerCase() === normalized ||
-        (w.english && w.english.trim().toLowerCase() === normalized)
-    );
+    // 2. 0ms Exact & Token Saved DB Word Hit
+    const exactLocal = findLocalDictionaryMatch(clean, dictionaryWords);
     if (exactLocal) {
       if (commit && !countWordSearch(normalized)) {
         setIsLookingUp(false);
@@ -377,8 +488,8 @@ export const DictionarySection: React.FC = () => {
       const instantEntry: LiveDictionaryEntry = {
         query: clean,
         sourceLang: detectQueryLanguage(clean),
-        korean: exactLocal.korean.trim(),
-        sinhala: exactLocal.sinhala.trim(),
+        korean: exactLocal.korean.trim().normalize('NFC'),
+        sinhala: exactLocal.sinhala.trim().normalize('NFC'),
         english: exactLocal.english,
         pronunciation: exactLocal.pronunciation || pron.romanized,
         sinhalaPronunciation: pron.sinhala,
@@ -419,6 +530,33 @@ export const DictionarySection: React.FC = () => {
       return;
     }
 
+    // Reuse an already in-flight lookup for the exact same query on slower mobile connections
+    if (inFlightLookupRef.current && inFlightLookupRef.current.normalized === normalized) {
+      try {
+        const sharedResult = await inFlightLookupRef.current.promise;
+        if (sharedResult.serverLimitBlocked) {
+          setIsLookingUp(false);
+          return;
+        }
+        if (sharedResult.resolvedEntry) {
+          setLiveEntry(sharedResult.resolvedEntry);
+          setLookupError(false);
+          setIsLookingUp(false);
+          if (commit) {
+            void ensureResolvedEntrySavedToDb(
+              sharedResult.resolvedEntry,
+              clean,
+              sharedResult.savedWord,
+              false
+            );
+          }
+          return;
+        }
+      } catch {
+        // Fall through to fresh lookup
+      }
+    }
+
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -428,7 +566,7 @@ export const DictionarySection: React.FC = () => {
     setIsLookingUp(true);
     setLookupError(false);
 
-    try {
+    const lookupPromise = (async () => {
       let resolvedEntry: LiveDictionaryEntry | null = null;
       let savedWord: DictionaryWord | null = null;
       let serverLimitBlocked = false;
@@ -453,16 +591,40 @@ export const DictionarySection: React.FC = () => {
           if (res.ok && contentType.includes('application/json')) {
             const data = await res.json();
             if (data?.ok && data.entry) {
-              resolvedEntry = data.entry as LiveDictionaryEntry;
-              savedWord = (data.savedWord as DictionaryWord) || null;
-              if (Array.isArray(data.popularWords)) {
-                setPopularWords(data.popularWords);
+              const e = data.entry as LiveDictionaryEntry;
+              if (/[\uAC00-\uD7A3]/.test((e.korean || '').normalize('NFC'))) {
+                resolvedEntry = {
+                  ...e,
+                  korean: e.korean.normalize('NFC'),
+                  sinhala: (e.sinhala || clean).normalize('NFC'),
+                };
+                savedWord = (data.savedWord as DictionaryWord) || null;
+                if (Array.isArray(data.popularWords)) {
+                  setPopularWords(data.popularWords);
+                }
               }
             }
           }
         }
       } catch (err) {
-        if ((err as Error)?.name === 'AbortError') return;
+        if ((err as Error)?.name === 'AbortError') {
+          return { resolvedEntry: null, savedWord: null, serverLimitBlocked: false };
+        }
+      }
+
+      if (!serverLimitBlocked && !resolvedEntry && !controller.signal.aborted) {
+        resolvedEntry = await clientBackupLookup(clean);
+      }
+
+      return { resolvedEntry, savedWord, serverLimitBlocked };
+    })();
+
+    inFlightLookupRef.current = { normalized, promise: lookupPromise };
+
+    try {
+      const { resolvedEntry: initialResolved, savedWord, serverLimitBlocked } = await lookupPromise;
+      if (inFlightLookupRef.current?.promise === lookupPromise) {
+        inFlightLookupRef.current = null;
       }
 
       if (serverLimitBlocked) {
@@ -470,34 +632,33 @@ export const DictionarySection: React.FC = () => {
         return;
       }
 
-      if (!resolvedEntry && !controller.signal.aborted) {
-        resolvedEntry = await clientBackupLookup(clean);
-      }
-
       if (controller.signal.aborted) return;
 
-      if (resolvedEntry) {
-        if (!resolvedEntry.category) {
-          resolvedEntry = {
-            ...resolvedEntry,
-            category: classifyDictionaryCategory(
-              resolvedEntry.korean,
-              resolvedEntry.sinhala,
-              resolvedEntry.english
-            ),
-          };
-        }
-        clientMemoryCacheRef.current.set(normalized, resolvedEntry);
-        setLiveEntry(resolvedEntry);
+      if (initialResolved) {
+        const finalEntry = initialResolved.category
+          ? initialResolved
+          : {
+              ...initialResolved,
+              category: classifyDictionaryCategory(
+                initialResolved.korean,
+                initialResolved.sinhala,
+                initialResolved.english
+              ),
+            };
+        clientMemoryCacheRef.current.set(normalized, finalEntry);
+        setLiveEntry(finalEntry);
         setLookupError(false);
         if (commit) {
-          void ensureResolvedEntrySavedToDb(resolvedEntry, clean, savedWord, false);
+          void ensureResolvedEntrySavedToDb(finalEntry, clean, savedWord, false);
         }
       } else {
         setLiveEntry(null);
         setLookupError(true);
       }
     } catch {
+      if (inFlightLookupRef.current?.promise === lookupPromise) {
+        inFlightLookupRef.current = null;
+      }
       if (!controller.signal.aborted) {
         setLookupError(true);
       }
@@ -509,20 +670,20 @@ export const DictionarySection: React.FC = () => {
   };
 
   // Two-phase typing pipeline:
-  // 1) Fast 200ms preview (no DB/trending pollution while typing single letters or half-words)
-  // 2) 750ms settled commit (saves complete word to DB + updates Most Searched Words)
+  // 1) Fast 160ms preview (0ms for local hits)
+  // 2) 700ms settled commit (reuses active preview request on slower mobile links)
   useEffect(() => {
-    const clean = searchTerm.trim();
+    const clean = searchTerm.trim().normalize('NFC');
     if (!clean) {
       if (abortControllerRef.current) abortControllerRef.current.abort();
+      inFlightLookupRef.current = null;
       setLiveEntry(null);
       setIsLookingUp(false);
       setLookupError(false);
       return;
     }
 
-    if (isIncompleteTypingFragment(clean)) {
-      if (abortControllerRef.current) abortControllerRef.current.abort();
+    if (isComposingRef.current || isIncompleteTypingFragment(clean)) {
       setIsLookingUp(false);
       setLookupError(false);
       return;
@@ -546,19 +707,14 @@ export const DictionarySection: React.FC = () => {
         setIsLookingUp(false);
         setLookupError(false);
       } else {
-        const exactLocal = dictionaryWords.find(
-          (w) =>
-            w.korean.trim().toLowerCase() === normalized ||
-            w.sinhala.trim().toLowerCase() === normalized ||
-            (w.english && w.english.trim().toLowerCase() === normalized)
-        );
+        const exactLocal = findLocalDictionaryMatch(clean, dictionaryWords);
         if (exactLocal) {
           const pron = getKoreanPronunciation(exactLocal.korean);
           setLiveEntry({
             query: clean,
             sourceLang: detectQueryLanguage(clean),
-            korean: exactLocal.korean.trim(),
-            sinhala: exactLocal.sinhala.trim(),
+            korean: exactLocal.korean.trim().normalize('NFC'),
+            sinhala: exactLocal.sinhala.trim().normalize('NFC'),
             english: exactLocal.english,
             pronunciation: exactLocal.pronunciation || pron.romanized,
             sinhalaPronunciation: pron.sinhala,
@@ -575,11 +731,11 @@ export const DictionarySection: React.FC = () => {
 
     const previewTimer = setTimeout(() => {
       void runLiveLookup(clean, { commit: false, forceImmediate: false });
-    }, 200);
+    }, 160);
 
     const commitTimer = setTimeout(() => {
       void runLiveLookup(clean, { commit: true, forceImmediate: false });
-    }, 750);
+    }, 700);
 
     return () => {
       clearTimeout(previewTimer);
@@ -590,7 +746,8 @@ export const DictionarySection: React.FC = () => {
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = searchTerm.trim();
+    isComposingRef.current = false;
+    const clean = searchTerm.trim().normalize('NFC');
     if (!clean) return;
     void runLiveLookup(clean, { commit: true, forceImmediate: true });
   };
@@ -828,15 +985,32 @@ export const DictionarySection: React.FC = () => {
               <Search className="w-4 h-4 sm:w-5 sm:h-5 absolute left-3.5 sm:left-4 top-1/2 -translate-y-1/2 text-slate-500" />
               <input
                 type="text"
+                inputMode="text"
+                enterKeyHint="search"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
                 value={searchTerm}
+                onCompositionStart={() => {
+                  isComposingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false;
+                  const composedVal = e.currentTarget.value.trim().normalize('NFC');
+                  if (composedVal) {
+                    void runLiveLookup(composedVal, { commit: false, forceImmediate: false });
+                  }
+                }}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                placeholder="කොරියානු වචනය (Hangul) හෝ සිංහල වචනය මෙහි ටයිප් කරන්න... (උදා: වතුර, රෝහල, 안전모, 감사합니다)"
-                className="w-full pl-10 sm:pl-12 pr-16 sm:pr-20 py-3 sm:py-3.5 rounded-2xl border-2 border-slate-300 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-xs sm:text-base font-medium shadow-xs transition-colors"
+                placeholder="කොරියානු වචනය (Hangul) හෝ සිංහල වචනය මෙහි ටයිප් කරන්න... (උදා: වතුර, බත්, රෝහල, 안전모)"
+                className="w-full pl-10 sm:pl-12 pr-16 sm:pr-20 py-3 sm:py-3.5 rounded-2xl border-2 border-slate-300 bg-white text-slate-900 placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-600 text-base font-medium shadow-xs transition-colors"
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={() => {
+                    isComposingRef.current = false;
                     setSearchTerm('');
                     setLiveEntry(null);
                     setLookupError(false);
@@ -849,7 +1023,7 @@ export const DictionarySection: React.FC = () => {
             </div>
             <button
               type="submit"
-              disabled={!searchTerm.trim() || isLookingUp}
+              disabled={!searchTerm.trim()}
               className="px-3.5 sm:px-5 py-3 sm:py-3.5 rounded-2xl bg-[#092B63] hover:bg-[#164B9B] disabled:opacity-50 text-white text-xs sm:text-sm font-bold shrink-0 flex items-center gap-2 transition-colors cursor-pointer"
             >
               {isLookingUp ? (
@@ -1262,10 +1436,10 @@ export const DictionarySection: React.FC = () => {
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-950 font-medium text-left space-y-1">
               <div className="font-bold flex items-center gap-1.5">
                 <Flame className="w-4 h-4 text-amber-600" />
-                <span>Unlimited Premium Plan: රු. {premiumPackagePrice.toLocaleString()} (සදහටම)</span>
+                <span>Unlimited Premium Plan: රු. {premiumPackagePrice.toLocaleString()} (අවුරුදු 2 / 730 Days)</span>
               </div>
               <p className="text-[11px] text-amber-900">
-                ප්‍රශ්න 2,000+, UBT Exams 100+ සහ Unlimited Dictionary සමඟ ජීවිත කාලයටම හිමිවේ.
+                ප්‍රශ්න 2,000+, UBT Exams 100+ සහ Unlimited Dictionary සමඟ වසර 2ක් (දින 730) පුරා හිමිවේ.
               </p>
             </div>
 

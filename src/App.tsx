@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
@@ -31,11 +31,11 @@ import { PublisherSupportChatWidget } from './components/PublisherSupportChatWid
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 import { getSeasonalSchedule } from './utils/seasonalTheme';
+import { applySeoMetadata } from './utils/seoConfig';
 import { GlobalPageSnowfallCanvas } from './components/SeasonalDecorations';
 import { Loader2, Lock, LogIn } from 'lucide-react';
 
 import { VideoPackageSection } from './components/VideoPackageSection';
-import { LecturerVideoCoursesSection } from './components/LecturerVideoCoursesSection';
 
 const AdminPanel = lazyWithRetry(
   () => import('./components/AdminPanel').then((m) => ({ default: m.AdminPanel })),
@@ -70,7 +70,12 @@ const AdminLoadingFallback: React.FC = () => (
 );
 
 const MainContent: React.FC = () => {
-  const { activeView, currentUser } = useApp();
+  const { activeView, selectedEpsServiceTab, currentUser } = useApp();
+
+  useEffect(() => {
+    applySeoMetadata(activeView, selectedEpsServiceTab);
+  }, [activeView, selectedEpsServiceTab]);
+
   const isStudent = currentUser?.role === 'student';
   const { heroLoginSeason, packagesSeason } = getSeasonalSchedule();
   const isLegalView =
@@ -155,9 +160,6 @@ const MainContent: React.FC = () => {
                   <FeaturesSection />
                   <FreeExamsBanner />
                   <PackagesSection />
-                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4">
-                    <LecturerVideoCoursesSection variant="home" />
-                  </div>
                   <FreeResourcesSection />
                   <VisionSection />
                 </>

@@ -1370,6 +1370,75 @@ export async function createPayHereCheckoutSession(
   let authoritativeBaseAmount = 0;
   let lecturerItemsSummary = '';
 
+  if (['silver', 'gold', 'premium'].includes(packageTier)) {
+    const tierRankMap: Record<string, number> = { free: 0, silver: 1, gold: 2, premium: 3 };
+    let stuRow: Record<string, unknown> | null = null;
+    if (studentUserId) {
+      const sRes = await supabaseRestFetch(
+        env,
+        `students?id=eq.${encodeURIComponent(studentUserId)}&select=id,package_tier,package_valid_until,is_active,activated_at,created_at&limit=1`
+      );
+      if (sRes.ok && Array.isArray(sRes.data) && sRes.data[0]) {
+        stuRow = sRes.data[0] as Record<string, unknown>;
+      }
+    }
+    if (!stuRow && whatsapp) {
+      const d = digitsOnly(whatsapp);
+      const tail = d.length >= 9 ? d.slice(-9) : d;
+      if (tail) {
+        const sRes = await supabaseRestFetch(
+          env,
+          `students?whatsapp=ilike.*${encodeURIComponent(tail)}&select=id,package_tier,package_valid_until,is_active,activated_at,created_at&limit=1`
+        );
+        if (sRes.ok && Array.isArray(sRes.data) && sRes.data[0]) {
+          stuRow = sRes.data[0] as Record<string, unknown>;
+        }
+      }
+    }
+
+    if (stuRow && stuRow.is_active === true) {
+      const activeTier = String(stuRow.package_tier || 'free').toLowerCase();
+      const activeRank = tierRankMap[activeTier] ?? 0;
+      const targetRank = tierRankMap[packageTier] ?? 0;
+      const todayIso = new Date().toISOString().split('T')[0];
+      let validUntil = String(stuRow.package_valid_until || '');
+
+      if (activeRank > 0 && validUntil !== 'pending' && validUntil !== 'expired') {
+        if (validUntil === 'unlimited' || !/^\d{4}-\d{2}-\d{2}$/.test(validUntil)) {
+          const anchorRaw = String(stuRow.activated_at || stuRow.created_at || '');
+          const anchorDate =
+            anchorRaw && !Number.isNaN(Date.parse(anchorRaw))
+              ? new Date(anchorRaw).toISOString().split('T')[0]
+              : todayIso;
+          const anchorMs = Date.parse(`${anchorDate}T00:00:00.000Z`);
+          const days = activeTier === 'silver' ? 30 : activeTier === 'gold' ? 180 : 730;
+          validUntil = new Date((Number.isNaN(anchorMs) ? Date.now() : anchorMs) + days * 86400000)
+            .toISOString()
+            .split('T')[0];
+        }
+
+        if (/^\d{4}-\d{2}-\d{2}$/.test(validUntil) && validUntil >= todayIso && targetRank <= activeRank) {
+          const todayMs = Date.parse(`${todayIso}T00:00:00.000Z`);
+          const expMs = Date.parse(`${validUntil}T00:00:00.000Z`);
+          const daysRemaining = Math.ceil((expMs - todayMs) / 86400000);
+          if (daysRemaining > 2) {
+            const unlockDate = new Date(expMs - 2 * 86400000).toISOString().split('T')[0];
+            return {
+              status: 400,
+              body: {
+                ok: false,
+                error:
+                  targetRank === activeRank
+                    ? `Your ${activeTier.toUpperCase()} plan is active until ${validUntil} (${daysRemaining} days left). Renewal opens on ${unlockDate} (2 days before expiry).`
+                    : `You are currently on ${activeTier.toUpperCase()} until ${validUntil}. Lower-tier plans open on ${unlockDate}.`,
+              },
+            };
+          }
+        }
+      }
+    }
+  }
+
   if (packageTier === 'lecturer_course') {
     const requestedOrderId = str('orderId');
     if (!requestedOrderId) {
@@ -1644,6 +1713,8 @@ export async function handleAdminPayHereMerchantApi(
         configured: {
           merchantId: Boolean(merchantIdVal),
           merchantSecret: Boolean(merchantSecretVal),
+          payhereEnv: Boolean(getPayHereEnvValue(env, 'PAYHERE_ENV')),
+          registeredDomainEnv: Boolean(getPayHereEnvValue(env, 'PAYHERE_REGISTERED_DOMAIN')),
           wwwMerchantSecret: Boolean(wwwMerchantSecretVal),
           appId: Boolean(getPayHereEnvValue(env, 'PAYHERE_APP_ID')),
           appSecret: Boolean(appSecretVal),
@@ -1654,8 +1725,10 @@ export async function handleAdminPayHereMerchantApi(
           merchantIdValid: /^\d{5,12}$/.test(merchantIdVal),
           merchantIdLooksLikeSandbox: envMode === 'live' && /^12\d{5,}$/.test(merchantIdVal),
           merchantSecretLength: merchantSecretVal.length,
+          merchantSecretLooksTruncated:
+            merchantSecretVal.length > 0 && merchantSecretVal.length < 36,
           merchantSecretFormatOk:
-            merchantSecretVal.length >= 24 && /^[A-Za-z0-9+/=_-]+$/.test(merchantSecretVal),
+            merchantSecretVal.length >= 36 && /^[A-Za-z0-9+/=_-]+$/.test(merchantSecretVal),
           merchantSecretMatchesAppSecret: Boolean(
             merchantSecretVal && appSecretVal && timingSafeEqualAscii(merchantSecretVal, appSecretVal)
           ),
@@ -1702,6 +1775,7 @@ export async function handleAdminPayHereMerchantApi(
         matchesWww: Boolean(wwwMerchantSecretVal && timingSafeEqualAscii(candidate, wwwMerchantSecretVal)),
         matchesAppSecret: Boolean(appSecretVal && timingSafeEqualAscii(candidate, appSecretVal)),
         candidateLength: candidate.length,
+        candidateLooksTruncated: candidate.length > 0 && candidate.length < 36,
         candidateFingerprint: md5Hex(candidate).toUpperCase().slice(0, 8),
         activePrimaryFingerprint: merchantSecretVal
           ? md5Hex(merchantSecretVal).toUpperCase().slice(0, 8)

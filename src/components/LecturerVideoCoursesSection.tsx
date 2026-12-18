@@ -115,6 +115,7 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     recordStudyActivity,
     login,
     registerStudent,
+    openLecturerCheckout,
     setNotification,
   } = useApp();
 
@@ -540,20 +541,29 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
     }
   };
 
+  useEffect(() => {
+    if (!paymentMethodsVisibility[payMethod]) {
+      if (paymentMethodsVisibility.payhere) setPayMethod('payhere');
+      else if (paymentMethodsVisibility.bank) setPayMethod('bank');
+      else if (paymentMethodsVisibility.qr) setPayMethod('qr');
+    }
+  }, [paymentMethodsVisibility, payMethod]);
+
   const openCheckout = (target: CheckoutTarget) => {
     // Hard guard: never open paid checkout on free or already unlocked items
     if (target.course?.isFree) return;
     if (target.module?.isFree || target.lesson?.isFreePreview) return;
     const item = targetToCartItem(target);
-    resetCheckoutFormDefaults([item]);
-    setCheckoutState({ isFromCart: false, items: [item] });
+    setCartDrawerOpen(false);
+    setCheckoutState(null);
+    openLecturerCheckout([item], false);
   };
 
   const openCartCheckout = () => {
     if (lecturerVideoCart.length === 0) return;
     setCartDrawerOpen(false);
-    resetCheckoutFormDefaults(lecturerVideoCart);
-    setCheckoutState({ isFromCart: true, items: lecturerVideoCart });
+    setCheckoutState(null);
+    openLecturerCheckout(lecturerVideoCart, true);
   };
 
   const handleToggleCartTarget = (target: CheckoutTarget) => {
@@ -745,12 +755,29 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
       const sessionData = (await sessionRes.json().catch(() => ({}))) as {
         ok?: boolean;
         mode?: string;
+        environment?: string;
+        domainAuthorized?: boolean;
+        registeredDomain?: string;
         checkoutUrl?: string;
         orderId?: string;
         finalAmount?: number;
         fields?: Record<string, string>;
         error?: string;
       };
+
+      if (
+        sessionRes.ok &&
+        sessionData.ok &&
+        sessionData.mode === 'checkout_form' &&
+        sessionData.environment === 'live' &&
+        sessionData.domainAuthorized === false
+      ) {
+        setCheckoutBusy(false);
+        setNotification(
+          `සජීවී PayHere ගෙවීම් ක්‍රියාත්මක වන්නේ https://${sessionData.registeredDomain || 'epssrilanka.lk'} වෙබ් අඩවියේ පමණි.`
+        );
+        return;
+      }
 
       if (
         sessionRes.ok &&
@@ -3053,19 +3080,36 @@ export const LecturerVideoCoursesSection: React.FC<LecturerVideoCoursesSectionPr
                       </div>
                     )}
 
-                    {payMethod === 'bank' && activeBanks.length > 0 && (
-                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
+                    {payMethod === 'bank' && paymentMethodsVisibility.bank && activeBanks.length > 0 && (
+                      <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
                         <div className="font-bold text-slate-800">බැංකු ගිණුම් විස්තර:</div>
-                        {activeBanks.slice(0, 2).map((b) => (
-                          <div key={b.id} className="text-[11px] text-slate-700">
-                            <strong>{b.bankName}</strong> ({b.branch}) · {b.accountName} ·{' '}
-                            <span className="font-mono font-bold">{b.accountNumber}</span>
-                          </div>
-                        ))}
+                        {activeBanks.slice(0, 3).map((b) => {
+                          const logo = getSafeMediaImageUrl(b.logoUrl);
+                          return (
+                            <div key={b.id} className="flex items-center gap-2.5 text-[11px] text-slate-700 bg-white border border-slate-200 rounded-lg p-2">
+                              {logo && (
+                                <img
+                                  src={logo}
+                                  alt={`${b.bankName} Logo`}
+                                  referrerPolicy="no-referrer"
+                                  className="w-8 h-8 rounded object-contain bg-white border border-slate-100 shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div>
+                                  <strong>{b.bankName}</strong> {b.branch ? `(${b.branch})` : ''}
+                                </div>
+                                <div className="truncate">
+                                  {b.accountName} · <span className="font-mono font-bold">{b.accountNumber}</span>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 
-                    {payMethod === 'qr' && activeQrs.length > 0 && (
+                    {payMethod === 'qr' && paymentMethodsVisibility.qr && activeQrs.length > 0 && (
                       <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-center space-y-2">
                         <div className="font-bold text-slate-800">{activeQrs[0].title}</div>
                         {getSafeMediaImageUrl(activeQrs[0].qrCodeUrl) && (

@@ -88,6 +88,13 @@ import {
   roundLkr,
 } from '../utils/lecturerUtils';
 import {
+  PREMIUM_DURATION_DAYS,
+  computeNextPlatformExpiryDate,
+  evaluateTargetPlanEligibility,
+  normalizeStudentExpiryDateValue,
+  resolvePlatformPackageDurationDays,
+} from '../utils/packageValidity';
+import {
   computeDeterministicLiveOnlineCount,
   stepOrganicLiveOnlineCount,
   getColombo8amCycleKey,
@@ -615,6 +622,12 @@ interface AppContextType {
   setActiveModal: (modal: 'login' | 'register' | 'checkout' | 'slip_viewer' | null) => void;
   selectedCheckoutPackage: CheckoutPackageSelection;
   setSelectedCheckoutPackage: (pkg: CheckoutPackageSelection) => void;
+  checkoutMode: 'plan' | 'lecturer_cart';
+  setCheckoutMode: (mode: 'plan' | 'lecturer_cart') => void;
+  directCheckoutItems: LecturerVideoCartItem[];
+  setDirectCheckoutItems: (items: LecturerVideoCartItem[]) => void;
+  openPlanCheckout: (pkg?: CheckoutPackageSelection) => void;
+  openLecturerCheckout: (items?: LecturerVideoCartItem[], useCart?: boolean) => void;
   viewingSlipUrl: string | null;
   setViewingSlipUrl: (url: string | null) => void;
 
@@ -682,7 +695,7 @@ interface AppContextType {
   canStartUbtExamToday: () => { allowed: boolean; remaining: number; max: number };
 
   // Authentication Actions
-  login: (identifier: string, password: string) => Promise<LoginResult>;
+  login: (identifier: string, password: string, options?: { skipRedirect?: boolean }) => Promise<LoginResult>;
   registerStudent: (payload: RegisterPayload) => Promise<LoginResult>;
   logout: () => void;
   switchUserRole: (role: 'guest' | 'student', tier?: PackageTier) => void;
@@ -786,19 +799,32 @@ const removeSessionItem = (key: string) => {
 
 // Enforce package validity date -> downgrade expired paid packages to 'free'
 const checkPackageExpired = (user: User): { user: User; expired: boolean } => {
-  if (
-    user.role === 'student' &&
-    user.packageTier !== 'free' &&
-    user.packageValidUntil &&
-    user.packageValidUntil !== 'unlimited' &&
-    user.packageValidUntil !== 'pending' &&
-    user.packageValidUntil !== 'expired'
-  ) {
-    const today = new Date().toISOString().split('T')[0];
-    if (user.packageValidUntil < today) {
+  if (user.role === 'student' && user.packageTier !== 'free') {
+    const normalizedValid = normalizeStudentExpiryDateValue(
+      user.packageTier,
+      user.packageValidUntil,
+      user.activatedAt || user.createdAt
+    );
+    if (normalizedValid === 'pending') {
+      return { user, expired: false };
+    }
+    if (normalizedValid === 'expired') {
       return {
         user: { ...user, packageTier: 'free', packageValidUntil: 'expired' },
         expired: true,
+      };
+    }
+    const today = new Date().toISOString().split('T')[0];
+    if (normalizedValid < today) {
+      return {
+        user: { ...user, packageTier: 'free', packageValidUntil: 'expired' },
+        expired: true,
+      };
+    }
+    if (normalizedValid !== user.packageValidUntil) {
+      return {
+        user: { ...user, packageValidUntil: normalizedValid },
+        expired: false,
       };
     }
   }
@@ -1129,14 +1155,21 @@ const mapStudentFromDb = (row: any): User => {
     ? rawDailyQ
     : 0;
 
+  const resolvedTier = (row.package_tier as PackageTier) || 'free';
+  const anchorIso = row.activated_at || row.registered_at || row.created_at;
+  const normalizedPkgValid =
+    row.role === 'admin'
+      ? pkgValid
+      : normalizeStudentExpiryDateValue(resolvedTier, pkgValid, anchorIso);
+
   return {
     id: String(row.id || ''),
     name: String(row.name || ''),
     email: String(row.email || ''),
     whatsapp: String(row.whatsapp || ''),
     role: row.role === 'admin' ? 'admin' : 'student',
-    packageTier: (row.package_tier as PackageTier) || 'free',
-    packageValidUntil: pkgValid,
+    packageTier: resolvedTier,
+    packageValidUntil: normalizedPkgValid,
     isActive,
     approvalStatus,
     activatedAt: row.activated_at || undefined,
@@ -1176,19 +1209,48 @@ const mapPackageFromDb = (row: any): PackageConfig => {
   const resolvedAudioLimit =
     tier === 'silver' ? 30 : tier === 'gold' || tier === 'premium' ? 9999 : 10;
 
+  const rawDurationDays = Number(row.duration_days ?? 30);
+  const resolvedDurationDays =
+    tier === 'free'
+      ? 0
+      : tier === 'premium'
+      ? rawDurationDays > 0
+        ? rawDurationDays
+        : PREMIUM_DURATION_DAYS
+      : resolvePlatformPackageDurationDays(tier, rawDurationDays);
+
+  const sanitizeDurationLabel = (txt: string, fallback: string) =>
+    /lifetime|සදහටම|සදාකාලික/i.test(txt) ? fallback : txt;
+
+  const rawDurationText = String(row.duration_text || '');
+  const rawBadge = String(row.badge || '');
+  const rawSubtitle = String(row.subtitle || '');
+  const rawFeatures: string[] = Array.isArray(row.features) ? row.features : [];
+
   return {
     tier,
     name: String(row.name || ''),
-    badge: String(row.badge || ''),
-    subtitle: String(row.subtitle || ''),
+    badge:
+      tier === 'premium'
+        ? sanitizeDurationLabel(rawBadge, 'වැඩිම වාසිය • 2 YEARS')
+        : rawBadge,
+    subtitle:
+      tier === 'premium'
+        ? sanitizeDurationLabel(rawSubtitle, 'කාලය: අවුරුදු 2ක් (දින 730) වලංගුයි')
+        : rawSubtitle,
     regularPrice: Number(row.regular_price ?? 0),
     discountedPrice: Number(row.discounted_price ?? 0),
     discountPercentage:
       row.discount_percentage !== null && row.discount_percentage !== undefined
         ? Number(row.discount_percentage)
         : undefined,
-    durationText: String(row.duration_text || ''),
-    durationDays: Number(row.duration_days ?? 30),
+    durationText:
+      tier === 'premium'
+        ? sanitizeDurationLabel(rawDurationText, 'අවුරුදු 2 (2 Years)')
+        : tier === 'free'
+        ? sanitizeDurationLabel(rawDurationText, 'නොමිලේ (Free Plan)')
+        : rawDurationText,
+    durationDays: resolvedDurationDays,
     dailyQuestionsLimit: Number(row.daily_questions_limit ?? 5),
     dailyUbtExamsLimit: resolvedUbtLimit,
     dailyDictionarySearchesLimit: Number(
@@ -1197,7 +1259,12 @@ const mapPackageFromDb = (row: any): PackageConfig => {
         : row.daily_dictionary_searches_limit ?? (row.tier === 'free' ? 50 : 100)
     ),
     dailyAudioSearchesLimit: resolvedAudioLimit,
-    features: Array.isArray(row.features) ? row.features : [],
+    features:
+      tier === 'premium'
+        ? rawFeatures.map((f) =>
+            /lifetime/i.test(f) ? f.replace(/lifetime\s*/gi, 'අවුරුදු 2 (2 Years) ') : f
+          )
+        : rawFeatures,
     isPopular: Boolean(row.is_popular),
   };
 };
@@ -2397,10 +2464,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [setActiveView]
   );
   const [selectedCheckoutPackage, setSelectedCheckoutPackage] = useState<CheckoutPackageSelection>('premium');
+  const [checkoutMode, setCheckoutMode] = useState<'plan' | 'lecturer_cart'>('plan');
+  const [directCheckoutItems, setDirectCheckoutItems] = useState<LecturerVideoCartItem[]>([]);
   const [targetBeginnerModule, setTargetBeginnerModule] = useState<string | null>(null);
   const [selectedNoticeItem, setSelectedNoticeItem] = useState<NoticeTargetSelection | null>(null);
   const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
+
+  const openPlanCheckout = useCallback(
+    (pkg: CheckoutPackageSelection = 'premium') => {
+      setSelectedCheckoutPackage(pkg);
+      setCheckoutMode('plan');
+      setDirectCheckoutItems([]);
+      setActiveModalState(null);
+      setActiveView('checkout');
+    },
+    [setActiveView]
+  );
+
+  const openLecturerCheckout = useCallback(
+    (items?: LecturerVideoCartItem[], useCart = false) => {
+      setCheckoutMode('lecturer_cart');
+      if (!useCart && items && items.length > 0) {
+        setDirectCheckoutItems(items);
+      } else {
+        setDirectCheckoutItems([]);
+      }
+      setActiveModalState(null);
+      setActiveView('checkout');
+    },
+    [setActiveView]
+  );
 
   const setSelectedEpsServiceTab = useCallback((tab: EpsServiceTabKey) => {
     setSelectedEpsServiceTabState(tab);
@@ -4765,7 +4859,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   // ==================== SECURE AUTHENTICATION VIA GATEWAY ====================
-  const login = async (identifier: string, password: string): Promise<LoginResult> => {
+  const login = async (
+    identifier: string,
+    password: string,
+    options?: { skipRedirect?: boolean }
+  ): Promise<LoginResult> => {
     const cleanIdentifier = sanitizeMobileAuthInput(identifier).replace(/\s+/g, ' ').trim();
     const cleanPassword = sanitizeMobilePasswordInput(password);
 
@@ -4791,8 +4889,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         hasAdminPaymentSessionRef.current = Boolean(res.hasAdminPaymentSession);
         setNeedsAdminPaymentUnlock(!res.hasAdminPaymentSession);
         savePersistedUser(res.user);
+        currentUserRef.current = res.user;
         setCurrentUser(res.user);
-        setActiveView('admin');
+        if (!options?.skipRedirect) {
+          setActiveView('admin');
+        }
         setNotification(`සාදරයෙන් පිළිගනිමු, ${res.user.name}! Admin Panel විවෘත කරන ලදී.`);
         void refreshData(true);
         return { success: true };
@@ -4805,9 +4906,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const mapped = mapStudentFromDb(res.student);
         const { user: validStudent, expired } = checkPackageExpired(mapped);
         savePersistedUser(validStudent);
+        currentUserRef.current = validStudent;
         setCurrentUser(validStudent);
         setUsers([validStudent]);
-        setActiveView('dashboard');
+        if (!options?.skipRedirect) {
+          setActiveView('dashboard');
+        }
         setNotification(
           expired || res.expired
             ? `සාදරයෙන් පිළිගනිමු ${validStudent.name}! ඔබගේ පැකේජයේ කාලසීමාව අවසන් වී ඇති බැවින් Free Plan වෙත මාරු වී ඇත.`
@@ -4873,6 +4977,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           approval_status: 'pending',
         });
         savePersistedUser(newStudent);
+        currentUserRef.current = newStudent;
         setUsers((prev) => [newStudent, ...prev]);
         setCurrentUser(newStudent);
         if (!payload.skipRedirect) {
@@ -4951,6 +5056,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ==================== PAYMENT ORDER SUBMISSION (SERVER GATEWAY) ====================
   const submitPaymentOrder = async (orderData: SubmitOrderPayload): Promise<SubmitOrderResult> => {
     try {
+      const activeUser = currentUserRef.current;
+      if (activeUser && activeUser.role === 'student') {
+        const elig = evaluateTargetPlanEligibility(activeUser, orderData.packageTier);
+        if (!elig.allowed) {
+          return {
+            success: false,
+            error: elig.messageEn,
+          };
+        }
+      }
+
       let slipDataUrl = orderData.slipUrl;
       if (orderData.slipRawFile) {
         try {
@@ -5048,13 +5164,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const isVideoCourseOrder = order.packageTier === 'video_course';
     const targetPkg = !isVideoCourseOrder ? packages.find((p) => p.tier === order.packageTier) : undefined;
     const durationDays = isVideoCourseOrder
-      ? -1
-      : targetPkg?.durationDays ?? (order.packageTier === 'silver' ? 30 : order.packageTier === 'gold' ? 180 : -1);
+      ? PREMIUM_DURATION_DAYS
+      : resolvePlatformPackageDurationDays(order.packageTier, targetPkg?.durationDays);
 
-    const validity =
-      durationDays <= 0 || durationDays === -1
-        ? 'unlimited'
-        : new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0];
+    const validity = isVideoCourseOrder
+      ? 'free'
+      : computeNextPlatformExpiryDate(
+          order.packageTier as PackageTier,
+          durationDays,
+          existingLocal || null
+        );
 
     const nowIso = new Date().toISOString();
     const reviewedIso = order.reviewedAt || nowIso;
@@ -5065,8 +5184,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const preservedTier: PackageTier = existingLocal?.packageTier || 'free';
     const preservedValidUntil =
       existingLocal?.packageValidUntil && existingLocal.packageValidUntil !== 'pending'
-        ? existingLocal.packageValidUntil
-        : 'unlimited';
+        ? normalizeStudentExpiryDateValue(
+            preservedTier,
+            existingLocal.packageValidUntil,
+            existingLocal.activatedAt || existingLocal.createdAt
+          )
+        : 'free';
 
     const syncedStudent: User = existingLocal
       ? {
@@ -5091,7 +5214,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           role: 'student',
           packageTier: isVideoCourseOrder ? 'free' : (order.packageTier as PackageTier),
           username,
-          packageValidUntil: isVideoCourseOrder ? 'unlimited' : validity,
+          packageValidUntil: isVideoCourseOrder ? 'free' : validity,
           videoPackageActive: isVideoCourseOrder,
           isActive: true,
           approvalStatus: 'approved',
@@ -5155,10 +5278,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (isVideoCourseOrder) {
       setNotification(
-        `ගෙවීම අනුමත විය! සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය (Lifetime Access) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
+        `ගෙවීම අනුමත විය! සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
       );
     } else {
-      const durationDisplay = validity === 'unlimited' ? 'සදාකාලිකව (Lifetime)' : `${validity} දක්වා (දින ${durationDays})`;
+      const durationDisplay = `${validity} දක්වා (දින ${durationDays})`;
       setNotification(
         `ගෙවීම අනුමත විය! ${order.packageTier.toUpperCase()} පැකේජය (${durationDisplay}) සක්‍රිය කළ අතර ස්ලිප් පත දින 3කින් ස්වයංක්‍රීයව මැකේ.`
       );
@@ -5267,7 +5390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const tierLabel = mappedOrder?.packageTier === 'video_course'
-      ? 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (Lifetime)'
+      ? 'සම්පූර්ණ වීඩියෝ පාඨමාලාව (2 Years)'
       : `${String(mappedOrder?.packageTier || 'silver').toUpperCase()} පැකේජය`;
     setNotification(
       `PayHere Signature තහවුරු වී අනුමත කරන ලදී! සිසුවාගේ ගිණුමට ${tierLabel} ස්වයංක්‍රීයව සක්‍රිය කරන ලදී.`
@@ -8611,14 +8734,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const upgradeStudentPackage = (id: string, tier: PackageTier, validUntil?: string) => {
     const targetPkg = packages.find((p) => p.tier === tier);
-    const durationDays =
-      targetPkg?.durationDays ?? (tier === 'free' ? 0 : tier === 'silver' ? 30 : tier === 'gold' ? 180 : -1);
+    const targetUser = users.find((u) => u.id === id);
+    const durationDays = resolvePlatformPackageDurationDays(tier, targetPkg?.durationDays);
 
     const validity =
-      validUntil ||
-      (durationDays <= 0 || durationDays === -1
-        ? 'unlimited'
-        : new Date(Date.now() + durationDays * 86400000).toISOString().split('T')[0]);
+      tier === 'free'
+        ? validUntil || 'free'
+        : validUntil && /^\d{4}-\d{2}-\d{2}$/.test(validUntil)
+        ? validUntil
+        : computeNextPlatformExpiryDate(tier, durationDays, targetUser || null);
     const nowIso = new Date().toISOString();
 
     setUsers((prev) =>
@@ -8682,7 +8806,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       packageValidUntil:
         res.packageValidUntil ??
         (active && target.packageValidUntil === 'pending' && target.packageTier === 'free'
-          ? 'unlimited'
+          ? 'free'
           : !active && target.packageTier === 'free'
           ? 'pending'
           : target.packageValidUntil),
@@ -8833,7 +8957,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         orderRow: payload,
         fallbackTier: fbTier,
       });
-      setNotification(`${target.name} හට සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය (Lifetime) සක්‍රිය කරන ලදී!`);
+      setNotification(`${target.name} හට සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය (2 Years) සක්‍රිය කරන ලදී!`);
     } else {
       const matchingIds = orders
         .filter(
@@ -9663,6 +9787,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveModal,
         selectedCheckoutPackage,
         setSelectedCheckoutPackage,
+        checkoutMode,
+        setCheckoutMode,
+        directCheckoutItems,
+        setDirectCheckoutItems,
+        openPlanCheckout,
+        openLecturerCheckout,
         viewingSlipUrl,
         setViewingSlipUrl,
         hasVideoPackageAccess,
