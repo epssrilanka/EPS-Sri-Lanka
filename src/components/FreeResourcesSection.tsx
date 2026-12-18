@@ -1128,13 +1128,18 @@ export const FreeResourcesSection: React.FC = () => {
             </div>
           )}
 
-          {groupedResources.length === 0 ? (
-            <div className="max-w-2xl mx-auto bg-slate-50 border border-dashed border-slate-200 rounded-2xl p-8 text-center text-xs text-slate-500">
-              {resourceSearchQuery.trim()
-                ? `"${resourceSearchQuery}" සඳහා ගැළපෙන පොත් හෝ ශබ්ද පට හමු නොවීය.`
-                : 'මෙම කොටස සඳහා දැනට සක්‍රිය PDF / Audio සම්පත් ඇතුළත් කර නොමැත.'}
+          {groupedResources.length === 0 && !(resourceSearchQuery.trim() && (activeInstantMatch || isProbingAnyAudio)) ? (
+            <div className="max-w-2xl mx-auto bg-slate-50 border border-dashed border-slate-200 rounded-2xl p-8 text-center text-xs sm:text-sm text-slate-600">
+              {resourceSearchQuery.trim() ? (
+                <span>&quot;{resourceSearchQuery}&quot; සඳහා ගැළපෙන පොත් හෝ ශබ්ද පට හමු නොවීය.</span>
+              ) : (
+                <div className="space-y-1.5 font-semibold">
+                  <p>EPS Topik පොතේ ඔබට ඇසීමට අවශ්‍ය ශබ්ද පටයේ අංකය ටයිප් කරන්න.</p>
+                  <p className="text-[#092B63] font-extrabold">උදාහරණ : 159</p>
+                </div>
+              )}
             </div>
-          ) : (
+          ) : groupedResources.length > 0 ? (
             <div className="space-y-12 max-w-6xl mx-auto">
               {groupedResources.map((group) => (
                 <div key={group.category} className="space-y-5">
@@ -1315,7 +1320,7 @@ export const FreeResourcesSection: React.FC = () => {
                 </div>
               ))}
             </div>
-          )}
+          ) : null}
 
           {/* Locked Higher-Tier Resources (shown only to students on lower tiers inside Student Dashboard) */}
           {isStudentView && lockedResources.length > 0 && (

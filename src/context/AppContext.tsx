@@ -767,6 +767,10 @@ interface AppContextType {
   ) => Promise<boolean>;
   resetLegalPolicy: (key: LegalPolicyKey) => Promise<boolean>;
 
+  // Menu Language Switcher (Home Header & Student Dashboard Menus)
+  menuLanguage: 'si' | 'en';
+  setMenuLanguage: (lang: 'si' | 'en') => void;
+
   // Free Plan & User Support Complaints / Tickets
   supportTickets: SupportTicket[];
   submitSupportTicket: (payload: SubmitSupportTicketPayload) => Promise<SupportTicket>;
@@ -2470,6 +2474,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedNoticeItem, setSelectedNoticeItem] = useState<NoticeTargetSelection | null>(null);
   const [viewingSlipUrl, setViewingSlipUrl] = useState<string | null>(null);
   const [notification, setNotification] = useState<string | null>(null);
+  const [menuLanguage, setMenuLanguageState] = useState<'si' | 'en'>(() => {
+    try {
+      const saved = window.localStorage.getItem('eps_menu_language');
+      if (saved === 'si' || saved === 'en') return saved;
+    } catch {}
+    return 'en';
+  });
+  const setMenuLanguage = useCallback((lang: 'si' | 'en') => {
+    setMenuLanguageState(lang);
+    try {
+      window.localStorage.setItem('eps_menu_language', lang);
+    } catch {}
+  }, []);
 
   const openPlanCheckout = useCallback(
     (pkg: CheckoutPackageSelection = 'premium') => {
@@ -9860,6 +9877,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         supportTickets,
         submitSupportTicket,
         endAndDeleteSupportTicket,
+        menuLanguage,
+        setMenuLanguage,
         notification,
         setNotification,
         isDbSyncing,

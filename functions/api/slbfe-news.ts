@@ -35,7 +35,7 @@ export const onRequest = async (context: CfContext): Promise<Response> => {
     status: 200,
     headers: {
       'Content-Type': 'application/json',
-      'Cache-Control': refresh ? 'no-store' : 'public, max-age=180',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
     },
   });
 };

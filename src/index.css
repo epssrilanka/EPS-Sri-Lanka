@@ -12,6 +12,7 @@
     -moz-osx-font-smoothing: grayscale;
     width: 100%;
     max-width: 100%;
+    overflow-x: clip;
     font-family: 'Plus Jakarta Sans', 'Noto Sans Sinhala', 'Noto Sans KR', system-ui, -apple-system, sans-serif;
     scroll-behavior: smooth;
   }

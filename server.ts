@@ -1539,7 +1539,7 @@ async function createApp() {
       }
       const refresh = String(req.query.refresh || '') === '1';
       const feed = await getSlbfeLatestNews(refresh);
-      res.setHeader('Cache-Control', refresh ? 'no-store' : 'public, max-age=180');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.json(feed);
     } catch {
       res.status(502).json({ ok: false, error: 'Failed to load SLBFE NEWS feed' });

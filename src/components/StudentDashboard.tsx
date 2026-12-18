@@ -56,6 +56,7 @@ interface CategoryMeta {
   label: string;
   englishLabel: string;
   description: string;
+  descriptionEn: string;
   group: 'main' | 'practice' | 'resources' | 'account';
 }
 
@@ -89,8 +90,12 @@ export const StudentDashboard: React.FC = () => {
     submitStudentReview,
     acknowledgeApprovedReviewNotification,
     setNotification,
+    menuLanguage,
+    setMenuLanguage,
     logout,
   } = useApp();
+
+  const isSi = menuLanguage === 'si';
 
   const [activeCategory, setActiveCategory] = useState<DashboardCategory>('overview');
   const [mobileCategoriesOpen, setMobileCategoriesOpen] = useState(false);
@@ -300,21 +305,25 @@ export const StudentDashboard: React.FC = () => {
       return {
         shortText: 'Pending Approval',
         statusColor: 'text-amber-700',
-        label: 'Admin අනුමැතිය බලාපොරොත්තුවෙන් (Pending Activation)',
+        label: isSi
+          ? 'Admin අනුමැතිය බලාපොරොත්තුවෙන් (Pending Activation)'
+          : 'Pending Admin Activation',
       };
     }
     if (packageExpiryStatus.isExpired) {
       return {
         shortText: 'Expired · Free Plan',
         statusColor: 'text-red-700',
-        label: 'පැකේජ කාලසීමාව අවසන් (Free සැලැස්ම)',
+        label: isSi
+          ? 'පැකේජ කාලසීමාව අවසන් (Free සැලැස්ම)'
+          : 'Package Expired (Free Plan)',
       };
     }
     if (packageExpiryStatus.tier === 'free') {
       return {
         shortText: 'Free Plan',
         statusColor: 'text-emerald-700',
-        label: 'නොමිලේ සැලැස්ම (Free Plan)',
+        label: isSi ? 'නොමිලේ සැලැස්ම (Free Plan)' : 'Free Plan Active',
       };
     }
     const daysLeft = packageExpiryStatus.daysRemaining ?? 0;
@@ -322,9 +331,11 @@ export const StudentDashboard: React.FC = () => {
     return {
       shortText: daysLeft > 0 ? `Exp: ${expStr} (${daysLeft}d)` : 'Expiring Today',
       statusColor: daysLeft <= 2 ? 'text-amber-700' : 'text-emerald-700',
-      label: `වලංගු කාලය: ${expStr} දක්වා (තව දින ${daysLeft} ක්)`,
+      label: isSi
+        ? `වලංගු කාලය: ${expStr} දක්වා (තව දින ${daysLeft} ක්)`
+        : `Valid until: ${expStr} (${daysLeft} days left)`,
     };
-  }, [isInactiveStudent, packageExpiryStatus]);
+  }, [isInactiveStudent, packageExpiryStatus, isSi]);
 
   const studentOrders = useMemo(() => {
     if (!currentUser) return [];
@@ -410,6 +421,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'ප්‍රධාන පුවරුව',
       englishLabel: 'Overview & Progress',
       description: 'ඔබගේ දෛනික ප්‍රගතිය, ලකුණු සහ කෙටි මගපෙන්වීම්',
+      descriptionEn: 'Your daily progress, exam scores & quick study overview',
       group: 'main',
     },
     {
@@ -417,6 +429,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'මුල සිට ඉගෙනුම',
       englishLabel: 'Zero-to-EPS Self Study',
       description: 'අක්ෂර මාලාව, වේලාව, ව්‍යාකරණ 88 සහ සංස්කෘතික පාඩම් 60',
+      descriptionEn: 'Hangul alphabet, numbers, 88 grammar patterns & 60 textbook units',
       group: 'resources',
     },
     {
@@ -424,6 +437,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'UBT ආදර්ශ විභාග',
       englishLabel: 'UBT Mock Exams',
       description: 'සැබෑ EPS-TOPIK UBT විභාග ආකෘතියෙන් පරීක්ෂණ කරන්න',
+      descriptionEn: 'Practice with realistic timed EPS-TOPIK UBT mock exams',
       group: 'practice',
     },
     {
@@ -431,6 +445,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'ප්‍රශ්න බැංකුව',
       englishLabel: 'Question Bank (2000+)',
       description: 'කියවීම සහ ඇසීම ප්‍රශ්න පරිච්ඡේද අනුව පුහුණු වන්න',
+      descriptionEn: 'Practice reading and listening questions by chapter',
       group: 'practice',
     },
     {
@@ -438,6 +453,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'කොරියානු ඩික්ෂනරිය',
       englishLabel: 'KR-SI Dictionary',
       description: 'කොරියානු වචන, උච්චාරණය සහ සිංහල තේරුම් සොයන්න',
+      descriptionEn: 'Search Korean words, phonetics & Sinhala meanings',
       group: 'resources',
     },
     {
@@ -445,6 +461,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'පොත් සහ ශබ්ද පට',
       englishLabel: 'Books & Audio Pack',
       description: 'නොමිලේ EPS-TOPIK පොත් PDF සහ MP3 ශ්‍රව්‍ය පට',
+      descriptionEn: 'Free EPS-TOPIK textbooks (PDF) and MP3 audio tracks',
       group: 'resources',
     },
     {
@@ -452,6 +469,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'ගුරුවරුන් සහ වීඩියෝ',
       englishLabel: 'Teachers & Video Courses',
       description: 'ප්‍රවීණ ගුරුවරුන්ගේ වීඩියෝ පාඨමාලා සහ සම්පූර්ණ වීඩියෝ පාඨමාලා පැකේජය',
+      descriptionEn: 'Expert lecturer courses & full video lesson packages',
       group: 'resources',
     },
     {
@@ -459,6 +477,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'මගේ පැකේජය සහ ගෙවීම්',
       englishLabel: 'My Plan & Orders',
       description: 'පැකේජ වලංගු කාලය, දෛනික සීමාවන් සහ ගෙවීම් විස්තර',
+      descriptionEn: 'Plan validity, daily usage limits & payment history',
       group: 'account',
     },
     ...(hasPaidReviewEligibility
@@ -468,6 +487,7 @@ export const StudentDashboard: React.FC = () => {
             label: 'වෙබ් අඩවිය ඇගයීම',
             englishLabel: 'Rate & Review Site',
             description: 'ඔබගේ වටිනා අදහස් සහ තරු ඇගයීම ලබා දෙන්න',
+            descriptionEn: 'Share your feedback and star rating for EPS Sri Lanka',
             group: 'account' as const,
           },
         ]
@@ -477,6 +497,7 @@ export const StudentDashboard: React.FC = () => {
       label: 'පාරිභෝගික සහය (Support)',
       englishLabel: 'Complaints & Help',
       description: 'පැමිණිලි, දෝෂ වාර්තා සහ සහය ලබා ගැනීම',
+      descriptionEn: 'Submit support tickets, bug reports & get help',
       group: 'account',
     },
   ];
@@ -512,7 +533,7 @@ export const StudentDashboard: React.FC = () => {
   const getCategoryCount = (id: DashboardCategory) => {
     switch (id) {
       case 'beginner':
-        return 'Free';
+        return isSi ? 'නොමිලේ' : 'Free';
       case 'ubt_exam':
         return `${exams.length}`;
       case 'questions':
@@ -523,8 +544,10 @@ export const StudentDashboard: React.FC = () => {
         return 'PDF';
       case 'videos':
         return hasVideoPackageAccess
-          ? 'Active ✓'
-          : `රු. ${VIDEO_COURSE_PRICES[userTier].toLocaleString()}`;
+          ? isSi
+            ? 'සක්‍රියයි ✓'
+            : 'Active ✓'
+          : `${isSi ? 'රු.' : 'LKR'} ${VIDEO_COURSE_PRICES[userTier].toLocaleString()}`;
       case 'package':
         return userTier.toUpperCase();
       default:
@@ -534,10 +557,10 @@ export const StudentDashboard: React.FC = () => {
 
   const renderMenuGroups = () => {
     const groups: { key: CategoryMeta['group']; title: string }[] = [
-      { key: 'main', title: 'ප්‍රධාන' },
-      { key: 'practice', title: 'විභාග සහ පුහුණු' },
-      { key: 'resources', title: 'ඉගෙනුම් සම්පත්' },
-      { key: 'account', title: 'ගිණුම' },
+      { key: 'main', title: isSi ? 'ප්‍රධාන' : 'Main' },
+      { key: 'practice', title: isSi ? 'විභාග සහ පුහුණු' : 'Exams & Practice' },
+      { key: 'resources', title: isSi ? 'ඉගෙනුම් සම්පත්' : 'Learning Resources' },
+      { key: 'account', title: isSi ? 'ගිණුම' : 'Account' },
     ];
 
     return (
@@ -574,7 +597,9 @@ export const StudentDashboard: React.FC = () => {
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
                         {getCategoryIcon(item.id, isActive && !isLockedTab)}
-                        <span className="truncate whitespace-nowrap">{item.label}</span>
+                        <span className="truncate whitespace-nowrap">
+                          {isSi ? item.label : item.englishLabel}
+                        </span>
                       </span>
                       {isLockedTab ? (
                         <Lock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
@@ -634,7 +659,7 @@ export const StudentDashboard: React.FC = () => {
                 </div>
                 <div className="min-w-0">
                   <div className="text-sm font-extrabold text-slate-900 truncate">
-                    {currentUser?.name || 'සිසුවා'}
+                    {currentUser?.name || (isSi ? 'සිසුවා' : 'Student')}
                   </div>
                   <div className="text-[11px] text-slate-500 truncate">
                     {currentUser?.username || currentUser?.whatsapp}
@@ -646,6 +671,37 @@ export const StudentDashboard: React.FC = () => {
                 <span className={`${validityInfo.statusColor} tabular-nums`}>
                   {validityInfo.shortText}
                 </span>
+              </div>
+
+              {/* Menu Language Switcher */}
+              <div className="mt-2.5 flex items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-lg px-2.5 py-1.5">
+                <span className="text-[11px] font-bold text-slate-600 truncate">
+                  {isSi ? 'මෙනු භාෂාව' : 'Menu'}
+                </span>
+                <div
+                  role="group"
+                  aria-label="Dashboard Menu Language"
+                  className="inline-flex items-center rounded-md border border-slate-200 bg-white p-0.5 shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setMenuLanguage('si')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold transition-colors cursor-pointer ${
+                      isSi ? 'bg-[#092B63] text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    සිංහල
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMenuLanguage('en')}
+                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold transition-colors cursor-pointer ${
+                      !isSi ? 'bg-[#092B63] text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    EN
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -663,7 +719,7 @@ export const StudentDashboard: React.FC = () => {
                   className="w-full py-2.5 px-3 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  <span>පැකේජය Upgrade කරන්න</span>
+                  <span>{isSi ? 'පැකේජය Upgrade කරන්න' : 'Upgrade Package'}</span>
                 </button>
               )}
               <button
@@ -671,7 +727,7 @@ export const StudentDashboard: React.FC = () => {
                 className="w-full py-2 px-3 rounded-xl text-xs font-bold text-red-600 hover:bg-red-50 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
-                <span>ගිණුමෙන් ඉවත් වන්න</span>
+                <span>{isSi ? 'ගිණුමෙන් ඉවත් වන්න' : 'Logout'}</span>
               </button>
 
               <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500">
@@ -684,7 +740,7 @@ export const StudentDashboard: React.FC = () => {
                   }}
                   className="font-semibold text-[#092B63] hover:underline"
                 >
-                  Notifications
+                  {isSi ? 'දැන්වීම්' : 'Notifications'}
                 </a>
                 <span aria-hidden="true">·</span>
                 <a
@@ -696,7 +752,7 @@ export const StudentDashboard: React.FC = () => {
                   }}
                   className="font-semibold text-[#092B63] hover:underline"
                 >
-                  EPS සේවා
+                  {isSi ? 'EPS සේවා' : 'EPS Services'}
                 </a>
                 <span aria-hidden="true">·</span>
                 <a
@@ -708,7 +764,7 @@ export const StudentDashboard: React.FC = () => {
                   }}
                   className="hover:text-[#092B63] hover:underline"
                 >
-                  Terms
+                  {isSi ? 'නීති රීති' : 'Terms'}
                 </a>
                 <span aria-hidden="true">·</span>
                 <a
@@ -720,7 +776,7 @@ export const StudentDashboard: React.FC = () => {
                   }}
                   className="hover:text-[#092B63] hover:underline"
                 >
-                  Privacy
+                  {isSi ? 'පෞද්ගලිකත්වය' : 'Privacy'}
                 </a>
                 <span aria-hidden="true">·</span>
                 <a
@@ -732,7 +788,7 @@ export const StudentDashboard: React.FC = () => {
                   }}
                   className="hover:text-[#092B63] hover:underline"
                 >
-                  Refund Policy
+                  {isSi ? 'මුදල් ආපසු' : 'Refund Policy'}
                 </a>
               </div>
             </div>
@@ -741,35 +797,62 @@ export const StudentDashboard: React.FC = () => {
           {/* Main Workspace Area */}
           <div className="flex-1 min-w-0 w-full space-y-5">
             {/* Mobile / Tablet Category Menu Bar */}
-            <div className="lg:hidden bg-white border border-slate-200 rounded-2xl p-3 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
+            <div className="lg:hidden w-full max-w-full overflow-hidden bg-white border border-slate-200 rounded-2xl p-3 space-y-3">
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <div className="w-9 h-9 rounded-lg bg-[#092B63] text-white flex items-center justify-center font-black text-sm shrink-0">
                     {currentUser?.name?.slice(0, 1) || 'S'}
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <div className="text-xs font-extrabold text-slate-900 truncate">
-                      {currentUser?.name || 'සිසුවා'}
+                      {currentUser?.name || (isSi ? 'සිසුවා' : 'Student')}
                     </div>
-                    <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                      <span className="font-bold uppercase text-[#092B63]">{userTier}</span>
-                      <span>·</span>
-                      <span className={validityInfo.statusColor}>{validityInfo.shortText}</span>
+                    <div className="text-[11px] text-slate-500 flex items-center gap-1 min-w-0">
+                      <span className="font-bold uppercase text-[#092B63] shrink-0">{userTier}</span>
+                      <span className="shrink-0">·</span>
+                      <span className={`${validityInfo.statusColor} truncate`}>{validityInfo.shortText}</span>
                     </div>
                   </div>
                 </div>
 
-                <button
-                  onClick={() => setMobileCategoriesOpen((prev) => !prev)}
-                  className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-1.5 shrink-0 cursor-pointer"
-                >
-                  {mobileCategoriesOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-                  <span>කැටගරි මෙනුව</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <div
+                    role="group"
+                    aria-label="Mobile Dashboard Menu Language"
+                    className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-100 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setMenuLanguage('si')}
+                      className={`px-2 py-1.5 rounded-lg text-[10px] font-extrabold transition-colors cursor-pointer ${
+                        isSi ? 'bg-[#092B63] text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      සිං
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMenuLanguage('en')}
+                      className={`px-2 py-1.5 rounded-lg text-[10px] font-extrabold transition-colors cursor-pointer ${
+                        !isSi ? 'bg-[#092B63] text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      EN
+                    </button>
+                  </div>
+
+                  <button
+                    onClick={() => setMobileCategoriesOpen((prev) => !prev)}
+                    className="px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-800 flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {mobileCategoriesOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+                    <span>{isSi ? 'මෙනුව' : 'Menu'}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Quick Wrap Category Strip on Mobile & Tablet (zero clipping) */}
-              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pb-0.5">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 pb-0.5 min-w-0">
                 {categories.map((cat) => {
                   const isActive = activeCategory === cat.id;
                   const isLockedTab =
@@ -783,7 +866,7 @@ export const StudentDashboard: React.FC = () => {
                       type="button"
                       disabled={isLockedTab}
                       onClick={() => !isLockedTab && handleSelectCategory(cat.id)}
-                      className={`px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold sm:whitespace-nowrap flex items-center gap-1.5 transition-colors ${
+                      className={`max-w-full px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl text-[11px] sm:text-xs font-bold sm:whitespace-nowrap flex items-center gap-1.5 transition-colors ${
                         isLockedTab
                           ? 'bg-slate-100 text-slate-400 opacity-50 cursor-not-allowed'
                           : isActive
@@ -796,7 +879,7 @@ export const StudentDashboard: React.FC = () => {
                       ) : (
                         getCategoryIcon(cat.id, isActive)
                       )}
-                      <span>{cat.label}</span>
+                      <span className="truncate">{isSi ? cat.label : cat.englishLabel}</span>
                     </button>
                   );
                 })}
@@ -818,12 +901,16 @@ export const StudentDashboard: React.FC = () => {
                     onClick={() => handleSelectCategory('overview')}
                     className="hover:text-[#092B63] transition-colors cursor-pointer"
                   >
-                    ශිෂ්‍ය පුවරුව
+                    {isSi ? 'ශිෂ්‍ය පුවරුව' : 'Student Dashboard'}
                   </button>
                   <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
-                  <span className="text-[#092B63] font-bold">{activeCategoryMeta.label}</span>
+                  <span className="text-[#092B63] font-bold">
+                    {isSi ? activeCategoryMeta.label : activeCategoryMeta.englishLabel}
+                  </span>
                 </div>
-                <p className="text-xs text-slate-500">{activeCategoryMeta.description}</p>
+                <p className="text-xs text-slate-500">
+                  {isSi ? activeCategoryMeta.description : activeCategoryMeta.descriptionEn}
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -837,7 +924,7 @@ export const StudentDashboard: React.FC = () => {
                     onClick={() => handleSelectCategory('overview')}
                     className="px-3.5 py-2 rounded-xl text-xs font-bold text-[#092B63] bg-slate-100 hover:bg-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    ← ප්‍රධාන පුවරුවට
+                    {isSi ? '← ප්‍රධාන පුවරුවට' : '← Back to Overview'}
                   </button>
                 ) : (
                   <button
@@ -851,7 +938,7 @@ export const StudentDashboard: React.FC = () => {
                     }`}
                   >
                     {isInactiveStudent && <Lock className="w-3.5 h-3.5" />}
-                    <span>UBT විභාගයක් අරඹන්න</span>
+                    <span>{isSi ? 'UBT විභාගයක් අරඹන්න' : 'Start a UBT Exam'}</span>
                     {!isInactiveStudent && <ArrowRight className="w-3.5 h-3.5" />}
                   </button>
                 )}
