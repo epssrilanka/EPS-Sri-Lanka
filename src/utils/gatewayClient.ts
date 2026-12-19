@@ -255,13 +255,17 @@ export async function callGateway<T = Record<string, unknown>>(
 
   const json = (await res.json().catch(() => ({}))) as GatewayResponse<T> & T;
 
-  const isAuthMutatingAction = action === 'login' || action === 'register_student';
+  const isAuthMutatingAction =
+    action === 'login' ||
+    action === 'register_student' ||
+    action === 'login_lecturer' ||
+    action === 'login_publisher';
   if (typeof json?.gatewayToken === 'string' && json.gatewayToken.trim()) {
     if (isAuthMutatingAction || authEpoch === epochAtCall) {
       setGatewayToken(json.gatewayToken);
     }
   } else if (isLogoutAction && json?.ok && json.gatewayToken === null) {
-    clearGatewayToken();
+    await clearGatewayTokenCompletelyAsync();
   }
 
   if (!res.ok && json?.ok === undefined) {

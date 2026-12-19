@@ -1,4 +1,5 @@
 import React, { Suspense, useEffect } from 'react';
+import { MotionConfig } from 'motion/react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Header } from './components/Header';
 import { Hero } from './components/Hero';
@@ -266,10 +267,12 @@ const AuthRequiredGate: React.FC<{ mode: 'student' | 'admin' }> = ({ mode }) => 
 
 export default function App() {
   return (
-    <ErrorBoundary>
-      <AppProvider>
-        <MainContent />
-      </AppProvider>
-    </ErrorBoundary>
+    <MotionConfig reducedMotion="user">
+      <ErrorBoundary>
+        <AppProvider>
+          <MainContent />
+        </AppProvider>
+      </ErrorBoundary>
+    </MotionConfig>
   );
 }

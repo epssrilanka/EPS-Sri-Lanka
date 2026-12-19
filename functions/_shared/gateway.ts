@@ -1,4 +1,13 @@
 import type { LegalPolicyKey } from '../../src/data/legalPoliciesData';
+import {
+  getPublicCloudflareEmailStatus,
+  isValidBareEmail,
+  resolveCloudflareEmailConfig,
+  sanitizeBareEmail,
+  sanitizeHeaderText,
+  sendCloudflareEmail,
+  verifyCloudflareEmailConfig,
+} from './cloudflareEmail';
 
 export interface GatewayEnv {
   VITE_SUPABASE_URL?: string;
@@ -18,6 +27,11 @@ export interface GatewayEnv {
   GATEWAY_SESSION_SECRET?: string;
   ADMIN_PAYMENT_SECRET?: string;
   PAYHERE_MERCHANT_SECRET?: string;
+  CLOUDFLARE_ACCOUNT_ID?: string;
+  CLOUDFLARE_EMAIL_API_TOKEN?: string;
+  CLOUDFLARE_EMAIL_FROM?: string;
+  CLOUDFLARE_EMAIL_FROM_NAME?: string;
+  CLOUDFLARE_EMAIL_REPLY_TO?: string;
 }
 
 export interface GatewayClaims {
@@ -1762,7 +1776,304 @@ function normalizeStudentRowForClient(row: Record<string, unknown>): Record<stri
   };
 }
 
-// ==================== BOOTSTRAP HANDLER ====================
+// ==================== EGRESS-SAFE IN-MEMORY CACHES ====================
+
+const PUBLIC_CATALOG_TTL_MS = 5 * 60 * 1000; // 5 minutes
+const HEAVY_DATA_TTL_MS = 10 * 60 * 1000; // 10 minutes
+
+interface TimedCacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+interface PublicCatalogSnapshot {
+  packages: Record<string, unknown>[];
+  studyResources: Record<string, unknown>[];
+  videoPackages: Record<string, unknown>[];
+  examHeaders: Record<string, unknown>[];
+  dictionaryCategories: Record<string, unknown>[];
+  bannerAds: Record<string, unknown>[];
+  popupAds: Record<string, unknown>[];
+  publicNotifAds: Record<string, unknown>[];
+  bankSettings: Record<string, unknown> | null;
+  bankAccounts: Record<string, unknown>[];
+  paymentQrMethods: Record<string, unknown>[];
+  paymentMethodsVisibility: { payhere: boolean; bank: boolean; qr: boolean };
+  payherePaymentLinks: Record<string, unknown>[];
+  legalPolicies: Record<string, unknown>[];
+  publicReviews: Record<string, unknown>[];
+  publicLecturers: Record<string, unknown>[];
+  lecturerCourses: Record<string, unknown>[];
+  lecturerModules: Record<string, unknown>[];
+  lecturerLessons: Record<string, unknown>[];
+  lecturerPayoutSettings: Record<string, unknown> | null;
+  questionsCount: number;
+  dictionaryCount: number;
+  capabilities: {
+    hasDedicatedResourceTable: boolean;
+    hasResourceCategoryColumn: boolean;
+    hasDedicatedVideoTable: boolean;
+    hasDedicatedPayHereTable: boolean;
+    hasDedicatedLegalTable: boolean;
+    hasDedicatedLecturerTables: boolean;
+  };
+}
+
+let publicCatalogCache: TimedCacheEntry<PublicCatalogSnapshot> | null = null;
+let examsFullCache: TimedCacheEntry<Record<string, unknown>[]> | null = null;
+let questionsCache: TimedCacheEntry<Record<string, unknown>[]> | null = null;
+let dictionaryCache: TimedCacheEntry<Record<string, unknown>[]> | null = null;
+
+function invalidateGatewayCaches(scope: 'all' | 'catalog' | 'exams' | 'questions' | 'dictionary' = 'all') {
+  if (scope === 'all' || scope === 'catalog') publicCatalogCache = null;
+  if (scope === 'all' || scope === 'exams') examsFullCache = null;
+  if (scope === 'all' || scope === 'questions') questionsCache = null;
+  if (scope === 'all' || scope === 'dictionary') dictionaryCache = null;
+}
+
+async function sbRestCount(env: GatewayEnv, table: string): Promise<number> {
+  const { sbUrl, sbKey } = getSupabaseConfig(env);
+  if (!sbUrl || !sbKey) return 0;
+  try {
+    const res = await fetch(`${sbUrl}/rest/v1/${table}?select=id`, {
+      method: 'HEAD',
+      headers: {
+        apikey: sbKey,
+        Authorization: `Bearer ${sbKey}`,
+        Prefer: 'count=exact',
+        Range: '0-0',
+      },
+    });
+    const range = res.headers.get('content-range') || '';
+    const match = range.match(/\/(\d+)$/);
+    return match?.[1] ? Number(match[1]) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function stripHeavyExamRow(row: Record<string, unknown>): Record<string, unknown> {
+  const rawQs = Array.isArray(row.questions) ? row.questions : [];
+  const { questions: _omitted, ...header } = row;
+  return {
+    ...header,
+    question_count: typeof row.question_count === 'number' ? row.question_count : rawQs.length,
+    questions: [],
+  };
+}
+
+async function getCachedPublicCatalog(env: GatewayEnv): Promise<PublicCatalogSnapshot> {
+  const now = Date.now();
+  if (publicCatalogCache && publicCatalogCache.expiresAt > now) {
+    return publicCatalogCache.value;
+  }
+
+  const [
+    pkgRes,
+    resourceTableRes,
+    videoTableRes,
+    examsMetaRes,
+    dictCatsRes,
+    bannersRes,
+    popupsRes,
+    notifsRes,
+    bankRes,
+    bankAccountsRes,
+    qrMethodsRes,
+    payhereLinksRes,
+    legalTableRes,
+    reviewsRes,
+    lecturersRes,
+    lecturerCoursesRes,
+    lecturerModulesRes,
+    lecturerLessonsRes,
+    lecturerSettingsRes,
+    questionsCount,
+    dictionaryCount,
+  ] = await Promise.all([
+    sbRest<Record<string, unknown>[]>(env, 'package_configs?select=*'),
+    sbRest<Record<string, unknown>[]>(env, 'study_resources?select=*&order=created_at.desc'),
+    sbRest<Record<string, unknown>[]>(env, 'video_packages?select=*&order=created_at.desc'),
+    // Lightweight exam headers only — exclude giant embedded `questions` JSON arrays!
+    sbRest<Record<string, unknown>[]>(
+      env,
+      'ubt_exams?select=id,title,sinhala_title,description,duration_minutes,total_marks,package_tier,is_free_on_homepage,category,exam_mode,sort_order,omr_pdf_url,omr_total_questions,omr_answer_key,omr_allowed_tiers'
+    ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] })),
+    sbRest<Record<string, unknown>[]>(env, 'dictionary_categories?select=name'),
+    sbRest<Record<string, unknown>[]>(env, 'banner_ads?select=*&order=sort_order.asc'),
+    sbRest<Record<string, unknown>[]>(env, 'popup_ads?select=*'),
+    // Exclude ALL internal JSON store blobs (email store, lecturer store, progress store, WA sent store, dict usage, tickets)
+    sbRest<Record<string, unknown>[]>(
+      env,
+      'notification_ads?select=*&id=not.in.(dict_trending_counts,eps_dict_device_usage,eps_student_study_progress_store,eps_student_whatsapp_sent_store,eps_admin_email_store,eps_lecturer_portal_store)&id=not.like.ticket_*'
+    ),
+    sbRest<Record<string, unknown>[]>(env, 'bank_settings?select=*&id=eq.default&limit=1'),
+    sbRest<Record<string, unknown>[]>(env, 'bank_accounts?select=*&order=sort_order.asc'),
+    sbRest<Record<string, unknown>[]>(env, 'payment_qr_methods?select=*&order=sort_order.asc'),
+    sbRest<Record<string, unknown>[]>(env, 'payhere_payment_links?select=*&order=sort_order.asc'),
+    sbRest<Record<string, unknown>[]>(env, 'legal_policies?select=*'),
+    sbRest<Record<string, unknown>[]>(
+      env,
+      'student_reviews?select=*&is_visible=neq.false&order=date.desc&limit=80'
+    ),
+    sbRest<Record<string, unknown>[]>(env, 'lecturers?select=*&order=created_at.desc'),
+    sbRest<Record<string, unknown>[]>(env, 'lecturer_courses?select=*&order=created_at.desc'),
+    sbRest<Record<string, unknown>[]>(
+      env,
+      'lecturer_course_modules?select=*&order=module_number.asc'
+    ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] })),
+    sbRest<Record<string, unknown>[]>(
+      env,
+      'lecturer_course_lessons?select=*&order=lesson_number.asc'
+    ),
+    sbRest<Record<string, unknown>[]>(
+      env,
+      'lecturer_payout_settings?select=*&id=eq.default&limit=1'
+    ),
+    sbRestCount(env, 'questions'),
+    sbRestCount(env, 'dictionary_words'),
+  ]);
+
+  const rawNotifs = Array.isArray(notifsRes.data) ? notifsRes.data : [];
+  const publicNotifAds = rawNotifs.filter((row) => {
+    const rid = String(row.id || '');
+    if (
+      rid === 'eps_student_study_progress_store' ||
+      rid === 'eps_student_whatsapp_sent_store' ||
+      rid === 'eps_admin_email_store' ||
+      rid === 'eps_lecturer_portal_store' ||
+      rid === 'dict_trending_counts' ||
+      rid === 'eps_dict_device_usage' ||
+      rid.startsWith('ticket_')
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  let paymentMethodsVisibility: { payhere: boolean; bank: boolean; qr: boolean } = {
+    payhere: true,
+    bank: true,
+    qr: true,
+  };
+  const visibilityStoreRow = publicNotifAds.find(
+    (r) => String(r.id || '') === 'eps_payment_methods_visibility_store'
+  );
+  if (visibilityStoreRow && typeof visibilityStoreRow.message === 'string') {
+    try {
+      const parsedVis = JSON.parse(visibilityStoreRow.message) as Partial<{
+        payhere: boolean;
+        bank: boolean;
+        qr: boolean;
+      }>;
+      if (parsedVis && typeof parsedVis === 'object') {
+        const candidate = {
+          payhere: parsedVis.payhere !== false,
+          bank: parsedVis.bank !== false,
+          qr: parsedVis.qr !== false,
+        };
+        if (candidate.payhere || candidate.bank || candidate.qr) {
+          paymentMethodsVisibility = candidate;
+        }
+      }
+    } catch {}
+  }
+
+  const examRowsRaw =
+    examsMetaRes.ok && Array.isArray(examsMetaRes.data) ? examsMetaRes.data : [];
+  const examHeaders = sortExamRowsSimpleToComplex(examRowsRaw).map(stripHeavyExamRow);
+
+  const publicLecturers = Array.isArray(lecturersRes.data)
+    ? lecturersRes.data.map((row) => sanitizeLecturerPublicRow(row))
+    : [];
+
+  const snapshot: PublicCatalogSnapshot = {
+    packages: Array.isArray(pkgRes.data) ? pkgRes.data : [],
+    studyResources: Array.isArray(resourceTableRes.data) ? resourceTableRes.data : [],
+    videoPackages: Array.isArray(videoTableRes.data) ? videoTableRes.data : [],
+    examHeaders,
+    dictionaryCategories: Array.isArray(dictCatsRes.data) ? dictCatsRes.data : [],
+    bannerAds: Array.isArray(bannersRes.data) ? bannersRes.data : [],
+    popupAds: Array.isArray(popupsRes.data) ? popupsRes.data : [],
+    publicNotifAds,
+    bankSettings: Array.isArray(bankRes.data) ? bankRes.data[0] || null : null,
+    bankAccounts: Array.isArray(bankAccountsRes.data) ? bankAccountsRes.data : [],
+    paymentQrMethods: Array.isArray(qrMethodsRes.data) ? qrMethodsRes.data : [],
+    paymentMethodsVisibility,
+    payherePaymentLinks: Array.isArray(payhereLinksRes.data) ? payhereLinksRes.data : [],
+    legalPolicies: Array.isArray(legalTableRes.data) ? legalTableRes.data : [],
+    publicReviews: Array.isArray(reviewsRes.data) ? reviewsRes.data : [],
+    publicLecturers,
+    lecturerCourses: Array.isArray(lecturerCoursesRes.data) ? lecturerCoursesRes.data : [],
+    lecturerModules:
+      lecturerModulesRes?.ok && Array.isArray(lecturerModulesRes.data)
+        ? lecturerModulesRes.data
+        : [],
+    lecturerLessons: Array.isArray(lecturerLessonsRes.data) ? lecturerLessonsRes.data : [],
+    lecturerPayoutSettings: Array.isArray(lecturerSettingsRes.data)
+      ? lecturerSettingsRes.data[0] || null
+      : null,
+    questionsCount,
+    dictionaryCount,
+    capabilities: {
+      hasDedicatedResourceTable: resourceTableRes.ok,
+      hasResourceCategoryColumn: Boolean(
+        resourceTableRes.ok &&
+          Array.isArray(resourceTableRes.data) &&
+          resourceTableRes.data[0] &&
+          Object.prototype.hasOwnProperty.call(resourceTableRes.data[0], 'category')
+      ),
+      hasDedicatedVideoTable: videoTableRes.ok,
+      hasDedicatedPayHereTable: payhereLinksRes.ok,
+      hasDedicatedLegalTable: legalTableRes.ok,
+      hasDedicatedLecturerTables: lecturersRes.ok && lecturerCoursesRes.ok,
+    },
+  };
+
+  publicCatalogCache = { value: snapshot, expiresAt: now + PUBLIC_CATALOG_TTL_MS };
+  return snapshot;
+}
+
+async function getCachedQuestions(env: GatewayEnv): Promise<Record<string, unknown>[]> {
+  const now = Date.now();
+  if (questionsCache && questionsCache.expiresAt > now) {
+    return questionsCache.value;
+  }
+  const res = await sbRestPaginated<Record<string, unknown>>(env, 'questions', 'id.asc');
+  const rows = res.ok && Array.isArray(res.data) ? res.data : [];
+  if (res.ok) {
+    questionsCache = { value: rows, expiresAt: now + HEAVY_DATA_TTL_MS };
+  }
+  return rows;
+}
+
+async function getCachedDictionaryWords(env: GatewayEnv): Promise<Record<string, unknown>[]> {
+  const now = Date.now();
+  if (dictionaryCache && dictionaryCache.expiresAt > now) {
+    return dictionaryCache.value;
+  }
+  const res = await sbRestPaginated<Record<string, unknown>>(env, 'dictionary_words', 'id.asc');
+  const rows = res.ok && Array.isArray(res.data) ? res.data : [];
+  if (res.ok) {
+    dictionaryCache = { value: rows, expiresAt: now + HEAVY_DATA_TTL_MS };
+  }
+  return rows;
+}
+
+async function getCachedExamsFull(env: GatewayEnv): Promise<Record<string, unknown>[]> {
+  const now = Date.now();
+  if (examsFullCache && examsFullCache.expiresAt > now) {
+    return examsFullCache.value;
+  }
+  const res = await sbRest<Record<string, unknown>[]>(env, 'ubt_exams?select=*');
+  const rows = res.ok && Array.isArray(res.data) ? sortExamRowsSimpleToComplex(res.data) : [];
+  if (res.ok) {
+    examsFullCache = { value: rows, expiresAt: now + HEAVY_DATA_TTL_MS };
+  }
+  return rows;
+}
+
+// ==================== SLIM BOOTSTRAP HANDLER (EGRESS-SAFE) ====================
 
 export async function handleGatewayBootstrap(
   env: GatewayEnv,
@@ -1812,112 +2123,38 @@ export async function handleGatewayBootstrap(
     };
   }
 
+  // 1) Shared 5-min cached public catalog (ZERO heavy tables: no questions, no dictionary_words, no exam question blobs, no private blobs!)
   const [
-    pkgRes,
-    resourceTableRes,
-    videoTableRes,
-    examsRes,
-    questionsRes,
-    dictWordsRes,
-    dictCatsRes,
-    bannersRes,
-    popupsRes,
-    notifsRes,
-    bankRes,
-    bankAccountsRes,
-    qrMethodsRes,
-    payhereLinksRes,
-    legalTableRes,
-    reviewsRes,
-    lecturersRes,
-    lecturerCoursesRes,
-    lecturerModulesRes,
-    lecturerLessonsRes,
-    lecturerSettingsRes,
+    catalog,
     selfStudentRes,
-    studentAttemptsRes,
-    adminOrdersRes,
-    adminStudentsRes,
-    adminAttemptsRes,
-    adminTicketsRes,
-    lecturerSalesRes,
-    lecturerWithdrawalsRes,
-    lecturerNotifsRes,
     lecturerLessonProgressRes,
     lecturerCartRes,
+    selfLecturerSalesRes,
   ] = await Promise.all([
-    sbRest<Record<string, unknown>[]>(env, 'package_configs?select=*'),
-    sbRest<Record<string, unknown>[]>(env, 'study_resources?select=*&order=created_at.desc'),
-    sbRest<Record<string, unknown>[]>(env, 'video_packages?select=*&order=created_at.desc'),
-    sbRest<Record<string, unknown>[]>(env, 'ubt_exams?select=*'),
-    sbRestPaginated<Record<string, unknown>>(env, 'questions', 'id.asc'),
-    sbRestPaginated<Record<string, unknown>>(env, 'dictionary_words', 'id.asc'),
-    sbRest<Record<string, unknown>[]>(env, 'dictionary_categories?select=*'),
-    sbRest<Record<string, unknown>[]>(env, 'banner_ads?select=*&order=sort_order.asc'),
-    sbRest<Record<string, unknown>[]>(env, 'popup_ads?select=*'),
-    sbRest<Record<string, unknown>[]>(
-      env,
-      'notification_ads?select=*&id=not.in.(dict_trending_counts,eps_dict_device_usage,eps_student_study_progress_store,eps_student_whatsapp_sent_store)'
-    ),
-    sbRest<Record<string, unknown>[]>(env, 'bank_settings?select=*&id=eq.default&limit=1'),
-    sbRest<Record<string, unknown>[]>(env, 'bank_accounts?select=*&order=sort_order.asc'),
-    sbRest<Record<string, unknown>[]>(env, 'payment_qr_methods?select=*&order=sort_order.asc'),
-    sbRest<Record<string, unknown>[]>(env, 'payhere_payment_links?select=*&order=sort_order.asc'),
-    sbRest<Record<string, unknown>[]>(env, 'legal_policies?select=*'),
-    sbRest<Record<string, unknown>[]>(env, 'student_reviews?select=*&order=date.desc'),
-    sbRest<Record<string, unknown>[]>(env, 'lecturers?select=*&order=created_at.desc'),
-    sbRest<Record<string, unknown>[]>(env, 'lecturer_courses?select=*&order=created_at.desc'),
-    sbRest<Record<string, unknown>[]>(env, 'lecturer_course_modules?select=*&order=module_number.asc').catch(() => ({ ok: false, data: [] })),
-    sbRest<Record<string, unknown>[]>(env, 'lecturer_course_lessons?select=*&order=lesson_number.asc'),
-    sbRest<Record<string, unknown>[]>(env, 'lecturer_payout_settings?select=*&id=eq.default&limit=1'),
-    studentId ? sbRest<Record<string, unknown>[]>(env, `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`) : Promise.resolve(null),
+    getCachedPublicCatalog(env),
     studentId
       ? sbRest<Record<string, unknown>[]>(
           env,
-          `exam_attempts?select=*&user_id=eq.${encodeURIComponent(studentId)}&order=date.desc`
-        )
-      : Promise.resolve(null),
-    isAdmin ? sbRest<Record<string, unknown>[]>(env, 'payment_orders?select=*&order=submitted_at.desc') : Promise.resolve(null),
-    isAdmin ? sbRest<Record<string, unknown>[]>(env, 'students?select=*&order=created_at.desc') : Promise.resolve(null),
-    isAdmin ? sbRest<Record<string, unknown>[]>(env, 'exam_attempts?select=*&order=date.desc') : Promise.resolve(null),
-    isAdmin ? sbRest<Record<string, unknown>[]>(env, 'support_tickets?select=*&order=created_at.desc') : Promise.resolve(null),
-    isAdmin
-      ? sbRest<Record<string, unknown>[]>(env, 'lecturer_sales?select=*&order=purchased_at.desc')
-      : lecturerId || studentId
-      ? sbRest<Record<string, unknown>[]>(
-          env,
-          lecturerId
-            ? `lecturer_sales?select=*&lecturer_id=eq.${encodeURIComponent(lecturerId)}&order=purchased_at.desc`
-            : `lecturer_sales?select=*&student_user_id=eq.${encodeURIComponent(studentId)}&order=purchased_at.desc`
-        )
-      : Promise.resolve(null),
-    isAdmin
-      ? sbRest<Record<string, unknown>[]>(env, 'lecturer_withdrawals?select=*&order=requested_at.desc')
-      : lecturerId
-      ? sbRest<Record<string, unknown>[]>(
-          env,
-          `lecturer_withdrawals?select=*&lecturer_id=eq.${encodeURIComponent(lecturerId)}&order=requested_at.desc`
-        )
-      : Promise.resolve(null),
-    isAdmin
-      ? sbRest<Record<string, unknown>[]>(env, 'lecturer_notifications?select=*&order=created_at.desc')
-      : lecturerId
-      ? sbRest<Record<string, unknown>[]>(
-          env,
-          `lecturer_notifications?select=*&lecturer_id=eq.${encodeURIComponent(lecturerId)}&order=created_at.desc`
+          `students?select=*&id=eq.${encodeURIComponent(studentId)}&limit=1`
         )
       : Promise.resolve(null),
     studentId
       ? sbRest<Record<string, unknown>[]>(
           env,
           `lecturer_lesson_progress?select=*&student_id=eq.${encodeURIComponent(studentId)}`
-        ).catch(() => ({ ok: false, data: [] }))
+        ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }))
       : Promise.resolve(null),
     studentId
       ? sbRest<Record<string, unknown>[]>(
           env,
           `lecturer_video_cart_items?select=*&student_id=eq.${encodeURIComponent(studentId)}&order=created_at.desc`
-        ).catch(() => ({ ok: false, data: [] }))
+        ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }))
+      : Promise.resolve(null),
+    studentId
+      ? sbRest<Record<string, unknown>[]>(
+          env,
+          `lecturer_sales?select=*&student_user_id=eq.${encodeURIComponent(studentId)}&order=purchased_at.desc`
+        ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }))
       : Promise.resolve(null),
   ]);
 
@@ -1928,287 +2165,39 @@ export async function handleGatewayBootstrap(
       await sbRest(env, `students?id=eq.${encodeURIComponent(studentId)}`, {
         method: 'PATCH',
         body: { package_tier: 'free', package_valid_until: 'expired' },
-      });
+      }).catch(() => {});
     }
     delete normalized.__expired;
 
-    // Sync student study progress (8 AM Colombo daily unlock engine + multi-section log)
-    const fallbackProgressMap =
-      normalized.study_progress ? null : await loadStudentProgressMap(env);
+    const fallbackProgressMap = normalized.study_progress
+      ? null
+      : await loadStudentProgressMap(env);
     const rawProgress =
       normalized.study_progress || (fallbackProgressMap ? fallbackProgressMap[studentId] : null);
     const parsedProg = parseStudyProgress(rawProgress);
 
-    // Merge optional daily_activity_log column & student_daily_activity table rows if available
-    if (normalized.daily_activity_log && typeof normalized.daily_activity_log === 'object') {
-      const colLog = sanitizeDailyActivityLog(normalized.daily_activity_log);
-      for (const [dKey, row] of Object.entries(colLog)) {
-        const cur = parsedProg.dailyActivityLog[dKey];
-        if (!cur || row.total > cur.total) {
-          parsedProg.dailyActivityLog[dKey] = row;
-        }
-      }
+    // Lightweight daily cycle & chapter unlock check WITHOUT downloading giant `questions` table
+    let progChanged = ensureDailyCycleReset(parsedProg, new Date());
+    if (evaluateBeginnerChapterUnlocks(parsedProg, new Date())) {
+      progChanged = true;
     }
 
-    const dailyRowsRes = await sbRest<Record<string, unknown>[]>(
-      env,
-      `student_daily_activity?select=*&student_id=eq.${encodeURIComponent(studentId)}&order=activity_date.desc&limit=45`
-    ).catch(() => ({ ok: false, data: null }));
-
-    if (dailyRowsRes.ok && Array.isArray(dailyRowsRes.data)) {
-      for (const r of dailyRowsRes.data) {
-        const dKey = String(r.activity_date || '').slice(0, 10);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(dKey)) continue;
-        const rowData: DailySectionActivityData = {
-          date: dKey,
-          beginner: Math.max(0, Number(r.beginner_actions ?? 0) || 0),
-          ubtExams: Math.max(0, Number(r.ubt_exams_count ?? 0) || 0),
-          ubtQuestions: Math.max(0, Number(r.ubt_questions_count ?? 0) || 0),
-          questionsSolved: Math.max(0, Number(r.questions_solved_count ?? 0) || 0),
-          dictionarySearches: Math.max(0, Number(r.dictionary_searches_count ?? 0) || 0),
-          booksAudioVideo: Math.max(0, Number(r.books_audio_video_count ?? 0) || 0),
-          total: 0,
-        };
-        rowData.total =
-          rowData.beginner +
-          rowData.ubtExams +
-          rowData.questionsSolved +
-          rowData.dictionarySearches +
-          rowData.booksAudioVideo;
-        const cur = parsedProg.dailyActivityLog[dKey];
-        if (!cur || rowData.total > cur.total) {
-          parsedProg.dailyActivityLog[dKey] = rowData;
-        }
-      }
-    }
-
-    const { progress: syncedProg, changed: progChanged } = syncStudentStudyProgress({
-      progress: parsedProg,
-      tier: String(normalized.package_tier || 'free'),
-      isActive: Boolean(normalized.is_active),
-      examRows: Array.isArray(examsRes.data) ? examsRes.data : [],
-      questionRows: Array.isArray(questionsRes.data) ? questionsRes.data : [],
-      pkgConfigRows: Array.isArray(pkgRes.data) ? pkgRes.data : [],
-    });
-
-    // Reconcile stale daily_questions_solved_today from prior day/cycle
     if (
-      Number(normalized.daily_questions_solved_today ?? 0) !== syncedProg.questionsUsedTodayCount &&
-      syncedProg.usageCycle === getColombo8amCycleKey()
+      Number(normalized.daily_questions_solved_today ?? 0) !== parsedProg.questionsUsedTodayCount &&
+      parsedProg.usageCycle === getColombo8amCycleKey()
     ) {
-      normalized.daily_questions_solved_today = syncedProg.questionsUsedTodayCount;
+      normalized.daily_questions_solved_today = parsedProg.questionsUsedTodayCount;
       await sbRest(env, `students?id=eq.${encodeURIComponent(studentId)}`, {
         method: 'PATCH',
-        body: { daily_questions_solved_today: syncedProg.questionsUsedTodayCount },
+        body: { daily_questions_solved_today: parsedProg.questionsUsedTodayCount },
       }).catch(() => {});
     }
 
     if (progChanged || !rawProgress) {
-      await saveStudentProgressRecord(env, studentId, syncedProg);
+      await saveStudentProgressRecord(env, studentId, parsedProg);
     }
-    normalized.study_progress = syncedProg;
+    normalized.study_progress = parsedProg;
     selfStudent = normalized;
-  }
-
-  let studentOrders: Record<string, unknown>[] = [];
-  if (studentId && selfStudent) {
-    const stuOrdRes = await sbRest<Record<string, unknown>[]>(
-      env,
-      'payment_orders?select=*&order=submitted_at.desc'
-    );
-    if (stuOrdRes.ok && Array.isArray(stuOrdRes.data)) {
-      studentOrders = stuOrdRes.data.filter((o) => doesStudentRowOwnOrderRow(selfStudent, o));
-    }
-  }
-
-  const notifRows = Array.isArray(notifsRes.data) ? notifsRes.data : [];
-  const sanitizedNotifRows = notifRows.filter((row) => {
-    const rid = String(row.id || '');
-    if (
-      rid === 'eps_student_study_progress_store' ||
-      rid === 'eps_student_whatsapp_sent_store'
-    ) {
-      return false;
-    }
-    if (rid === 'eps_lecturer_portal_store' && !isAdmin && !lecturerId) {
-      // Never expose raw lecturer PII (NICs, bank accounts) in public notification_ads blob
-      return false;
-    }
-    if (rid.startsWith('ticket_') && !isAdmin) {
-      return false;
-    }
-    return true;
-  });
-
-  // Also parse sanitized fallback lecturer store when dedicated table is not yet populated
-  let fallbackLecturerSnap: Record<string, unknown> | null = null;
-  const lecStoreRow = notifRows.find((r) => r.id === 'eps_lecturer_portal_store');
-  if (lecStoreRow && typeof lecStoreRow.message === 'string') {
-    try {
-      const parsed = JSON.parse(lecStoreRow.message) as {
-        lecturers?: Array<Record<string, unknown>>;
-        courses?: Array<Record<string, unknown>>;
-        sales?: Array<Record<string, unknown>>;
-        withdrawals?: Array<Record<string, unknown>>;
-        notifications?: Array<Record<string, unknown>>;
-        payoutSettings?: Record<string, unknown>;
-        updatedAt?: string;
-      };
-      if (parsed && typeof parsed === 'object') {
-        fallbackLecturerSnap = {
-          lecturers: (parsed.lecturers || []).map((l) => {
-            if (isAdmin || (lecturerId && l.id === lecturerId)) return l;
-            return {
-              id: l.id,
-              fullName: l.fullName || '',
-              photoUrl: l.photoUrl || undefined,
-              coverBannerUrl: l.coverBannerUrl || undefined,
-              qualification: l.qualification || undefined,
-              subject: l.subject || undefined,
-              batchYear: l.batchYear || undefined,
-              bio: l.bio || undefined,
-              commissionPercent: Number(l.commissionPercent ?? 70),
-              fullYearPackageEnabled: Boolean(l.fullYearPackageEnabled),
-              fullYearPackageTitle: l.fullYearPackageTitle || undefined,
-              fullYearPackagePrice: Number(l.fullYearPackagePrice ?? 0),
-              fullYearPackageValidityDays:
-                l.fullYearPackageValidityDays !== undefined && l.fullYearPackageValidityDays !== null
-                  ? Number(l.fullYearPackageValidityDays)
-                  : -1,
-              fullYearPackagePayhereUrl: l.fullYearPackagePayhereUrl || undefined,
-              fullYearPackagePayhereCode: l.fullYearPackagePayhereCode || undefined,
-              isActive: Boolean(l.isActive),
-              isPublished: typeof l.isPublished === 'boolean' ? l.isPublished : undefined,
-              approvalStatus: l.approvalStatus || 'approved',
-              createdAt: l.createdAt,
-            };
-          }),
-          courses: parsed.courses || [],
-          sales: (parsed.sales || []).filter((s) =>
-            isAdmin
-              ? true
-              : lecturerId
-              ? s.lecturerId === lecturerId
-              : studentId
-              ? s.studentUserId === studentId
-              : false
-          ),
-          withdrawals: (parsed.withdrawals || []).filter((w) =>
-            isAdmin ? true : lecturerId ? w.lecturerId === lecturerId : false
-          ),
-          notifications: (parsed.notifications || []).filter((n) =>
-            isAdmin ? true : lecturerId ? n.lecturerId === lecturerId : false
-          ),
-          payoutSettings: parsed.payoutSettings || null,
-          updatedAt: parsed.updatedAt || new Date().toISOString(),
-        };
-      }
-    } catch {}
-  }
-
-  let normalizedAdminStudents: Record<string, unknown>[] = [];
-  if (isAdmin && adminStudentsRes?.ok && Array.isArray(adminStudentsRes.data)) {
-    const waSentMap = await loadStudentWhatsappSentMap(env);
-    const adminOrderRows = Array.isArray(adminOrdersRes?.data) ? adminOrdersRes.data : [];
-    normalizedAdminStudents = adminStudentsRes.data.map((row) => {
-      const norm = normalizeStudentRowForClient(row);
-      if (norm.__expired && row.id) {
-        void sbRest(env, `students?id=eq.${encodeURIComponent(String(row.id))}`, {
-          method: 'PATCH',
-          body: { package_tier: 'free', package_valid_until: 'expired' },
-        });
-      }
-      delete norm.__expired;
-      const sid = String(norm.id || '');
-      const storeEntry = waSentMap[sid];
-      if (storeEntry !== undefined) {
-        if (storeEntry.sentAt === null) {
-          norm.whatsapp_sent_at = null;
-          norm.whatsapp_sent_by = null;
-        } else if (!norm.whatsapp_sent_at && storeEntry.sentAt) {
-          norm.whatsapp_sent_at = storeEntry.sentAt;
-          norm.whatsapp_sent_by = storeEntry.sentBy;
-        }
-      } else if (!norm.whatsapp_sent_at && adminOrderRows.length > 0) {
-        const matchedSentOrder = adminOrderRows.find(
-          (o) =>
-            o.status === 'approved' &&
-            Boolean(o.credentials_sent_at) &&
-            doesStudentRowOwnOrderRow(norm, o)
-        );
-        if (matchedSentOrder) {
-          norm.whatsapp_sent_at = matchedSentOrder.credentials_sent_at;
-          norm.whatsapp_sent_by = matchedSentOrder.credentials_sent_by || 'admin';
-        }
-      }
-      return norm;
-    });
-  }
-
-  let payhereNotifs: Record<string, unknown>[] = [];
-  if (isAdmin) {
-    if (claims?.adminPaymentToken) {
-      const phRes = await sbRpc<{ success?: boolean; items?: Record<string, unknown>[] }>(
-        env,
-        'admin_list_payhere_notifications',
-        { p_admin_token: claims.adminPaymentToken, p_limit: 50 }
-      );
-      if (phRes.ok && phRes.data?.success && Array.isArray(phRes.data.items)) {
-        payhereNotifs = phRes.data.items;
-      }
-    }
-    if (payhereNotifs.length === 0) {
-      const phRestRes = await sbRest<Record<string, unknown>[]>(
-        env,
-        'payhere_notifications?select=*&order=received_at.desc&limit=50'
-      );
-      if (phRestRes.ok && Array.isArray(phRestRes.data)) {
-        payhereNotifs = phRestRes.data;
-      }
-    }
-  }
-
-  const allReviewRows = Array.isArray(reviewsRes.data) ? reviewsRes.data : [];
-  const scopedReviews = allReviewRows.filter((r) => {
-    if (isAdmin) return true;
-    if (studentId && r.student_id === studentId) return true;
-    return r.is_visible !== false;
-  });
-
-  const scopedLecturers = Array.isArray(lecturersRes.data)
-    ? lecturersRes.data.map((row) =>
-        isAdmin || (lecturerId && row.id === lecturerId)
-          ? row
-          : sanitizeLecturerPublicRow(row)
-      )
-    : [];
-
-  const visibilityStoreRow = notifRows.find(
-    (r) => String(r.id || '') === 'eps_payment_methods_visibility_store'
-  );
-  let paymentMethodsVisibility: { payhere: boolean; bank: boolean; qr: boolean } = {
-    payhere: true,
-    bank: true,
-    qr: true,
-  };
-  if (visibilityStoreRow && typeof visibilityStoreRow.message === 'string') {
-    try {
-      const parsedVis = JSON.parse(visibilityStoreRow.message) as Partial<{
-        payhere: boolean;
-        bank: boolean;
-        qr: boolean;
-      }>;
-      if (parsedVis && typeof parsedVis === 'object') {
-        const candidate = {
-          payhere: parsedVis.payhere !== false,
-          bank: parsedVis.bank !== false,
-          qr: parsedVis.qr !== false,
-        };
-        if (candidate.payhere || candidate.bank || candidate.qr) {
-          paymentMethodsVisibility = candidate;
-        }
-      }
-    } catch {}
   }
 
   return {
@@ -2233,46 +2222,36 @@ export async function handleGatewayBootstrap(
             hasPublisherSession: false,
           },
       capabilities: {
-        hasDedicatedResourceTable: resourceTableRes.ok,
-        hasResourceCategoryColumn: Boolean(
-          resourceTableRes.ok &&
-            Array.isArray(resourceTableRes.data) &&
-            resourceTableRes.data[0] &&
-            Object.prototype.hasOwnProperty.call(resourceTableRes.data[0], 'category')
-        ),
-        hasDedicatedVideoTable: videoTableRes.ok,
-        hasDedicatedPayHereTable: payhereLinksRes.ok,
-        hasDedicatedLegalTable: legalTableRes.ok,
-        hasDedicatedTicketTable: Boolean(adminTicketsRes ? adminTicketsRes.ok : false),
-        hasDedicatedLecturerTables: lecturersRes.ok && lecturerCoursesRes.ok,
+        ...catalog.capabilities,
+        hasDedicatedTicketTable: isAdmin ? true : false,
         hasStudentsVideoColumn: Boolean(
-          (selfStudent && Object.prototype.hasOwnProperty.call(selfStudent, 'video_package_active')) ||
-            (normalizedAdminStudents[0] &&
-              Object.prototype.hasOwnProperty.call(normalizedAdminStudents[0], 'video_package_active'))
+          selfStudent && Object.prototype.hasOwnProperty.call(selfStudent, 'video_package_active')
         ),
+        egressOptimized: true,
       },
       data: {
-        packages: pkgRes.data || [],
-        studyResources: resourceTableRes.data || [],
-        videoPackages: videoTableRes.data || [],
-        exams: sortExamRowsSimpleToComplex(Array.isArray(examsRes.data) ? examsRes.data : []),
-        questions: questionsRes.data || [],
-        dictionaryWords: dictWordsRes.data || [],
-        dictionaryCategories: dictCatsRes.data || [],
-        bannerAds: bannersRes.data || [],
-        popupAds: popupsRes.data || [],
-        notificationAds: sanitizedNotifRows,
-        bankSettings: Array.isArray(bankRes.data) ? bankRes.data[0] || null : null,
-        bankAccounts: bankAccountsRes.data || [],
-        paymentQrMethods: qrMethodsRes.data || [],
-        paymentMethodsVisibility,
-        payherePaymentLinks: payhereLinksRes.data || [],
-        legalPolicies: legalTableRes.data || [],
-        reviews: scopedReviews,
-        lecturers: scopedLecturers,
-        lecturerCourses: lecturerCoursesRes.data || [],
-        lecturerModules: lecturerModulesRes?.ok && Array.isArray(lecturerModulesRes.data) ? lecturerModulesRes.data : [],
-        lecturerLessons: lecturerLessonsRes.data || [],
+        packages: catalog.packages,
+        studyResources: catalog.studyResources,
+        videoPackages: catalog.videoPackages,
+        exams: catalog.examHeaders,
+        // Heavy arrays omitted from initial bootstrap — fetched lazily per section!
+        questionsCount: catalog.questionsCount,
+        dictionaryCount: catalog.dictionaryCount,
+        dictionaryCategories: catalog.dictionaryCategories,
+        bannerAds: catalog.bannerAds,
+        popupAds: catalog.popupAds,
+        notificationAds: catalog.publicNotifAds,
+        bankSettings: catalog.bankSettings,
+        bankAccounts: catalog.bankAccounts,
+        paymentQrMethods: catalog.paymentQrMethods,
+        paymentMethodsVisibility: catalog.paymentMethodsVisibility,
+        payherePaymentLinks: catalog.payherePaymentLinks,
+        legalPolicies: catalog.legalPolicies,
+        reviews: catalog.publicReviews,
+        lecturers: catalog.publicLecturers,
+        lecturerCourses: catalog.lecturerCourses,
+        lecturerModules: catalog.lecturerModules,
+        lecturerLessons: catalog.lecturerLessons,
         lecturerLessonProgress:
           lecturerLessonProgressRes?.ok && Array.isArray(lecturerLessonProgressRes.data)
             ? lecturerLessonProgressRes.data
@@ -2281,21 +2260,21 @@ export async function handleGatewayBootstrap(
           lecturerCartRes?.ok && Array.isArray(lecturerCartRes.data)
             ? lecturerCartRes.data
             : [],
-        lecturerPayoutSettings: Array.isArray(lecturerSettingsRes.data)
-          ? lecturerSettingsRes.data[0] || null
-          : null,
-        lecturerSales: lecturerSalesRes?.data || [],
-        lecturerWithdrawals: lecturerWithdrawalsRes?.data || [],
-        lecturerNotifications: lecturerNotifsRes?.data || [],
-        fallbackLecturerStore: fallbackLecturerSnap,
+        lecturerPayoutSettings: catalog.lecturerPayoutSettings,
+        lecturerSales:
+          selfLecturerSalesRes?.ok && Array.isArray(selfLecturerSalesRes.data)
+            ? selfLecturerSalesRes.data
+            : [],
+        lecturerWithdrawals: [],
+        lecturerNotifications: [],
+        fallbackLecturerStore: null,
         selfStudent,
-        examAttempts: isAdmin
-          ? adminAttemptsRes?.data || []
-          : studentAttemptsRes?.data || [],
-        orders: isAdmin ? adminOrdersRes?.data || [] : studentOrders,
-        students: isAdmin ? normalizedAdminStudents : [],
-        supportTickets: isAdmin ? adminTicketsRes?.data || [] : [],
-        payhereNotifications: payhereNotifs,
+        // Role-specific heavy datasets (orders, students, attempts, tickets, payhere logs) load on-demand!
+        examAttempts: [],
+        orders: [],
+        students: [],
+        supportTickets: [],
+        payhereNotifications: [],
       },
     },
   };
@@ -2320,21 +2299,31 @@ export async function handleGatewayAction(
     return { status: 400, body: { ok: false, error: 'Missing gateway action' } };
   }
 
+  // Auto-invalidate server-side egress caches on any mutating admin/write action
+  if (
+    action.startsWith('admin_') &&
+    !action.startsWith('admin_email_overview') &&
+    !action.startsWith('admin_email_verify') &&
+    !action.startsWith('admin_list_')
+  ) {
+    invalidateGatewayCaches('all');
+  }
+
   const issueUpdatedSession = async (nextPartial: Partial<GatewayClaims>) => {
     const nextClaims: Omit<GatewayClaims, 'exp'> = {
       role: nextPartial.role ?? claims?.role ?? 'guest',
-      userId: nextPartial.userId !== undefined ? nextPartial.userId : claims?.userId,
-      username: nextPartial.username !== undefined ? nextPartial.username : claims?.username,
+      userId: 'userId' in nextPartial ? nextPartial.userId : claims?.userId,
+      username: 'username' in nextPartial ? nextPartial.username : claims?.username,
       adminPaymentToken:
-        nextPartial.adminPaymentToken !== undefined
+        'adminPaymentToken' in nextPartial
           ? nextPartial.adminPaymentToken
           : claims?.adminPaymentToken,
       publisherToken:
-        nextPartial.publisherToken !== undefined
+        'publisherToken' in nextPartial
           ? nextPartial.publisherToken
           : claims?.publisherToken,
       lecturerId:
-        nextPartial.lecturerId !== undefined ? nextPartial.lecturerId : claims?.lecturerId,
+        'lecturerId' in nextPartial ? nextPartial.lecturerId : claims?.lecturerId,
     };
     if (
       nextClaims.role === 'guest' &&
@@ -3644,8 +3633,10 @@ export async function handleGatewayAction(
     }
 
     case 'logout_lecturer': {
-      const { gatewayToken, setCookie } = await issueUpdatedSession({ lecturerId: undefined });
-      return { status: 200, setCookie, body: { ok: true, gatewayToken } };
+      const { gatewayToken, setCookie, setCookies } = await issueUpdatedSession({
+        lecturerId: undefined,
+      });
+      return { status: 200, setCookie, setCookies, body: { ok: true, gatewayToken } };
     }
 
     case 'submit_lecturer_course_order': {
@@ -4023,8 +4014,10 @@ export async function handleGatewayAction(
     }
 
     case 'logout_publisher': {
-      const { gatewayToken, setCookie } = await issueUpdatedSession({ publisherToken: undefined });
-      return { status: 200, setCookie, body: { ok: true, gatewayToken } };
+      const { gatewayToken, setCookie, setCookies } = await issueUpdatedSession({
+        publisherToken: undefined,
+      });
+      return { status: 200, setCookie, setCookies, body: { ok: true, gatewayToken } };
     }
 
     case 'fetch_publisher_dashboard': {
@@ -6978,6 +6971,817 @@ export async function handleGatewayAction(
         }).catch(() => {});
       }
       return { status: 200, body: { ok: true } };
+    }
+
+    case 'admin_email_overview': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+
+      type CustomContact = {
+        id: string;
+        email: string;
+        name: string;
+        group: 'student' | 'custom';
+        addedAt: string;
+      };
+      type EmailCampaignLog = {
+        id: string;
+        subject: string;
+        fromEmail: string;
+        replyTo?: string;
+        audienceSummary: string;
+        totalCount: number;
+        sentCount: number;
+        failedCount: number;
+        errors: Array<{ email: string; error: string }>;
+        createdAt: string;
+        updatedAt: string;
+      };
+      type AdminEmailStore = {
+        customContacts: CustomContact[];
+        logs: EmailCampaignLog[];
+      };
+
+      const readAdminEmailStore = async (): Promise<AdminEmailStore> => {
+        const res = await sbRest<Record<string, unknown>[]>(
+          env,
+          'notification_ads?select=message&id=eq.eps_admin_email_store&limit=1'
+        ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+        const raw = res.ok && typeof res.data?.[0]?.message === 'string' ? res.data[0].message : '';
+        if (!raw) return { customContacts: [], logs: [] };
+        try {
+          const parsed = JSON.parse(raw) as Partial<AdminEmailStore>;
+          return {
+            customContacts: Array.isArray(parsed.customContacts) ? parsed.customContacts : [],
+            logs: Array.isArray(parsed.logs) ? parsed.logs : [],
+          };
+        } catch {
+          return { customContacts: [], logs: [] };
+        }
+      };
+
+      const [studentsRes, lecturersRes, lecFbRes, publishersRes, store] = await Promise.all([
+        sbRestPaginated<Record<string, unknown>>(env, 'students', 'id.asc').catch(() => ({
+          ok: false,
+          data: [] as Record<string, unknown>[],
+        })),
+        sbRest<Record<string, unknown>[]>(env, 'lecturers?select=*').catch(() => ({
+          ok: false,
+          data: [] as Record<string, unknown>[],
+        })),
+        sbRest<Record<string, unknown>[]>(
+          env,
+          'notification_ads?select=message&id=eq.eps_lecturer_portal_store&limit=1'
+        ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] })),
+        sbRest<Record<string, unknown>[]>(env, 'publishers?select=*').catch(() => ({
+          ok: false,
+          data: [] as Record<string, unknown>[],
+        })),
+        readAdminEmailStore(),
+      ]);
+
+      const studentList: Array<{
+        id: string;
+        name: string;
+        email: string;
+        tier: string;
+        isActive: boolean;
+        source: 'db';
+      }> = [];
+      const seenStudentEmails = new Set<string>();
+      for (const row of studentsRes.data || []) {
+        if (String(row.role || 'student').toLowerCase() === 'admin') continue;
+        const email = sanitizeBareEmail(row.email);
+        if (!isValidBareEmail(email) || seenStudentEmails.has(email)) continue;
+        seenStudentEmails.add(email);
+        studentList.push({
+          id: String(row.id || email),
+          name: sanitizeHeaderText(row.full_name || row.name || row.username || 'Student', 100),
+          email,
+          tier: String(row.package_tier || 'free').toLowerCase(),
+          isActive: row.is_active !== false,
+          source: 'db',
+        });
+      }
+
+      const rawLecturers: Record<string, unknown>[] = [];
+      if (lecturersRes.ok && Array.isArray(lecturersRes.data)) {
+        rawLecturers.push(...lecturersRes.data);
+      }
+      if (lecFbRes.ok && typeof lecFbRes.data?.[0]?.message === 'string') {
+        try {
+          const parsedSnap = JSON.parse(lecFbRes.data[0].message) as {
+            lecturers?: Record<string, unknown>[];
+          };
+          if (Array.isArray(parsedSnap.lecturers)) {
+            rawLecturers.push(...parsedSnap.lecturers);
+          }
+        } catch {}
+      }
+
+      const lecturerList: Array<{
+        id: string;
+        name: string;
+        email: string;
+        status: string;
+        subject?: string;
+      }> = [];
+      const seenLecturerEmails = new Set<string>();
+      for (const row of rawLecturers) {
+        const email = sanitizeBareEmail(row.email);
+        if (!isValidBareEmail(email) || seenLecturerEmails.has(email)) continue;
+        seenLecturerEmails.add(email);
+        lecturerList.push({
+          id: String(row.id || email),
+          name: sanitizeHeaderText(row.full_name || row.fullName || 'Lecturer', 100),
+          email,
+          status: String(row.approval_status || row.approvalStatus || (row.is_active === false ? 'inactive' : 'approved')),
+          subject: sanitizeHeaderText(row.subject || '', 80) || undefined,
+        });
+      }
+
+      const creatorList: Array<{
+        id: string;
+        name: string;
+        email: string;
+        status: string;
+        promoCode?: string;
+      }> = [];
+      const seenCreatorEmails = new Set<string>();
+      for (const row of publishersRes.ok && Array.isArray(publishersRes.data) ? publishersRes.data : []) {
+        const email = sanitizeBareEmail(row.email);
+        if (!isValidBareEmail(email) || seenCreatorEmails.has(email)) continue;
+        seenCreatorEmails.add(email);
+        creatorList.push({
+          id: String(row.id || email),
+          name: sanitizeHeaderText(row.full_name || row.fullName || 'Content Creator', 100),
+          email,
+          status: String(row.approval_status || row.approvalStatus || (row.is_active === false ? 'inactive' : 'approved')),
+          promoCode: sanitizeHeaderText(row.promo_code || row.requested_promo_code || '', 40) || undefined,
+        });
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          config: getPublicCloudflareEmailStatus(env),
+          students: studentList,
+          lecturers: lecturerList,
+          creators: creatorList,
+          customContacts: store.customContacts,
+          logs: store.logs,
+        },
+      };
+    }
+
+    case 'admin_email_add_custom': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+
+      const rawEntries = Array.isArray(payload.entries) ? payload.entries : [];
+      if (rawEntries.length === 0) {
+        return { status: 400, body: { ok: false, error: 'Please provide at least one email address.' } };
+      }
+      if (rawEntries.length > 500) {
+        return { status: 400, body: { ok: false, error: 'Maximum 500 custom emails can be added at once.' } };
+      }
+
+      const storeRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        'notification_ads?select=message&id=eq.eps_admin_email_store&limit=1'
+      ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+      let customContacts: Array<{
+        id: string;
+        email: string;
+        name: string;
+        group: 'student' | 'custom';
+        addedAt: string;
+      }> = [];
+      let logs: Array<Record<string, unknown>> = [];
+      if (storeRes.ok && typeof storeRes.data?.[0]?.message === 'string') {
+        try {
+          const parsed = JSON.parse(storeRes.data[0].message) as {
+            customContacts?: typeof customContacts;
+            logs?: typeof logs;
+          };
+          if (Array.isArray(parsed.customContacts)) customContacts = parsed.customContacts;
+          if (Array.isArray(parsed.logs)) logs = parsed.logs;
+        } catch {}
+      }
+
+      const existingMap = new Map(customContacts.map((c) => [c.email, c]));
+      let addedCount = 0;
+      let skippedCount = 0;
+      const nowIso = new Date().toISOString();
+
+      for (const item of rawEntries) {
+        const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const email = sanitizeBareEmail(rec.email);
+        if (!isValidBareEmail(email)) {
+          skippedCount++;
+          continue;
+        }
+        if (existingMap.has(email)) {
+          skippedCount++;
+          continue;
+        }
+        const name = sanitizeHeaderText(rec.name || '', 100) || email.split('@')[0];
+        const group: 'student' | 'custom' = rec.group === 'student' ? 'student' : 'custom';
+        const entry = {
+          id: `cemail_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          email,
+          name,
+          group,
+          addedAt: nowIso,
+        };
+        customContacts.unshift(entry);
+        existingMap.set(email, entry);
+        addedCount++;
+      }
+
+      if (customContacts.length > 2000) {
+        customContacts = customContacts.slice(0, 2000);
+      }
+
+      const saveRes = await sbRest(env, 'notification_ads', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: {
+          id: 'eps_admin_email_store',
+          title: 'EPS Admin Email Store',
+          message: JSON.stringify({ customContacts, logs }),
+          image_url: null,
+          action_text: 'Email Center',
+          action_url: '/admin',
+          target_placement: 'all',
+          type: 'info',
+          is_active: false,
+        },
+      });
+
+      if (!saveRes.ok) {
+        return {
+          status: 500,
+          body: { ok: false, error: saveRes.error || 'Failed to save custom email contacts.' },
+        };
+      }
+
+      return {
+        status: 200,
+        body: { ok: true, addedCount, skippedCount, customContacts },
+      };
+    }
+
+    case 'admin_email_delete_custom': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+
+      const targetId = typeof payload.id === 'string' ? payload.id.trim() : '';
+      const targetEmail = sanitizeBareEmail(payload.email);
+      if (!targetId && !targetEmail) {
+        return { status: 400, body: { ok: false, error: 'Missing contact id or email.' } };
+      }
+
+      const storeRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        'notification_ads?select=message&id=eq.eps_admin_email_store&limit=1'
+      ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] }));
+      let customContacts: Array<{
+        id: string;
+        email: string;
+        name: string;
+        group: 'student' | 'custom';
+        addedAt: string;
+      }> = [];
+      let logs: Array<Record<string, unknown>> = [];
+      if (storeRes.ok && typeof storeRes.data?.[0]?.message === 'string') {
+        try {
+          const parsed = JSON.parse(storeRes.data[0].message) as {
+            customContacts?: typeof customContacts;
+            logs?: typeof logs;
+          };
+          if (Array.isArray(parsed.customContacts)) customContacts = parsed.customContacts;
+          if (Array.isArray(parsed.logs)) logs = parsed.logs;
+        } catch {}
+      }
+
+      customContacts = customContacts.filter((c) => {
+        if (targetId && c.id === targetId) return false;
+        if (targetEmail && c.email === targetEmail) return false;
+        return true;
+      });
+
+      await sbRest(env, 'notification_ads', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates',
+        body: {
+          id: 'eps_admin_email_store',
+          title: 'EPS Admin Email Store',
+          message: JSON.stringify({ customContacts, logs }),
+          image_url: null,
+          action_text: 'Email Center',
+          action_url: '/admin',
+          target_placement: 'all',
+          type: 'info',
+          is_active: false,
+        },
+      });
+
+      return { status: 200, body: { ok: true, customContacts } };
+    }
+
+    case 'admin_send_email': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+
+      const cfg = resolveCloudflareEmailConfig(env);
+      if (!cfg.configured) {
+        return {
+          status: 503,
+          body: {
+            ok: false,
+            error: `Cloudflare Email Sending is not configured on the server yet. Missing: ${cfg.missingVars.join(', ')}`,
+            missingVars: cfg.missingVars,
+          },
+        };
+      }
+
+      const subject = sanitizeHeaderText(payload.subject, 180);
+      const message = typeof payload.message === 'string' ? payload.message.trim() : '';
+      const replyToRaw = sanitizeBareEmail(payload.replyTo || '');
+      const audienceSummary = sanitizeHeaderText(payload.audienceSummary || 'Custom', 120);
+      const campaignId =
+        typeof payload.campaignId === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(payload.campaignId)
+          ? payload.campaignId
+          : `camp_${Date.now()}`;
+      const rawRecipients = Array.isArray(payload.recipients) ? payload.recipients : [];
+
+      if (!subject) {
+        return { status: 400, body: { ok: false, error: 'Email subject is required.' } };
+      }
+      if (!message || message.length > 20000) {
+        return { status: 400, body: { ok: false, error: 'Email message is required (max 20,000 chars).' } };
+      }
+      if (replyToRaw && !isValidBareEmail(replyToRaw)) {
+        return { status: 400, body: { ok: false, error: 'Reply-To email address is invalid.' } };
+      }
+      if (rawRecipients.length === 0) {
+        return { status: 400, body: { ok: false, error: 'Select at least one recipient.' } };
+      }
+      if (rawRecipients.length > 25) {
+        return {
+          status: 400,
+          body: { ok: false, error: 'Send in batches of at most 25 recipients per request.' },
+        };
+      }
+
+      // Deduplicate & validate recipients strictly
+      const uniqueRecipients: Array<{ email: string; name?: string }> = [];
+      const seen = new Set<string>();
+      const invalidResults: Array<{ email: string; ok: false; error: string }> = [];
+      for (const item of rawRecipients) {
+        const rec = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        const email = sanitizeBareEmail(rec.email);
+        if (!isValidBareEmail(email)) {
+          invalidResults.push({
+            email: String(rec.email || '(empty)').slice(0, 120),
+            ok: false,
+            error: 'Invalid email address',
+          });
+          continue;
+        }
+        if (seen.has(email)) continue;
+        seen.add(email);
+        uniqueRecipients.push({
+          email,
+          name: sanitizeHeaderText(rec.name || '', 100) || undefined,
+        });
+      }
+
+      const results: Array<{ email: string; ok: boolean; messageId?: string; error?: string }> = [
+        ...invalidResults,
+      ];
+      let sentCount = 0;
+      let failedCount = invalidResults.length;
+
+      // Send sequentially in small batches to avoid bursting Cloudflare API rate limits
+      for (const r of uniqueRecipients) {
+        const sendRes = await sendCloudflareEmail(env, {
+          to: r.email,
+          recipientName: r.name,
+          subject,
+          message,
+          replyTo: replyToRaw || undefined,
+        });
+        if (sendRes.ok) {
+          sentCount++;
+          results.push({ email: r.email, ok: true, messageId: sendRes.messageId });
+        } else {
+          failedCount++;
+          results.push({
+            email: r.email,
+            ok: false,
+            error: sendRes.error || 'Failed to send email.',
+          });
+        }
+      }
+
+      // Persist campaign log summary inside eps_admin_email_store
+      try {
+        const storeRes = await sbRest<Record<string, unknown>[]>(
+          env,
+          'notification_ads?select=message&id=eq.eps_admin_email_store&limit=1'
+        );
+        let customContacts: Array<Record<string, unknown>> = [];
+        let logs: Array<{
+          id: string;
+          subject: string;
+          fromEmail: string;
+          replyTo?: string;
+          audienceSummary: string;
+          totalCount: number;
+          sentCount: number;
+          failedCount: number;
+          errors: Array<{ email: string; error: string }>;
+          createdAt: string;
+          updatedAt: string;
+        }> = [];
+        if (storeRes.ok && typeof storeRes.data?.[0]?.message === 'string') {
+          try {
+            const parsed = JSON.parse(storeRes.data[0].message) as {
+              customContacts?: typeof customContacts;
+              logs?: typeof logs;
+            };
+            if (Array.isArray(parsed.customContacts)) customContacts = parsed.customContacts;
+            if (Array.isArray(parsed.logs)) logs = parsed.logs;
+          } catch {}
+        }
+
+        const nowIso = new Date().toISOString();
+        const chunkErrors = results
+          .filter((r) => !r.ok)
+          .slice(0, 25)
+          .map((r) => ({ email: r.email, error: r.error || 'Failed' }));
+
+        const existingIdx = logs.findIndex((l) => l.id === campaignId);
+        if (existingIdx >= 0) {
+          const prev = logs[existingIdx];
+          logs[existingIdx] = {
+            ...prev,
+            totalCount: prev.totalCount + results.length,
+            sentCount: prev.sentCount + sentCount,
+            failedCount: prev.failedCount + failedCount,
+            errors: [...prev.errors, ...chunkErrors].slice(0, 40),
+            updatedAt: nowIso,
+          };
+        } else {
+          logs.unshift({
+            id: campaignId,
+            subject,
+            fromEmail: cfg.fromEmail,
+            replyTo: replyToRaw || cfg.replyTo || undefined,
+            audienceSummary,
+            totalCount: results.length,
+            sentCount,
+            failedCount,
+            errors: chunkErrors,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+        if (logs.length > 80) logs = logs.slice(0, 80);
+
+        await sbRest(env, 'notification_ads', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates',
+          body: {
+            id: 'eps_admin_email_store',
+            title: 'EPS Admin Email Store',
+            message: JSON.stringify({ customContacts, logs }),
+            image_url: null,
+            action_text: 'Email Center',
+            action_url: '/admin',
+            target_placement: 'all',
+            type: 'info',
+            is_active: false,
+          },
+        });
+      } catch {
+        // Non-fatal if log persistence fails after email dispatch
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          sentCount,
+          failedCount,
+          results,
+          campaignId,
+        },
+      };
+    }
+
+    case 'admin_email_verify_config': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const report = await verifyCloudflareEmailConfig(env);
+      return {
+        status: 200,
+        body: report as unknown as Record<string, unknown>,
+      };
+    }
+
+    // ==================== ON-DEMAND EGRESS-SAFE SECTION LOADERS ====================
+
+    case 'check_my_activation': {
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true, isActive: false } };
+      }
+      const res = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=id,is_active,approval_status,package_tier,package_valid_until&id=eq.${encodeURIComponent(claims.userId)}&limit=1`
+      );
+      const row = res.ok && Array.isArray(res.data) ? res.data[0] : null;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          isActive: Boolean(row?.is_active),
+          approvalStatus: row?.approval_status || null,
+          packageTier: row?.package_tier || 'free',
+          packageValidUntil: row?.package_valid_until || null,
+        },
+      };
+    }
+
+    case 'fetch_questions_bank': {
+      const questions = await getCachedQuestions(env);
+      return { status: 200, body: { ok: true, questions } };
+    }
+
+    case 'fetch_dictionary_words': {
+      const words = await getCachedDictionaryWords(env);
+      return { status: 200, body: { ok: true, dictionaryWords: words } };
+    }
+
+    case 'fetch_exam_detail': {
+      const examId = String(payload.examId || '').trim();
+      if (!examId) {
+        return { status: 400, body: { ok: false, error: 'Missing examId' } };
+      }
+      const allExams = await getCachedExamsFull(env);
+      const match = allExams.find((ex) => String(ex.id || '') === examId) || null;
+      if (!match) {
+        return { status: 404, body: { ok: false, error: 'Exam not found' } };
+      }
+      return { status: 200, body: { ok: true, exam: match } };
+    }
+
+    case 'fetch_my_attempts': {
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true, examAttempts: [] } };
+      }
+      const res = await sbRest<Record<string, unknown>[]>(
+        env,
+        `exam_attempts?select=*&user_id=eq.${encodeURIComponent(claims.userId)}&order=date.desc&limit=100`
+      );
+      return {
+        status: 200,
+        body: { ok: true, examAttempts: res.ok && Array.isArray(res.data) ? res.data : [] },
+      };
+    }
+
+    case 'fetch_my_orders': {
+      if (claims?.role !== 'student' || !claims.userId) {
+        return { status: 200, body: { ok: true, orders: [] } };
+      }
+      const stuRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `students?select=id,email,whatsapp,nic&id=eq.${encodeURIComponent(claims.userId)}&limit=1`
+      );
+      const stuRow = stuRes.ok && Array.isArray(stuRes.data) ? stuRes.data[0] : null;
+      if (!stuRow) return { status: 200, body: { ok: true, orders: [] } };
+
+      const orParts: string[] = [];
+      const email = String(stuRow.email || '').trim().toLowerCase();
+      const wa = String(stuRow.whatsapp || '').replace(/\D+/g, '');
+      if (email && email.includes('@')) orParts.push(`email.ilike.${email}`);
+      if (wa.length >= 9) orParts.push(`whatsapp.ilike.*${wa.slice(-9)}`);
+      if (orParts.length === 0) return { status: 200, body: { ok: true, orders: [] } };
+
+      // Omit heavy inline `slip_url` base64 images from student order list
+      const ordRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `payment_orders?select=id,full_name,whatsapp,email,nic,city,package_tier,amount,original_amount,discount_amount,promo_code,publisher_id,payment_method,transaction_id,status,submitted_at,reviewed_at,approved_at,admin_notes,credentials_sent_at,credentials_sent_by&or=(${encodeURIComponent(orParts.join(','))})&order=submitted_at.desc&limit=30`
+      );
+      const rows = ordRes.ok && Array.isArray(ordRes.data) ? ordRes.data : [];
+      return { status: 200, body: { ok: true, orders: rows } };
+    }
+
+    case 'fetch_admin_orders': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const ordRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        'payment_orders?select=*&order=submitted_at.desc&limit=250'
+      );
+      const rawOrders = ordRes.ok && Array.isArray(ordRes.data) ? ordRes.data : [];
+      // Strip giant inline base64 data: URLs from the list response — load single slip on demand!
+      const lightweightOrders = rawOrders.map((row) => {
+        const sUrl = typeof row.slip_url === 'string' ? row.slip_url : '';
+        if (sUrl.startsWith('data:')) {
+          return { ...row, slip_url: `inline-slip://${String(row.id || '')}`, has_inline_slip: true };
+        }
+        return row;
+      });
+      return { status: 200, body: { ok: true, orders: lightweightOrders } };
+    }
+
+    case 'fetch_order_slip': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const orderId = String(payload.orderId || '').trim();
+      if (!orderId) return { status: 400, body: { ok: false, error: 'Missing orderId' } };
+      const res = await sbRest<Record<string, unknown>[]>(
+        env,
+        `payment_orders?select=id,slip_url&id=eq.${encodeURIComponent(orderId)}&limit=1`
+      );
+      const slipUrl = res.ok && typeof res.data?.[0]?.slip_url === 'string' ? res.data[0].slip_url : '';
+      return { status: 200, body: { ok: true, slipUrl } };
+    }
+
+    case 'fetch_admin_students': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const [studentsRes, waSentMap] = await Promise.all([
+        sbRest<Record<string, unknown>[]>(env, 'students?select=*&order=created_at.desc'),
+        loadStudentWhatsappSentMap(env),
+      ]);
+      const rows = studentsRes.ok && Array.isArray(studentsRes.data) ? studentsRes.data : [];
+      const normalized = rows.map((row) => {
+        const norm = normalizeStudentRowForClient(row);
+        if (norm.__expired && row.id) {
+          void sbRest(env, `students?id=eq.${encodeURIComponent(String(row.id))}`, {
+            method: 'PATCH',
+            body: { package_tier: 'free', package_valid_until: 'expired' },
+          });
+        }
+        delete norm.__expired;
+        const sid = String(norm.id || '');
+        const storeEntry = waSentMap[sid];
+        if (storeEntry !== undefined) {
+          if (storeEntry.sentAt === null) {
+            norm.whatsapp_sent_at = null;
+            norm.whatsapp_sent_by = null;
+          } else if (!norm.whatsapp_sent_at && storeEntry.sentAt) {
+            norm.whatsapp_sent_at = storeEntry.sentAt;
+            norm.whatsapp_sent_by = storeEntry.sentBy;
+          }
+        }
+        return norm;
+      });
+      return { status: 200, body: { ok: true, students: normalized } };
+    }
+
+    case 'fetch_admin_reviews': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const res = await sbRest<Record<string, unknown>[]>(
+        env,
+        'student_reviews?select=*&order=date.desc'
+      );
+      return { status: 200, body: { ok: true, reviews: res.ok && Array.isArray(res.data) ? res.data : [] } };
+    }
+
+    case 'fetch_admin_attempts': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const res = await sbRest<Record<string, unknown>[]>(
+        env,
+        'exam_attempts?select=*&order=date.desc&limit=300'
+      );
+      return { status: 200, body: { ok: true, examAttempts: res.ok && Array.isArray(res.data) ? res.data : [] } };
+    }
+
+    case 'fetch_admin_tickets': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      const res = await sbRest<Record<string, unknown>[]>(
+        env,
+        'support_tickets?select=*&order=created_at.desc&limit=200'
+      );
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          supportTickets: res.ok && Array.isArray(res.data) ? res.data : [],
+          hasDedicatedTicketTable: res.ok,
+        },
+      };
+    }
+
+    case 'fetch_admin_payhere_notifs': {
+      const denied = requireAdmin();
+      if (denied) return denied;
+      let items: Record<string, unknown>[] = [];
+      if (claims?.adminPaymentToken) {
+        const phRes = await sbRpc<{ success?: boolean; items?: Record<string, unknown>[] }>(
+          env,
+          'admin_list_payhere_notifications',
+          { p_admin_token: claims.adminPaymentToken, p_limit: 50 }
+        );
+        if (phRes.ok && phRes.data?.success && Array.isArray(phRes.data.items)) {
+          items = phRes.data.items;
+        }
+      }
+      if (items.length === 0) {
+        const phRestRes = await sbRest<Record<string, unknown>[]>(
+          env,
+          'payhere_notifications?select=*&order=received_at.desc&limit=50'
+        );
+        if (phRestRes.ok && Array.isArray(phRestRes.data)) items = phRestRes.data;
+      }
+      return { status: 200, body: { ok: true, payhereNotifications: items } };
+    }
+
+    case 'fetch_lecturer_finance': {
+      const isAdm = claims?.role === 'admin';
+      const lId = claims?.lecturerId || '';
+      if (!isAdm && !lId) {
+        return { status: 403, body: { ok: false, error: 'Authentication required.' } };
+      }
+      const [lecturersRes, salesRes, withdrawalsRes, notifsRes, storeRes] = await Promise.all([
+        isAdm
+          ? sbRest<Record<string, unknown>[]>(env, 'lecturers?select=*&order=created_at.desc')
+          : sbRest<Record<string, unknown>[]>(
+              env,
+              `lecturers?select=*&id=eq.${encodeURIComponent(lId)}&limit=1`
+            ),
+        isAdm
+          ? sbRest<Record<string, unknown>[]>(env, 'lecturer_sales?select=*&order=purchased_at.desc&limit=300')
+          : sbRest<Record<string, unknown>[]>(
+              env,
+              `lecturer_sales?select=*&lecturer_id=eq.${encodeURIComponent(lId)}&order=purchased_at.desc&limit=200`
+            ),
+        isAdm
+          ? sbRest<Record<string, unknown>[]>(env, 'lecturer_withdrawals?select=*&order=requested_at.desc&limit=200')
+          : sbRest<Record<string, unknown>[]>(
+              env,
+              `lecturer_withdrawals?select=*&lecturer_id=eq.${encodeURIComponent(lId)}&order=requested_at.desc&limit=100`
+            ),
+        isAdm
+          ? sbRest<Record<string, unknown>[]>(env, 'lecturer_notifications?select=*&order=created_at.desc&limit=200')
+          : sbRest<Record<string, unknown>[]>(
+              env,
+              `lecturer_notifications?select=*&lecturer_id=eq.${encodeURIComponent(lId)}&order=created_at.desc&limit=100`
+            ),
+        sbRest<Record<string, unknown>[]>(
+          env,
+          'notification_ads?select=message&id=eq.eps_lecturer_portal_store&limit=1'
+        ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] })),
+      ]);
+
+      let fallbackLecturerStore: Record<string, unknown> | null = null;
+      if (storeRes.ok && typeof storeRes.data?.[0]?.message === 'string') {
+        try {
+          const parsed = JSON.parse(storeRes.data[0].message) as Record<string, unknown>;
+          if (parsed && typeof parsed === 'object') {
+            fallbackLecturerStore = isAdm
+              ? parsed
+              : {
+                  ...parsed,
+                  lecturers: Array.isArray(parsed.lecturers)
+                    ? (parsed.lecturers as Array<Record<string, unknown>>).filter((l) => l.id === lId)
+                    : [],
+                  sales: Array.isArray(parsed.sales)
+                    ? (parsed.sales as Array<Record<string, unknown>>).filter((s) => s.lecturerId === lId)
+                    : [],
+                  withdrawals: Array.isArray(parsed.withdrawals)
+                    ? (parsed.withdrawals as Array<Record<string, unknown>>).filter((w) => w.lecturerId === lId)
+                    : [],
+                  notifications: Array.isArray(parsed.notifications)
+                    ? (parsed.notifications as Array<Record<string, unknown>>).filter((n) => n.lecturerId === lId)
+                    : [],
+                };
+          }
+        } catch {}
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          lecturers: lecturersRes.ok && Array.isArray(lecturersRes.data) ? lecturersRes.data : [],
+          lecturerSales: salesRes.ok && Array.isArray(salesRes.data) ? salesRes.data : [],
+          lecturerWithdrawals:
+            withdrawalsRes.ok && Array.isArray(withdrawalsRes.data) ? withdrawalsRes.data : [],
+          lecturerNotifications:
+            notifsRes.ok && Array.isArray(notifsRes.data) ? notifsRes.data : [],
+          fallbackLecturerStore,
+        },
+      };
     }
 
     default:

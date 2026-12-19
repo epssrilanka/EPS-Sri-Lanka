@@ -66,6 +66,8 @@ export const QuestionsPractice: React.FC = () => {
     setActiveModal,
     setSelectedCheckoutPackage,
     setNotification,
+    ensureQuestionsLoaded,
+    isLoadingQuestions,
   } = useApp();
 
   const [sectionMode, setSectionMode] = useState<'new' | 'completed'>('new');
@@ -84,6 +86,10 @@ export const QuestionsPractice: React.FC = () => {
   const lastCycleRef = React.useRef<string>(getColombo8amCycleKey());
   const questionCardTopRef = useRef<HTMLDivElement | null>(null);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+
+  React.useEffect(() => {
+    void ensureQuestionsLoaded();
+  }, [ensureQuestionsLoaded]);
 
   React.useEffect(() => {
     if (currentUser?.role === 'student' && currentUser.isActive === true) {
@@ -396,6 +402,18 @@ export const QuestionsPractice: React.FC = () => {
               ඔබගේ ගිණුම Admin විසින් සක්‍රිය කළ පසු දෛනික පුහුණු ප්‍රශ්න සඳහා පිවිසිය හැක.
             </p>
           </div>
+        </div>
+      </section>
+    );
+  }
+
+  if (isLoadingQuestions && questions.length === 0) {
+    return (
+      <section className="py-20 bg-white min-h-[500px] flex items-center justify-center px-4" id="questions">
+        <div className="bg-slate-50 rounded-3xl border border-slate-200 p-8 max-w-md w-full text-center space-y-3">
+          <div className="w-10 h-10 border-2 border-[#092B63] border-t-transparent rounded-full animate-spin mx-auto" />
+          <h3 className="text-base font-extrabold text-slate-900">ප්‍රශ්න බැංකුව පූරණය වෙමින් පවතී...</h3>
+          <p className="text-xs text-slate-500">දත්ත ඉතිරි කරගැනීම සඳහා ප්‍රශ්න අවශ්‍ය වූ විට පමණක් පූරණය කෙරේ.</p>
         </div>
       </section>
     );

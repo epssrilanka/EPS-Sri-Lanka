@@ -123,6 +123,7 @@ import {
 } from '../data/legalPoliciesData';
 import {
   clearPersistedLecturer,
+  clearPersistedLecturerAsync,
   clearPersistedPublisher,
   clearPersistedUser,
   clearPersistedUserAsync,
@@ -758,6 +759,22 @@ interface AppContextType {
   notification: string | null;
   setNotification: (msg: string | null) => void;
   isDbSyncing: boolean;
+
+  // Egress-safe On-Demand Data Loaders
+  questionsCount: number;
+  dictionaryCount: number;
+  isLoadingQuestions: boolean;
+  isLoadingDictionary: boolean;
+  ensureQuestionsLoaded: (force?: boolean) => Promise<void>;
+  ensureDictionaryLoaded: (force?: boolean) => Promise<void>;
+  ensureExamLoaded: (examId: string, force?: boolean) => Promise<UBTExam | null>;
+  ensureMyOrdersLoaded: (force?: boolean) => Promise<void>;
+  ensureMyAttemptsLoaded: (force?: boolean) => Promise<void>;
+  ensureAdminSectionLoaded: (
+    section: 'orders' | 'students' | 'attempts' | 'tickets' | 'payhere' | 'reviews' | 'lecturers' | 'all',
+    force?: boolean
+  ) => Promise<void>;
+  fetchOrderSlip: (orderId: string) => Promise<string>;
 
   // Live Legal Policies (Terms, Privacy, Refund in English & Sinhala)
   legalPolicies: LegalPoliciesMap;
@@ -1404,6 +1421,9 @@ const mapOrderFromDb = (row: any): PaymentOrder => {
     paymentMethod: (isPayHereTagged ? 'payhere' : row.payment_method || 'bank') as PaymentOrder['paymentMethod'],
     transactionId: String(row.transaction_id || row.id || ''),
     slipUrl: row.slip_url || undefined,
+    hasInlineSlip: Boolean(
+      row.has_inline_slip || (typeof row.slip_url === 'string' && row.slip_url.startsWith('inline-slip://'))
+    ),
     slipStoragePath: row.slip_storage_path || undefined,
     status: (row.status as 'pending' | 'approved' | 'rejected') || 'pending',
     submittedAt: String(row.submitted_at || row.approved_at || row.created_at || new Date().toISOString()),
@@ -1566,6 +1586,12 @@ const mapExamFromDb = (row: any): UBTExam => {
     packageTier: (row.package_tier as UBTExam['packageTier']) || 'all',
     isFreeOnHomepage: Boolean(row.is_free_on_homepage),
     questions: rawQuestions,
+    questionCount:
+      rawQuestions.length > 0
+        ? rawQuestions.length
+        : typeof row.question_count === 'number' && Number.isFinite(row.question_count)
+        ? row.question_count
+        : 0,
     category: (row.category as UBTExam['category']) || 'Full Mock',
     examMode: 'ubt',
   };
@@ -2051,6 +2077,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [exams, setExams] = useState<UBTExam[]>(() => sortUbtExamsSimpleToComplex([...COMPLEX_UBT_EXAMS]));
   const [questions, setQuestions] = useState<Question[]>([]);
+  const [questionsCount, setQuestionsCount] = useState<number>(0);
+  const [dictionaryCount, setDictionaryCount] = useState<number>(PDF_DICTIONARY_WORDS.length);
+  const [isLoadingQuestions, setIsLoadingQuestions] = useState(false);
+  const [isLoadingDictionary, setIsLoadingDictionary] = useState(false);
 
   const examsRef = useRef<UBTExam[]>(exams);
   examsRef.current = exams;
@@ -2058,6 +2088,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   questionsRef.current = questions;
   const questionDbSyncInFlightRef = useRef(false);
   const hasHydratedQuestionsFromDbRef = useRef(false);
+  const questionsLoadedRef = useRef(false);
+  const questionsInflightRef = useRef<Promise<void> | null>(null);
+  const dictLoadedRef = useRef(false);
+  const dictInflightRef = useRef<Promise<void> | null>(null);
+  const examLoadedIdsRef = useRef<Set<string>>(new Set());
+  const examInflightRef = useRef<Map<string, Promise<UBTExam | null>>>(new Map());
+  const myOrdersLoadedRef = useRef(false);
+  const myAttemptsLoadedRef = useRef(false);
+  const adminSectionsLoadedRef = useRef<Set<string>>(new Set());
+  const orderSlipCacheRef = useRef<Map<string, string>>(new Map());
 
   const areQuestionRecordsEqual = (a: Question, b: Question): boolean => {
     if (
@@ -2745,6 +2785,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const refreshSeqRef = useRef(0);
   const authEpochRef = useRef(0);
   const isLoggingOutRef = useRef(false);
+  const lecturerAuthEpochRef = useRef(0);
+  const isLoggingOutLecturerRef = useRef(false);
   const inflightRefreshRef = useRef<Promise<void> | null>(null);
   const realtimeDebounceRef = useRef<number | null>(null);
   const lastSyncCompletedAtRef = useRef<number>(0);
@@ -2782,12 +2824,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (inflightRefreshRef.current && !force) {
       return inflightRefreshRef.current;
     }
-    if (silent && !force && Date.now() - lastSyncCompletedAtRef.current < 45_000) {
+    if (silent && !force && Date.now() - lastSyncCompletedAtRef.current < 300_000) {
       return;
     }
 
     const seq = ++refreshSeqRef.current;
     const authEpochAtStart = authEpochRef.current;
+    const lecEpochAtStart = lecturerAuthEpochRef.current;
     if (!silent) {
       setIsDbSyncing(true);
     }
@@ -2844,7 +2887,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         hasAdminPaymentSessionRef.current = false;
       }
 
-      if (session?.lecturerId) {
+      if (
+        session?.lecturerId &&
+        !isLoggingOutLecturerRef.current &&
+        lecturerAuthEpochRef.current === lecEpochAtStart
+      ) {
         setLoggedInLecturerId(session.lecturerId);
       }
       if (session?.hasPublisherSession) {
@@ -2947,7 +2994,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         commitIfChanged('packages', mapped, setPackages);
       }
 
-      if (session?.role === 'admin' && Array.isArray(data.students)) {
+      const isSlimBootstrap = Boolean(caps?.egressOptimized);
+
+      if (typeof data.questionsCount === 'number' && data.questionsCount >= 0) {
+        setQuestionsCount((prev) =>
+          questionsLoadedRef.current ? Math.max(prev, data.questionsCount) : data.questionsCount
+        );
+      }
+      if (typeof data.dictionaryCount === 'number' && data.dictionaryCount >= 0) {
+        setDictionaryCount((prev) =>
+          dictLoadedRef.current
+            ? Math.max(prev, data.dictionaryCount)
+            : Math.max(PDF_DICTIONARY_WORDS.length, data.dictionaryCount)
+        );
+      }
+
+      if (session?.role === 'admin' && Array.isArray(data.students) && (!isSlimBootstrap || data.students.length > 0)) {
         const nowMs = Date.now();
         pendingWhatsappOverridesRef.current.forEach((ov, sid) => {
           if (ov.expiresAt <= nowMs) {
@@ -2973,7 +3035,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         commitIfChanged<User[]>('users', [], setUsers);
       }
 
-      if (Array.isArray(data.orders)) {
+      if (Array.isArray(data.orders) && (!isSlimBootstrap || data.orders.length > 0)) {
         const mappedOrders = data.orders.map(mapOrderFromDb);
         const changed = commitIfChanged('orders', mappedOrders, setOrders);
         if (session?.role === 'admin' && changed) {
@@ -2981,7 +3043,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
 
-      if (Array.isArray(data.payhereNotifications)) {
+      if (Array.isArray(data.payhereNotifications) && (!isSlimBootstrap || data.payhereNotifications.length > 0)) {
         commitIfChanged(
           'payhereNotifications',
           data.payhereNotifications.map(mapPayHereNotifFromDb),
@@ -3132,45 +3194,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       const rawExamRows = Array.isArray(data.exams) ? data.exams : [];
-      const mappedRemoteExams = rawExamRows.length > 0 ? rawExamRows.map(mapExamFromDb) : examsRef.current;
+      const existingExamById = new Map<string, UBTExam>(examsRef.current.map((ex) => [ex.id, ex]));
+      const mappedRemoteExams =
+        rawExamRows.length > 0
+          ? rawExamRows.map((row: any) => {
+              const mapped = mapExamFromDb(row);
+              const existing = existingExamById.get(mapped.id);
+              // Preserve already-loaded full question arrays during slim header bootstrap
+              if (
+                mapped.examMode !== 'omr' &&
+                mapped.questions.length === 0 &&
+                existing &&
+                existing.questions.length > 0
+              ) {
+                return {
+                  ...mapped,
+                  questions: existing.questions,
+                  questionCount: existing.questions.length,
+                };
+              }
+              return mapped;
+            })
+          : examsRef.current;
       const resolvedExamsForMerge = mergeBuiltInComplexExams(mappedRemoteExams);
       commitIfChanged('exams', resolvedExamsForMerge, setExams);
 
-      if (session?.role === 'admin') {
-        const remoteExamById = new Map<string, UBTExam>(mappedRemoteExams.map((ex) => [ex.id, ex]));
-        const examsNeedingSync = COMPLEX_UBT_EXAMS.filter((ex) => {
-          if (deletedExamIdsRef.current.has(ex.id)) return false;
-          const dbEx = remoteExamById.get(ex.id);
-          if (!dbEx) return true;
-          if (
-            dbEx.title !== ex.title ||
-            (dbEx.sinhalaTitle || '') !== (ex.sinhalaTitle || '') ||
-            dbEx.packageTier !== ex.packageTier ||
-            Boolean(dbEx.isFreeOnHomepage) !== Boolean(ex.isFreeOnHomepage) ||
-            dbEx.questions.length !== ex.questions.length
-          ) {
-            return true;
-          }
-          try {
-            return JSON.stringify(dbEx.questions) !== JSON.stringify(ex.questions);
-          } catch {
-            return false;
-          }
-        });
-        if (examsNeedingSync.length > 0) {
-          void (async () => {
-            const CHUNK = 8;
-            for (let i = 0; i < examsNeedingSync.length; i += CHUNK) {
-              await callGateway('admin_upsert_row', {
-                table: 'ubt_exams',
-                row: examsNeedingSync.slice(i, i + CHUNK).map(mapExamToDb),
-              }).catch(() => {});
-            }
-          })();
-        }
-      }
-
-      if (Array.isArray(data.questions)) {
+      // Hydrate questions ONLY when actually included in payload (lazy loaded on demand via ensureQuestionsLoaded)
+      if (Array.isArray(data.questions) && (!isSlimBootstrap || data.questions.length > 0)) {
         const dbQuestions = data.questions.map(mapQuestionFromDb);
         const dismissed = getDismissedUbtKeys();
 
@@ -3201,38 +3251,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           dismissed
         );
         hasHydratedQuestionsFromDbRef.current = true;
+        questionsLoadedRef.current = true;
+        setQuestionsCount(mergedResult.merged.length);
         commitIfChanged('questions', mergedResult.merged, setQuestions);
-
-        if (session?.role === 'admin') {
-          const dbById = new Map(dbQuestions.map((q) => [q.id, q]));
-          const toSyncToDb = mergedResult.merged.filter((q) => {
-            const dbMatch = dbById.get(q.id);
-            return !dbMatch || !areQuestionRecordsEqual(dbMatch, q);
-          });
-          if (toSyncToDb.length > 0) {
-            void upsertQuestionsInBatches(toSyncToDb);
-          }
-        }
       }
 
-      if (Array.isArray(data.examAttempts)) {
+      if (Array.isArray(data.examAttempts) && (!isSlimBootstrap || data.examAttempts.length > 0)) {
         commitIfChanged('examAttempts', data.examAttempts.map(mapAttemptFromDb), setExamAttempts);
       }
 
-      const mergedDictByKorean = new Map<string, DictionaryWord>();
-      const dbDictList = Array.isArray(data.dictionaryWords)
-        ? data.dictionaryWords.map(mapDictFromDb).filter((w) => w.korean.trim() && w.sinhala.trim())
-        : [];
-      for (const w of dbDictList) {
-        const kKey = w.korean.trim().toLowerCase();
-        if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, w);
+      if (Array.isArray(data.dictionaryWords) && (!isSlimBootstrap || data.dictionaryWords.length > 0)) {
+        const mergedDictByKorean = new Map<string, DictionaryWord>();
+        const dbDictList = data.dictionaryWords
+          .map(mapDictFromDb)
+          .filter((w) => w.korean.trim() && w.sinhala.trim());
+        for (const w of dbDictList) {
+          const kKey = w.korean.trim().toLowerCase();
+          if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, w);
+        }
+        for (const pdfW of PDF_DICTIONARY_WORDS) {
+          const kKey = pdfW.korean.trim().toLowerCase();
+          if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, pdfW);
+        }
+        const finalDictWords = Array.from(mergedDictByKorean.values());
+        dictLoadedRef.current = true;
+        setDictionaryCount(finalDictWords.length);
+        commitIfChanged('dictionaryWords', finalDictWords, setDictionaryWords);
       }
-      for (const pdfW of PDF_DICTIONARY_WORDS) {
-        const kKey = pdfW.korean.trim().toLowerCase();
-        if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, pdfW);
-      }
-      const finalDictWords = Array.from(mergedDictByKorean.values());
-      commitIfChanged('dictionaryWords', finalDictWords, setDictionaryWords);
+      const finalDictWords = dictionaryWordsRef.current;
 
       const dbCatNames = Array.isArray(data.dictionaryCategories)
         ? data.dictionaryCategories.map((c: any) => String(c.name || '').trim()).filter(Boolean)
@@ -3264,7 +3310,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch {}
       }
 
-      if (Array.isArray(data.reviews) && data.reviews.length > 0) {
+      if (
+        Array.isArray(data.reviews) &&
+        data.reviews.length > 0 &&
+        !(isSlimBootstrap && adminSectionsLoadedRef.current.has('reviews'))
+      ) {
         commitIfChanged(
           'reviews',
           data.reviews
@@ -3314,7 +3364,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         commitIfChanged('notificationAds', adRows.map(mapNotifFromDb), setNotificationAds);
       }
 
-      if (Array.isArray(data.supportTickets)) {
+      if (Array.isArray(data.supportTickets) && (!isSlimBootstrap || data.supportTickets.length > 0)) {
         const ticketMap = new Map<string, SupportTicket>();
         for (const row of data.supportTickets) {
           const parsed = mapSupportTicketFromDb(row);
@@ -3745,12 +3795,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const extraFbSales = Array.isArray(fbStore?.sales)
           ? (fbStore!.sales as LecturerSaleRecord[]).filter((fs) => !seenSaleIds.has(fs.id))
           : [];
+        const preserveLecturerFinance = isSlimBootstrap && adminSectionsLoadedRef.current.has('lecturers');
         const nextSnapCore = {
-          lecturers: dbLecturers,
+          lecturers:
+            preserveLecturerFinance && lecturerStoreRef.current.lecturers.length > dbLecturers.length
+              ? lecturerStoreRef.current.lecturers
+              : dbLecturers,
           courses: dbCourses,
-          sales: [...dbSales, ...extraFbSales],
-          withdrawals: dbWithdrawals,
-          notifications: dbNotifs,
+          sales:
+            preserveLecturerFinance && lecturerStoreRef.current.sales.length > 0 && dbSales.length === 0
+              ? lecturerStoreRef.current.sales
+              : [...dbSales, ...extraFbSales],
+          withdrawals:
+            preserveLecturerFinance && dbWithdrawals.length === 0
+              ? lecturerStoreRef.current.withdrawals
+              : dbWithdrawals,
+          notifications:
+            preserveLecturerFinance && dbNotifs.length === 0
+              ? lecturerStoreRef.current.notifications
+              : dbNotifs,
           payoutSettings: dbSettings,
         };
         const nextHash = JSON.stringify(nextSnapCore);
@@ -3884,7 +3947,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
         void refreshData({ silent: true });
       }
-    }, 60000);
+    }, 600_000);
 
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
@@ -3907,32 +3970,459 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [refreshData]);
 
-  // Periodic background sweep (every 3 minutes) to auto-delete expired slips when Admin is signed in
+  // Periodic background sweep (every 30 minutes) to auto-delete expired slips when Admin is signed in
   useEffect(() => {
     const timer = setInterval(() => {
       void runExpiredSlipCleanup();
-    }, 3 * 60 * 1000);
+    }, 30 * 60 * 1000);
     return () => clearInterval(timer);
   }, [runExpiredSlipCleanup]);
 
-  // Silently re-fetch fresh data when entering Admin Panel, Checkout, Legal pages, or Support (throttled)
-  useEffect(() => {
-    if (
-      activeView === 'admin' ||
-      activeView === 'terms' ||
-      activeView === 'privacy' ||
-      activeView === 'refund' ||
-      activeView === 'publisher_terms' ||
-      activeView === 'publisher_privacy' ||
-      activeView === 'lecturer_terms' ||
-      activeView === 'lecturer_privacy' ||
-      activeView === 'support' ||
-      activeView === 'checkout' ||
-      activeModal === 'checkout'
-    ) {
-      void refreshData({ silent: true });
+  // ==================== ON-DEMAND EGRESS-SAFE SECTION LOADERS ====================
+  const ensureQuestionsLoaded = useCallback(
+    async (force = false) => {
+      if (questionsLoadedRef.current && !force) return;
+      if (questionsInflightRef.current && !force) return questionsInflightRef.current;
+      const job = (async () => {
+        setIsLoadingQuestions(true);
+        try {
+          const res = await callGateway<{ ok?: boolean; questions?: any[] }>('fetch_questions_bank', {});
+          if (res?.ok && Array.isArray(res.questions)) {
+            const dbQuestions = res.questions.map(mapQuestionFromDb);
+            const dismissed = getDismissedUbtKeys();
+            const existingIds = new Set(dbQuestions.map((q) => q.id));
+            const existingSigs = new Set(dbQuestions.map((q) => buildQuestionContentFingerprint(q)));
+            const withInitial: Question[] = [...dbQuestions];
+            for (const initQ of INITIAL_QUESTIONS) {
+              const sig = buildQuestionContentFingerprint(initQ);
+              if (dismissed.has(initQ.id) || dismissed.has(sig)) continue;
+              if (!existingIds.has(initQ.id) && !existingSigs.has(sig)) {
+                withInitial.push({
+                  ...initQ,
+                  options: Array.isArray(initQ.options) ? initQ.options.map((o) => ({ ...o })) : [],
+                });
+                existingIds.add(initQ.id);
+                existingSigs.add(sig);
+              }
+            }
+            const currRes = mergeCurriculumQuestionsIntoBank(withInitial, PDF_CURRICULUM_QUESTIONS, dismissed);
+            const mergedResult = mergeUbtQuestionsIntoBank(currRes.merged, examsRef.current, dismissed);
+            hasHydratedQuestionsFromDbRef.current = true;
+            questionsLoadedRef.current = true;
+            setQuestionsCount(mergedResult.merged.length);
+            commitIfChanged('questions', mergedResult.merged, setQuestions);
+          }
+        } catch (err) {
+          if (!isTransientNetworkError(err)) console.warn('[LazyLoad] questions error:', err);
+        } finally {
+          questionsInflightRef.current = null;
+          setIsLoadingQuestions(false);
+        }
+      })();
+      questionsInflightRef.current = job;
+      return job;
+    },
+    [commitIfChanged]
+  );
+
+  const ensureDictionaryLoaded = useCallback(
+    async (force = false) => {
+      if (dictLoadedRef.current && !force) return;
+      if (dictInflightRef.current && !force) return dictInflightRef.current;
+      const job = (async () => {
+        setIsLoadingDictionary(true);
+        try {
+          const res = await callGateway<{ ok?: boolean; dictionaryWords?: any[] }>('fetch_dictionary_words', {});
+          if (res?.ok && Array.isArray(res.dictionaryWords)) {
+            const mergedDictByKorean = new Map<string, DictionaryWord>();
+            const dbDictList = res.dictionaryWords
+              .map(mapDictFromDb)
+              .filter((w) => w.korean.trim() && w.sinhala.trim());
+            for (const w of dbDictList) {
+              const kKey = w.korean.trim().toLowerCase();
+              if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, w);
+            }
+            for (const pdfW of PDF_DICTIONARY_WORDS) {
+              const kKey = pdfW.korean.trim().toLowerCase();
+              if (!mergedDictByKorean.has(kKey)) mergedDictByKorean.set(kKey, pdfW);
+            }
+            const finalDictWords = Array.from(mergedDictByKorean.values());
+            dictLoadedRef.current = true;
+            setDictionaryCount(finalDictWords.length);
+            commitIfChanged('dictionaryWords', finalDictWords, setDictionaryWords);
+            setDictionaryCategories((prev) =>
+              Array.from(new Set([...prev, ...finalDictWords.map((w) => w.category).filter(Boolean)]))
+            );
+          }
+        } catch (err) {
+          if (!isTransientNetworkError(err)) console.warn('[LazyLoad] dictionary error:', err);
+        } finally {
+          dictInflightRef.current = null;
+          setIsLoadingDictionary(false);
+        }
+      })();
+      dictInflightRef.current = job;
+      return job;
+    },
+    [commitIfChanged]
+  );
+
+  const ensureExamLoaded = useCallback(async (examId: string, force = false): Promise<UBTExam | null> => {
+    const cleanId = String(examId || '').trim();
+    if (!cleanId) return null;
+    const existing = examsRef.current.find((e) => e.id === cleanId);
+    if (existing && (existing.examMode === 'omr' || (existing.questions.length > 0 && !force))) {
+      examLoadedIdsRef.current.add(cleanId);
+      return existing;
     }
-  }, [activeView, activeModal, refreshData]);
+    const inflight = examInflightRef.current.get(cleanId);
+    if (inflight && !force) return inflight;
+
+    const job = (async () => {
+      try {
+        const res = await callGateway<{ ok?: boolean; exam?: any }>('fetch_exam_detail', { examId: cleanId });
+        if (res?.ok && res.exam) {
+          const fullExam = sanitizeUbtExam(mapExamFromDb(res.exam));
+          examLoadedIdsRef.current.add(cleanId);
+          setExams((prev) => {
+            const idx = prev.findIndex((e) => e.id === cleanId);
+            if (idx === -1) return sortUbtExamsSimpleToComplex([...prev, fullExam]);
+            const next = [...prev];
+            next[idx] = { ...fullExam, questionCount: fullExam.questions.length };
+            return next;
+          });
+          return fullExam;
+        }
+      } catch (err) {
+        if (!isTransientNetworkError(err)) console.warn('[LazyLoad] exam error:', err);
+      } finally {
+        examInflightRef.current.delete(cleanId);
+      }
+      return existing || null;
+    })();
+    examInflightRef.current.set(cleanId, job);
+    return job;
+  }, []);
+
+  const ensureMyOrdersLoaded = useCallback(
+    async (force = false) => {
+      if (currentUserRef.current?.role !== 'student') return;
+      if (myOrdersLoadedRef.current && !force) return;
+      try {
+        const res = await callGateway<{ ok?: boolean; orders?: any[] }>('fetch_my_orders', {});
+        if (res?.ok && Array.isArray(res.orders)) {
+          myOrdersLoadedRef.current = true;
+          commitIfChanged('orders', res.orders.map(mapOrderFromDb), setOrders);
+        }
+      } catch (err) {
+        if (!isTransientNetworkError(err)) console.warn('[LazyLoad] myOrders error:', err);
+      }
+    },
+    [commitIfChanged]
+  );
+
+  const ensureMyAttemptsLoaded = useCallback(
+    async (force = false) => {
+      if (currentUserRef.current?.role !== 'student') return;
+      if (myAttemptsLoadedRef.current && !force) return;
+      try {
+        const res = await callGateway<{ ok?: boolean; examAttempts?: any[] }>('fetch_my_attempts', {});
+        if (res?.ok && Array.isArray(res.examAttempts)) {
+          myAttemptsLoadedRef.current = true;
+          commitIfChanged('examAttempts', res.examAttempts.map(mapAttemptFromDb), setExamAttempts);
+        }
+      } catch (err) {
+        if (!isTransientNetworkError(err)) console.warn('[LazyLoad] myAttempts error:', err);
+      }
+    },
+    [commitIfChanged]
+  );
+
+  const ensureAdminSectionLoaded = useCallback(
+    async (
+      section: 'orders' | 'students' | 'attempts' | 'tickets' | 'payhere' | 'reviews' | 'lecturers' | 'all',
+      force = false
+    ) => {
+      const targets =
+        section === 'all'
+          ? (['orders', 'students', 'attempts', 'tickets', 'payhere', 'reviews', 'lecturers'] as const)
+          : ([section] as const);
+      const isAdm = currentUserRef.current?.role === 'admin';
+      const jobs: Promise<void>[] = [];
+
+      for (const t of targets) {
+        if (!force && adminSectionsLoadedRef.current.has(t)) continue;
+        if (t !== 'lecturers' && !isAdm) continue;
+
+        if (t === 'orders') {
+          jobs.push(
+            callGateway<{ ok?: boolean; orders?: any[] }>('fetch_admin_orders', {})
+              .then((res) => {
+                if (res?.ok && Array.isArray(res.orders)) {
+                  adminSectionsLoadedRef.current.add('orders');
+                  commitIfChanged('orders', res.orders.map(mapOrderFromDb), setOrders);
+                }
+              })
+              .catch(() => {})
+          );
+        } else if (t === 'students') {
+          jobs.push(
+            callGateway<{ ok?: boolean; students?: any[] }>('fetch_admin_students', {})
+              .then((res) => {
+                if (res?.ok && Array.isArray(res.students)) {
+                  adminSectionsLoadedRef.current.add('students');
+                  const nowMs = Date.now();
+                  const mapped = res.students.map((row: any) => {
+                    const checked = checkPackageExpired(mapStudentFromDb(row)).user;
+                    const ov = pendingWhatsappOverridesRef.current.get(checked.id);
+                    if (ov && ov.expiresAt > nowMs) {
+                      return { ...checked, whatsappSentAt: ov.whatsappSentAt, whatsappSentBy: ov.whatsappSentBy };
+                    }
+                    return checked;
+                  });
+                  commitIfChanged('users', mapped, setUsers);
+                }
+              })
+              .catch(() => {})
+          );
+        } else if (t === 'attempts') {
+          jobs.push(
+            callGateway<{ ok?: boolean; examAttempts?: any[] }>('fetch_admin_attempts', {})
+              .then((res) => {
+                if (res?.ok && Array.isArray(res.examAttempts)) {
+                  adminSectionsLoadedRef.current.add('attempts');
+                  commitIfChanged('examAttempts', res.examAttempts.map(mapAttemptFromDb), setExamAttempts);
+                }
+              })
+              .catch(() => {})
+          );
+        } else if (t === 'tickets') {
+          jobs.push(
+            callGateway<{ ok?: boolean; supportTickets?: any[]; hasDedicatedTicketTable?: boolean }>(
+              'fetch_admin_tickets',
+              {}
+            )
+              .then((res) => {
+                if (res?.ok && Array.isArray(res.supportTickets)) {
+                  adminSectionsLoadedRef.current.add('tickets');
+                  if (typeof res.hasDedicatedTicketTable === 'boolean') {
+                    hasDedicatedTicketTableRef.current = res.hasDedicatedTicketTable;
+                  }
+                  const list = res.supportTickets
+                    .map(mapSupportTicketFromDb)
+                    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+                  commitIfChanged('supportTickets', list, setSupportTickets);
+                }
+              })
+              .catch(() => {})
+          );
+        } else if (t === 'payhere') {
+          jobs.push(
+            callGateway<{ ok?: boolean; payhereNotifications?: any[] }>('fetch_admin_payhere_notifs', {})
+              .then((res) => {
+                if (res?.ok && Array.isArray(res.payhereNotifications)) {
+                  adminSectionsLoadedRef.current.add('payhere');
+                  commitIfChanged(
+                    'payhereNotifications',
+                    res.payhereNotifications.map(mapPayHereNotifFromDb),
+                    setPayhereNotifications
+                  );
+                }
+              })
+              .catch(() => {})
+          );
+        } else if (t === 'reviews') {
+          jobs.push(
+            callGateway<{ ok?: boolean; reviews?: any[] }>('fetch_admin_reviews', {})
+              .then((res) => {
+                if (res?.ok && Array.isArray(res.reviews)) {
+                  adminSectionsLoadedRef.current.add('reviews');
+                  commitIfChanged(
+                    'reviews',
+                    res.reviews
+                      .map(mapReviewFromDb)
+                      .map((r: StudentReview) => applyReviewMeta(r, reviewMetaMapRef.current)),
+                    setReviews
+                  );
+                }
+              })
+              .catch(() => {})
+          );
+        } else if (t === 'lecturers') {
+          jobs.push(
+            callGateway<{
+              ok?: boolean;
+              lecturers?: any[];
+              lecturerSales?: any[];
+              lecturerWithdrawals?: any[];
+              lecturerNotifications?: any[];
+              fallbackLecturerStore?: Partial<LecturerPortalStoreSnapshot> | null;
+            }>('fetch_lecturer_finance', {})
+              .then((res) => {
+                if (!res?.ok) return;
+                adminSectionsLoadedRef.current.add('lecturers');
+                const fb = res.fallbackLecturerStore || null;
+                const fbLecMap = new Map<string, LecturerProfile>();
+                for (const fl of Array.isArray(fb?.lecturers) ? fb!.lecturers : []) {
+                  if (fl?.id) fbLecMap.set(String(fl.id), fl);
+                }
+                const mappedLecturers: LecturerProfile[] = Array.isArray(res.lecturers)
+                  ? res.lecturers.map((r: any) => {
+                      const fbL = fbLecMap.get(String(r.id));
+                      return {
+                        id: String(r.id),
+                        fullName: String(r.fullName ?? r.full_name ?? ''),
+                        photoUrl: r.photoUrl || r.photo_url || fbL?.photoUrl || undefined,
+                        coverBannerUrl: r.coverBannerUrl || r.cover_banner_url || fbL?.coverBannerUrl || undefined,
+                        qualification: r.qualification || fbL?.qualification || undefined,
+                        subject: r.subject || fbL?.subject || undefined,
+                        batchYear: r.batchYear || r.batch_year || fbL?.batchYear || undefined,
+                        nicNumber: r.nicNumber || r.nic_number || fbL?.nicNumber || undefined,
+                        whatsapp: String(r.whatsapp || fbL?.whatsapp || ''),
+                        email: String(r.email || fbL?.email || ''),
+                        bio: r.bio || fbL?.bio || undefined,
+                        bankName: String(r.bankName ?? r.bank_name ?? fbL?.bankName ?? ''),
+                        bankBranch: String(r.bankBranch ?? r.bank_branch ?? fbL?.bankBranch ?? ''),
+                        bankAccountHolder: String(r.bankAccountHolder ?? r.bank_account_holder ?? fbL?.bankAccountHolder ?? ''),
+                        bankAccountNumber: String(r.bankAccountNumber ?? r.bank_account_number ?? fbL?.bankAccountNumber ?? ''),
+                        commissionPercent: Number(r.commissionPercent ?? r.commission_percent ?? 70),
+                        fullYearPackageEnabled: Boolean(r.fullYearPackageEnabled ?? r.full_year_package_enabled ?? fbL?.fullYearPackageEnabled ?? false),
+                        fullYearPackageTitle: r.fullYearPackageTitle || r.full_year_package_title || fbL?.fullYearPackageTitle || undefined,
+                        fullYearPackagePrice: Number(r.fullYearPackagePrice ?? r.full_year_package_price ?? fbL?.fullYearPackagePrice ?? 0),
+                        fullYearPackageValidityDays: Number(r.fullYearPackageValidityDays ?? r.full_year_package_validity_days ?? fbL?.fullYearPackageValidityDays ?? -1),
+                        fullYearPackagePayhereUrl: r.fullYearPackagePayhereUrl || r.full_year_package_payhere_url || fbL?.fullYearPackagePayhereUrl || undefined,
+                        fullYearPackagePayhereCode: r.fullYearPackagePayhereCode || r.full_year_package_payhere_code || fbL?.fullYearPackagePayhereCode || undefined,
+                        isActive: Boolean(r.isActive ?? r.is_active),
+                        isPublished: r.isPublished !== undefined ? Boolean(r.isPublished) : r.is_published !== undefined ? Boolean(r.is_published) : fbL?.isPublished !== undefined ? Boolean(fbL.isPublished) : true,
+                        approvalStatus: (r.approvalStatus || r.approval_status || 'approved') as any,
+                        termsAccepted: Boolean(r.termsAccepted ?? r.terms_accepted ?? true),
+                        privacyAccepted: Boolean(r.privacyAccepted ?? r.privacy_accepted ?? true),
+                        termsAcceptedAt: r.termsAcceptedAt || r.terms_accepted_at || undefined,
+                        createdAt: String(r.createdAt || r.created_at || new Date().toISOString()),
+                        updatedAt: r.updatedAt || r.updated_at || undefined,
+                      };
+                    })
+                  : [];
+                const fbSaleMap = new Map<string, LecturerSaleRecord>();
+                for (const fs of Array.isArray(fb?.sales) ? fb!.sales : []) {
+                  if (fs?.id) fbSaleMap.set(String(fs.id), fs);
+                }
+                const mappedSales: LecturerSaleRecord[] = Array.isArray(res.lecturerSales)
+                  ? res.lecturerSales.map((s: any) => {
+                      const fbSale = fbSaleMap.get(String(s.id));
+                      return {
+                        id: String(s.id),
+                        orderId: String(s.order_id || ''),
+                        cartBatchId: s.cart_batch_id || fbSale?.cartBatchId || undefined,
+                        lecturerId: String(s.lecturer_id),
+                        courseId: s.course_id || fbSale?.courseId || undefined,
+                        courseTitle: String(s.course_title || fbSale?.courseTitle || ''),
+                        moduleId: s.module_id || fbSale?.moduleId || undefined,
+                        moduleTitle: s.module_title || fbSale?.moduleTitle || undefined,
+                        lessonId: s.lesson_id || fbSale?.lessonId || undefined,
+                        lessonTitle: s.lesson_title || fbSale?.lessonTitle || undefined,
+                        batchYear: s.batch_year || fbSale?.batchYear || undefined,
+                        purchaseScope: (fbSale?.purchaseScope || s.purchase_scope || 'full_package') as LecturerPurchaseScope,
+                        validityDays: s.validity_days !== undefined && s.validity_days !== null ? Number(s.validity_days) : fbSale?.validityDays ?? -1,
+                        accessExpiresAt: s.access_expires_at || fbSale?.accessExpiresAt || null,
+                        studentUserId: s.student_user_id || undefined,
+                        studentName: String(s.student_name || 'Student'),
+                        studentWhatsapp: s.student_whatsapp || undefined,
+                        studentEmail: s.student_email || undefined,
+                        paymentMethod: (s.payment_method as any) || 'payhere',
+                        grossAmount: Number(s.gross_amount ?? 0),
+                        payhereFeePercent: Number(s.payhere_fee_percent ?? 0),
+                        payhereFeeAmount: Number(s.payhere_fee_amount ?? 0),
+                        netAfterGateway: Number(s.net_after_gateway ?? 0),
+                        commissionPercent: Number(s.commission_percent ?? 0),
+                        lecturerEarningAmount: Number(s.lecturer_earning_amount ?? 0),
+                        status: (s.status as any) || 'pending',
+                        withdrawalId: s.withdrawal_id || null,
+                        slipUrl: s.slip_url || undefined,
+                        transactionId: s.transaction_id || undefined,
+                        purchasedAt: String(s.purchased_at || new Date().toISOString()),
+                        approvedAt: s.approved_at || undefined,
+                      };
+                    })
+                  : [];
+                const mappedWithdrawals: LecturerWithdrawal[] = Array.isArray(res.lecturerWithdrawals)
+                  ? res.lecturerWithdrawals.map((w: any) => ({
+                      id: String(w.id),
+                      lecturerId: String(w.lecturer_id),
+                      lecturerName: w.lecturer_name || undefined,
+                      lecturerEmail: w.lecturer_email || undefined,
+                      lecturerWhatsapp: w.lecturer_whatsapp || undefined,
+                      grossAmount: Number(w.gross_amount ?? 0),
+                      serviceFeeAmount: Number(w.service_fee_amount ?? 0),
+                      taxAmount: Number(w.tax_amount ?? 0),
+                      netPayoutAmount: Number(w.net_payout_amount ?? 0),
+                      salesCount: Number(w.sales_count ?? 0),
+                      status: (w.status as LecturerWithdrawalStatus) || 'requested',
+                      bankName: String(w.bank_name || ''),
+                      bankBranch: String(w.bank_branch || ''),
+                      bankAccountHolder: String(w.bank_account_holder || ''),
+                      bankAccountNumber: String(w.bank_account_number || ''),
+                      bankReference: w.bank_reference || null,
+                      adminNote: w.admin_note || null,
+                      requestedAt: String(w.requested_at || new Date().toISOString()),
+                      acceptedAt: w.accepted_at || null,
+                      checkingAt: w.checking_at || null,
+                      pendingBankAt: w.pending_bank_at || null,
+                      completedAt: w.completed_at || null,
+                    }))
+                  : [];
+                const mappedNotifs: LecturerNotification[] = Array.isArray(res.lecturerNotifications)
+                  ? res.lecturerNotifications.map((n: any) => ({
+                      id: String(n.id),
+                      lecturerId: String(n.lecturer_id),
+                      withdrawalId: n.withdrawal_id || null,
+                      statusStep: String(n.status_step || ''),
+                      title: String(n.title || ''),
+                      message: String(n.message || ''),
+                      isRead: Boolean(n.is_read),
+                      createdAt: String(n.created_at || new Date().toISOString()),
+                    }))
+                  : [];
+                setLecturerStore((prev) => {
+                  const seenSaleIds = new Set(mappedSales.map((s) => s.id));
+                  const extraFbSales = Array.isArray(fb?.sales)
+                    ? (fb!.sales as LecturerSaleRecord[]).filter((fs) => !seenSaleIds.has(fs.id))
+                    : [];
+                  return {
+                    ...prev,
+                    lecturers: mappedLecturers.length > 0 ? mappedLecturers : prev.lecturers,
+                    sales: [...mappedSales, ...extraFbSales],
+                    withdrawals: mappedWithdrawals.length > 0 ? mappedWithdrawals : (Array.isArray(fb?.withdrawals) ? fb!.withdrawals : prev.withdrawals),
+                    notifications: mappedNotifs.length > 0 ? mappedNotifs : (Array.isArray(fb?.notifications) ? fb!.notifications : prev.notifications),
+                    updatedAt: new Date().toISOString(),
+                  };
+                });
+              })
+              .catch(() => {})
+          );
+        }
+      }
+      if (jobs.length > 0) await Promise.all(jobs);
+    },
+    [commitIfChanged]
+  );
+
+  const fetchOrderSlip = useCallback(async (orderId: string): Promise<string> => {
+    const cleanId = String(orderId || '').trim();
+    if (!cleanId) return '';
+    const cached = orderSlipCacheRef.current.get(cleanId);
+    if (cached) return cached;
+    try {
+      const res = await callGateway<{ ok?: boolean; slipUrl?: string }>('fetch_order_slip', {
+        orderId: cleanId,
+      });
+      if (res?.ok && res.slipUrl) {
+        orderSlipCacheRef.current.set(cleanId, res.slipUrl);
+        return res.slipUrl;
+      }
+    } catch {}
+    return '';
+  }, []);
 
   // Restore 72-hour persistent UI session state asynchronously (actual auth is verified via server HttpOnly cookie on /api/bootstrap)
   useEffect(() => {
@@ -3962,8 +4452,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsPublisherLoggedIn(true);
       });
     }
+    const lecEpochAtBoot = lecturerAuthEpochRef.current;
     void readPersistedLecturerAsync().then((lecSession) => {
-      if (!active || !lecSession?.lecturerId) return;
+      if (
+        !active ||
+        isLoggingOutLecturerRef.current ||
+        lecturerAuthEpochRef.current !== lecEpochAtBoot ||
+        !lecSession?.lecturerId
+      ) {
+        return;
+      }
       setLoggedInLecturerId((prev) => prev || lecSession.lecturerId);
     });
     return () => {
@@ -4022,9 +4520,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
   }, []);
 
-  // Sync UBT exam edits into Question Bank in memory without premature DB writes before DB hydration
+  // Sync UBT exam edits into Question Bank in memory without premature DB writes before DB hydration (Admin only)
   useEffect(() => {
     if (!hasHydratedQuestionsFromDbRef.current) return;
+    if (currentUserRef.current?.role !== 'admin') return;
     const syncRes = mergeUbtQuestionsIntoBank(questionsRef.current, exams, getDismissedUbtKeys());
     if (syncRes.changed) {
       setQuestions(syncRes.merged);
@@ -4085,14 +4584,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [currentUser?.id]);
 
-  // Silent activation polling when logged-in student is pending Admin approval
+  // Lightweight activation polling (every 30s, ~150 bytes) when logged-in student is pending Admin approval
   useEffect(() => {
     if (currentUser?.role !== 'student' || currentUser.isActive === true) return;
     const poll = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void refreshData({ force: true, silent: true });
+        void callGateway<{ ok?: boolean; isActive?: boolean }>('check_my_activation', {})
+          .then((res) => {
+            if (res?.ok && res.isActive === true) {
+              void refreshData({ force: true, silent: true });
+            }
+          })
+          .catch(() => {});
       }
-    }, 8000);
+    }, 30_000);
     return () => window.clearInterval(poll);
   }, [currentUser?.role, currentUser?.isActive, refreshData]);
 
@@ -7177,6 +7682,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           lecturerStoreRef.current = nextSnap;
           return nextSnap;
         });
+        lecturerAuthEpochRef.current += 1;
+        isLoggingOutLecturerRef.current = false;
         savePersistedLecturer({
           lecturerId: matchedLecturer.id,
           email: matchedLecturer.email || cleanEmail,
@@ -7196,12 +7703,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const logoutLecturer = useCallback(() => {
+    const lecLogoutEpoch = ++lecturerAuthEpochRef.current;
     refreshSeqRef.current += 1;
+    isLoggingOutLecturerRef.current = true;
+    const hasOtherAuthSession = Boolean(currentUserRef.current) || isPublisherLoggedIn;
+    if (!hasOtherAuthSession) {
+      invalidateGatewayAuthState();
+    }
     clearPersistedLecturer();
     setLoggedInLecturerId(null);
-    void callGateway('logout_lecturer', {}).catch(() => {});
     setNotification('Signed out from the Lecturer Portal.');
-  }, []);
+
+    void (async () => {
+      try {
+        await Promise.allSettled([
+          clearPersistedLecturerAsync(),
+          !hasOtherAuthSession ? clearGatewayTokenCompletelyAsync() : Promise.resolve(),
+          callGateway('logout_lecturer', {}),
+        ]);
+      } finally {
+        if (lecturerAuthEpochRef.current === lecLogoutEpoch) {
+          isLoggingOutLecturerRef.current = false;
+          void refreshData(true);
+        }
+      }
+    })();
+  }, [isPublisherLoggedIn, refreshData]);
 
   const registerLecturer = useCallback(
     async (payload: {
@@ -9882,6 +10409,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notification,
         setNotification,
         isDbSyncing,
+        questionsCount: Math.max(questionsCount, questions.length),
+        dictionaryCount: Math.max(dictionaryCount, dictionaryWords.length),
+        isLoadingQuestions,
+        isLoadingDictionary,
+        ensureQuestionsLoaded,
+        ensureDictionaryLoaded,
+        ensureExamLoaded,
+        ensureMyOrdersLoaded,
+        ensureMyAttemptsLoaded,
+        ensureAdminSectionLoaded,
+        fetchOrderSlip,
       }}
     >
       {children}

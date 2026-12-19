@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import {
   ArrowRight,
@@ -92,6 +93,28 @@ export const PackagesSection: React.FC = () => {
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(null);
   const [expandedCourseId, setExpandedCourseId] = useState<string | null>(null);
   const [expandedModuleIds, setExpandedModuleIds] = useState<Record<string, boolean>>({});
+  const pointerRafRef = useRef<number>(0);
+
+  const handlePkgPointerMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (pointerRafRef.current) return;
+    pointerRafRef.current = window.requestAnimationFrame(() => {
+      pointerRafRef.current = 0;
+      const rect = el.getBoundingClientRect();
+      el.style.setProperty('--mx', `${Math.round(clientX - rect.left)}px`);
+      el.style.setProperty('--my', `${Math.round(clientY - rect.top)}px`);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pointerRafRef.current) {
+        window.cancelAnimationFrame(pointerRafRef.current);
+      }
+    };
+  }, []);
 
   const isStudent = currentUser?.role === 'student';
   const expiryStatus = useMemo(
@@ -230,7 +253,7 @@ export const PackagesSection: React.FC = () => {
 
   return (
     <section
-      className={`relative overflow-hidden py-16 sm:py-20 ${
+      className={`relative overflow-hidden overflow-x-clip py-16 sm:py-20 ${
         isSeasonal ? 'bg-[#04122B]' : 'bg-white'
       }`}
       id="packages"
@@ -278,28 +301,40 @@ export const PackagesSection: React.FC = () => {
             </div>
           )}
 
-          <h2
+          <motion.h2
+            initial={{ opacity: 0, x: -24 }}
+            whileInView={{ opacity: 1, x: 0 }}
+            viewport={{ once: true, amount: 0.05 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
             className={`text-3xl sm:text-4xl font-extrabold tracking-tight ${
               isSeasonal ? 'text-white' : 'text-[#092B63]'
             }`}
           >
             ඔබේ අවශ්‍යතාවයට ගැළපෙන හොඳම පැකේජය තෝරාගන්න
-          </h2>
-          <p
+          </motion.h2>
+          <motion.p
+            initial={{ opacity: 0, x: 24 }}
+            whileInView={{ opacity: 1, x: 0 }}
+            viewport={{ once: true, amount: 0.05 }}
+            transition={{ duration: 0.28, delay: 0.03, ease: [0.22, 1, 0.36, 1] }}
             className={`text-sm sm:text-base leading-relaxed max-w-3xl mx-auto ${
               isSeasonal ? 'text-blue-100' : 'text-slate-600'
             }`}
           >
             මුලින්ම නොමිලේ ආරම්භ කර, ඔබගේ ඉලක්කයට ගැළපෙන Silver (මාස 1), Gold (මාස 6) හෝ Premium (අවුරුදු 2) පැකේජය තෝරාගන්න.
-          </p>
+          </motion.p>
         </div>
 
         {/* Logged-in Student Active Plan & Expiry Status Strip */}
         {isStudent && expiryStatus && (
-          <div
-            className={`mb-8 rounded-2xl border p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 checkout-section-enter ${
+          <motion.div
+            initial={{ opacity: 0, x: -24 }}
+            whileInView={{ opacity: 1, x: 0 }}
+            viewport={{ once: true, amount: 0.05 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className={`mb-8 rounded-2xl border p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
               isSeasonal
-                ? 'bg-white/10 border-white/20 text-white backdrop-blur-sm'
+                ? 'bg-white/12 border-white/25 text-white'
                 : 'bg-slate-50 border-slate-200 text-slate-900'
             }`}
           >
@@ -344,14 +379,15 @@ export const PackagesSection: React.FC = () => {
                 <span>BUY PREMIUM · 2 YEARS →</span>
               </button>
             )}
-          </div>
+          </motion.div>
         )}
 
         {/* Dynamic Packages Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
-          {packages.map((pkg) => {
+          {packages.map((pkg, pkgIdx) => {
             const isPremium = pkg.tier === 'premium';
             const isFree = pkg.tier === 'free';
+            const isGold = pkg.tier === 'gold';
             const isCurrentStudentPlan = isStudent && activeTier === pkg.tier;
             const elig = isStudent ? evaluateTargetPlanEligibility(currentUser, pkg.tier) : null;
             const isRecommendedUpgrade = isStudent && isPremium && activeTier !== 'premium';
@@ -365,24 +401,47 @@ export const PackagesSection: React.FC = () => {
               ? 'නොමිලේ (Free Plan)'
               : pkg.durationText;
 
+            const pkgGlow = isPremium
+              ? 'rgba(251, 191, 36, 0.24)'
+              : isGold
+              ? 'rgba(217, 119, 6, 0.2)'
+              : isFree
+              ? 'rgba(100, 116, 139, 0.16)'
+              : 'rgba(37, 99, 235, 0.18)';
+
             return (
-              <div
+              <motion.div
                 key={pkg.tier}
-                className={`relative rounded-2xl p-4 sm:p-6 flex flex-col justify-between checkout-card-interactive ${
-                  pkg.isPopular && packagesSeason === 'normal' ? 'mt-3 md:mt-0' : ''
-                } ${
-                  isPremium
-                    ? `overflow-hidden bg-[#092B63] bg-gradient-to-b from-[#092B63] to-[#0A1E3F] text-white shadow-xl ring-2 ${
-                        isRecommendedUpgrade ? 'ring-amber-400' : 'ring-[#C51D3A]'
-                      } ring-offset-2 lg:scale-[1.02]`
-                    : isCurrentStudentPlan
-                    ? 'bg-blue-50/70 border-2 border-[#092B63] text-slate-900 shadow-md'
-                    : isFree
-                    ? 'bg-slate-50 border border-slate-200 text-slate-900 hover:border-slate-300'
-                    : 'bg-white border border-slate-200 text-slate-900 hover:border-blue-300 hover:shadow-md'
-                }`}
+                initial={{ opacity: 0, x: pkgIdx < 2 ? -26 : 26 }}
+                whileInView={{ opacity: 1, x: 0 }}
+                viewport={{ once: true, amount: 0.05 }}
+                transition={{
+                  duration: 0.3,
+                  delay: (pkgIdx % 2) * 0.04,
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                className="flex flex-col"
               >
-                {isPremium && <SantaHoldingPremiumPresenter phase={packagesSeason} />}
+                <div
+                  onMouseMove={handlePkgPointerMove}
+                  style={{ '--pkg-glow': pkgGlow } as React.CSSProperties}
+                  className={`relative h-full rounded-2xl p-4 sm:p-6 flex flex-col justify-between pkg-card-interactive ${
+                    pkg.isPopular && packagesSeason === 'normal' ? 'mt-3 md:mt-0' : ''
+                  } ${
+                    isPremium
+                      ? `overflow-hidden bg-[#092B63] bg-gradient-to-b from-[#092B63] to-[#0A1E3F] hover:from-[#0e3980] hover:to-[#0d2754] text-white shadow-xl ring-2 ${
+                          isRecommendedUpgrade ? 'ring-amber-400 hover:ring-amber-300' : 'ring-[#C51D3A] hover:ring-amber-300'
+                        } ring-offset-2 hover:shadow-[0_24px_44px_-12px_rgba(245,158,11,0.38)] lg:scale-[1.02]`
+                      : isCurrentStudentPlan
+                      ? 'bg-blue-50/85 hover:bg-blue-100/80 border-2 border-[#092B63] text-slate-900 shadow-md hover:shadow-xl'
+                      : isFree
+                      ? 'bg-slate-50 hover:bg-slate-100/95 border border-slate-200 text-slate-900 hover:border-slate-400 hover:shadow-xl'
+                      : isGold
+                      ? 'bg-white hover:bg-amber-50/90 border border-slate-200 text-slate-900 hover:border-amber-400 hover:shadow-[0_20px_38px_-12px_rgba(217,119,6,0.26)]'
+                      : 'bg-white hover:bg-sky-50/90 border border-slate-200 text-slate-900 hover:border-blue-400 hover:shadow-[0_20px_38px_-12px_rgba(37,99,235,0.28)]'
+                  }`}
+                >
+                  {isPremium && <SantaHoldingPremiumPresenter phase={packagesSeason} />}
 
                 {/* Popular / Current Ribbon */}
                 {isCurrentStudentPlan ? (
@@ -641,13 +700,20 @@ export const PackagesSection: React.FC = () => {
                       : `${pkg.name} ලබාගන්න →`}
                   </button>
                 )}
-              </div>
+                </div>
+              </motion.div>
             );
           })}
         </div>
 
         {/* Dedicated Separate Paid Add-on: Platform Video Course */}
-        <div className="mt-10 rounded-3xl bg-[#092B63] bg-linear-to-r from-[#092B63] via-[#0f387d] to-[#0A1E3F] text-white p-4 sm:p-8 shadow-xl border border-blue-900/60">
+        <motion.div
+          initial={{ opacity: 0, x: -24 }}
+          whileInView={{ opacity: 1, x: 0 }}
+          viewport={{ once: true, amount: 0.05 }}
+          transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+          className="mt-10 rounded-3xl bg-[#092B63] bg-linear-to-r from-[#092B63] via-[#0f387d] to-[#0A1E3F] text-white p-4 sm:p-8 shadow-xl border border-blue-900/60"
+        >
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="space-y-3 flex-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
@@ -728,12 +794,18 @@ export const PackagesSection: React.FC = () => {
               </button>
             </div>
           </div>
-        </div>
+        </motion.div>
 
         {/* Expert Teachers & Lecturer Video Courses Showcase */}
         {publishedTeachers.length > 0 && (
           <div id="teachers" className="mt-14 pt-12 border-t border-slate-200/80">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+            <motion.div
+              initial={{ opacity: 0, x: -24 }}
+              whileInView={{ opacity: 1, x: 0 }}
+              viewport={{ once: true, amount: 0.05 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8"
+            >
               <div className="space-y-1.5">
                 <div
                   className={`text-xs font-black uppercase tracking-wider inline-flex items-center gap-1.5 ${
@@ -767,10 +839,10 @@ export const PackagesSection: React.FC = () => {
                   </span>
                 </button>
               )}
-            </div>
+            </motion.div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {publishedTeachers.map((teacher) => {
+              {publishedTeachers.map((teacher, tIdx) => {
                 const tCourses = coursesByLecturer.get(teacher.id) || [];
                 const totalLessons = tCourses.reduce((acc, c) => acc + (c.lessons?.length || 0), 0);
                 const photo = getSafeMediaImageUrl(teacher.photoUrl);
@@ -779,63 +851,79 @@ export const PackagesSection: React.FC = () => {
                   return p > 0 && (min === 0 || p < min) ? p : min;
                 }, 0);
 
+                const colPos = tIdx % 3;
+                const slideInitial =
+                  colPos === 0 ? { opacity: 0, x: -24 } : colPos === 2 ? { opacity: 0, x: 24 } : { opacity: 0, y: 16 };
+
                 return (
-                  <button
+                  <motion.div
                     key={teacher.id}
-                    type="button"
-                    onClick={() => handleOpenTeacher(teacher)}
-                    className={`group text-left rounded-2xl border p-5 flex flex-col justify-between gap-4 checkout-card-interactive cursor-pointer ${
-                      isSeasonal
-                        ? 'bg-white text-slate-900 border-white/20 shadow-lg'
-                        : 'bg-white text-slate-900 border-slate-200 hover:border-[#092B63] hover:shadow-lg'
-                    }`}
+                    initial={slideInitial}
+                    whileInView={{ opacity: 1, x: 0, y: 0 }}
+                    viewport={{ once: true, amount: 0.05 }}
+                    transition={{
+                      duration: 0.28,
+                      delay: colPos * 0.035,
+                      ease: [0.22, 1, 0.36, 1],
+                    }}
+                    className="flex flex-col"
                   >
-                    <div className="flex items-start gap-4">
-                      {photo ? (
-                        <img
-                          src={photo}
-                          alt={teacher.fullName}
-                          className="w-16 h-16 rounded-2xl object-cover border border-slate-200 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-16 h-16 rounded-2xl bg-[#092B63] text-white font-black text-lg flex items-center justify-center shrink-0">
-                          {getNameInitials(teacher.fullName)}
-                        </div>
-                      )}
-
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="text-[11px] font-extrabold text-emerald-700 uppercase tracking-wide">
-                          {teacher.batchYear ? `Batch ${teacher.batchYear}` : 'Verified Lecturer'}
-                        </div>
-                        <h4 className="text-base font-black text-slate-900 truncate group-hover:text-[#092B63] transition-colors">
-                          {teacher.fullName}
-                        </h4>
-                        <p className="text-xs text-slate-600 line-clamp-2">
-                          {teacher.subject || teacher.qualification || teacher.bio || 'EPS-TOPIK Korean Instructor'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs">
-                      <div className="text-slate-600 font-semibold tabular-nums">
-                        <span>{tCourses.length} Courses</span>
-                        <span className="mx-1.5 text-slate-300">·</span>
-                        <span>{totalLessons} Lessons</span>
-                        {startingPrice > 0 && (
-                          <>
-                            <span className="mx-1.5 text-slate-300">·</span>
-                            <span className="font-black text-[#092B63]">
-                              From {formatLkrCurrency(startingPrice)}
-                            </span>
-                          </>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenTeacher(teacher)}
+                      className={`group h-full w-full text-left rounded-2xl border p-5 flex flex-col justify-between gap-4 checkout-card-interactive cursor-pointer ${
+                        isSeasonal
+                          ? 'bg-white text-slate-900 border-white/20 shadow-lg'
+                          : 'bg-white text-slate-900 border-slate-200 hover:border-[#092B63] hover:shadow-lg'
+                      }`}
+                    >
+                      <div className="flex items-start gap-4">
+                        {photo ? (
+                          <img
+                            src={photo}
+                            alt={teacher.fullName}
+                            className="w-16 h-16 rounded-2xl object-cover border border-slate-200 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-16 h-16 rounded-2xl bg-[#092B63] text-white font-black text-lg flex items-center justify-center shrink-0">
+                            {getNameInitials(teacher.fullName)}
+                          </div>
                         )}
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-[11px] font-extrabold text-emerald-700 uppercase tracking-wide">
+                            {teacher.batchYear ? `Batch ${teacher.batchYear}` : 'Verified Lecturer'}
+                          </div>
+                          <h4 className="text-base font-black text-slate-900 truncate group-hover:text-[#092B63] transition-colors">
+                            {teacher.fullName}
+                          </h4>
+                          <p className="text-xs text-slate-600 line-clamp-2">
+                            {teacher.subject || teacher.qualification || teacher.bio || 'EPS-TOPIK Korean Instructor'}
+                          </p>
+                        </div>
                       </div>
-                      <span className="inline-flex items-center gap-1 font-black text-[#092B63] group-hover:translate-x-0.5 transition-transform whitespace-nowrap">
-                        <span>Explore</span>
-                        <ChevronRight className="w-4 h-4" />
-                      </span>
-                    </div>
-                  </button>
+
+                      <div className="flex items-center justify-between pt-3 border-t border-slate-100 text-xs">
+                        <div className="text-slate-600 font-semibold tabular-nums">
+                          <span>{tCourses.length} Courses</span>
+                          <span className="mx-1.5 text-slate-300">·</span>
+                          <span>{totalLessons} Lessons</span>
+                          {startingPrice > 0 && (
+                            <>
+                              <span className="mx-1.5 text-slate-300">·</span>
+                              <span className="font-black text-[#092B63]">
+                                From {formatLkrCurrency(startingPrice)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <span className="inline-flex items-center gap-1 font-black text-[#092B63] group-hover:translate-x-0.5 transition-transform whitespace-nowrap">
+                          <span>Explore</span>
+                          <ChevronRight className="w-4 h-4" />
+                        </span>
+                      </div>
+                    </button>
+                  </motion.div>
                 );
               })}
             </div>
@@ -843,7 +931,11 @@ export const PackagesSection: React.FC = () => {
         )}
 
         {/* Payment Note */}
-        <div
+        <motion.div
+          initial={{ opacity: 0, y: 12 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 0.05 }}
+          transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
           className={`mt-10 rounded-xl p-5 text-center max-w-3xl mx-auto text-xs space-y-1 border ${
             isSeasonal
               ? 'bg-white/10 border-white/15 text-blue-100'
@@ -869,7 +961,7 @@ export const PackagesSection: React.FC = () => {
               .filter(Boolean)
               .join(' හෝ ') + '.'}
           </p>
-        </div>
+        </motion.div>
       </div>
 
       {/* Interactive Teacher Course & Lesson Explorer Modal */}

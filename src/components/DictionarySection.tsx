@@ -209,6 +209,7 @@ export const DictionarySection: React.FC = () => {
     setActiveModal,
     setSelectedCheckoutPackage,
     setNotification,
+    ensureDictionaryLoaded,
   } = useApp();
 
   const isGuestUser = !currentUser || currentUser.role === 'guest';
@@ -228,6 +229,10 @@ export const DictionarySection: React.FC = () => {
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const lastCountedQueryRef = useRef<string>('');
+
+  useEffect(() => {
+    void ensureDictionaryLoaded();
+  }, [ensureDictionaryLoaded]);
   const abortControllerRef = useRef<AbortController | null>(null);
   const inFlightLookupRef = useRef<{
     normalized: string;

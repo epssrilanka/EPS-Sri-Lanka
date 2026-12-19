@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import { useApp } from '../context/AppContext';
 import {
   BookOpen,
@@ -12,7 +13,7 @@ import {
 } from 'lucide-react';
 
 export const FeaturesSection: React.FC = () => {
-  const { setActiveView, setSelectedCheckoutPackage, setActiveModal } = useApp();
+  const { setActiveView } = useApp();
 
   const features = [
     {
@@ -109,30 +110,60 @@ export const FeaturesSection: React.FC = () => {
   ];
 
   return (
-    <section className="py-20 bg-slate-50/70 border-b border-slate-200/80" id="features">
+    <section className="py-20 bg-slate-50/70 border-b border-slate-200/80 overflow-x-clip" id="features">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        
         {/* Section Header */}
         <div className="text-center max-w-3xl mx-auto mb-10 sm:mb-14 space-y-3">
-          <div className="text-xs font-black uppercase tracking-widest text-[#C51D3A]">
-            විශේෂාංග සහ පහසුකම්
-          </div>
-          <h2 className="text-2xl sm:text-4xl font-extrabold text-[#092B63] tracking-tight">
-            ඔබේ EPS-TOPIK සාර්ථකත්වයට අවශ්‍ය සියල්ල එකම තැනකින්
-          </h2>
-          <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
+          <motion.div
+            initial={{ opacity: 0, x: -24 }}
+            whileInView={{ opacity: 1, x: 0 }}
+            viewport={{ once: true, amount: 0.05 }}
+            transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+            className="space-y-3"
+          >
+            <div className="text-xs font-black uppercase tracking-widest text-[#C51D3A]">
+              විශේෂාංග සහ පහසුකම්
+            </div>
+            <h2 className="text-2xl sm:text-4xl font-extrabold text-[#092B63] tracking-tight">
+              ඔබේ EPS-TOPIK සාර්ථකත්වයට අවශ්‍ය සියල්ල එකම තැනකින්
+            </h2>
+          </motion.div>
+          <motion.p
+            initial={{ opacity: 0, x: 24 }}
+            whileInView={{ opacity: 1, x: 0 }}
+            viewport={{ once: true, amount: 0.05 }}
+            transition={{ duration: 0.28, delay: 0.03, ease: [0.22, 1, 0.36, 1] }}
+            className="text-slate-600 text-sm sm:text-base leading-relaxed"
+          >
             ශ්‍රී ලාංකික සිසුන්ට කොරියානු භාෂා ප්‍රවීණතා විභාගය පහසුවෙන් සහ ඉහළම ලකුණු සහිතව සමත් වීමට උපකාරී වන ප්‍රමුඛතම මෙවලම්.
-          </p>
+          </motion.p>
         </div>
 
-        {/* Features 3-Column Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {features.map((feat) => {
+        {/* Features 3-Column Grid with Snappy Page-Turn Reveal */}
+        <div
+          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
+          style={{ perspective: '1000px' }}
+        >
+          {features.map((feat, idx) => {
             const Icon = feat.icon;
             return (
-              <div
+              <motion.div
                 key={feat.id}
-                className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-6 flex flex-col justify-between hover:border-blue-300 hover:shadow-md transition-all group"
+                initial={{
+                  opacity: 0,
+                  rotateY: -12,
+                  x: idx % 2 === 0 ? -18 : 18,
+                  scale: 0.97,
+                }}
+                whileInView={{ opacity: 1, rotateY: 0, x: 0, scale: 1 }}
+                viewport={{ once: true, amount: 0.05 }}
+                transition={{
+                  duration: 0.3,
+                  delay: Math.min(idx * 0.03, 0.14),
+                  ease: [0.22, 1, 0.36, 1],
+                }}
+                style={{ transformOrigin: 'left center' }}
+                className="page-turn-card bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-6 flex flex-col justify-between hover:border-blue-300 hover:shadow-lg group"
               >
                 <div>
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
@@ -156,16 +187,15 @@ export const FeaturesSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={feat.action}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#092B63] bg-transparent hover:text-[#164B9B] group-hover:translate-x-1 transition-all py-1 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#092B63] bg-transparent hover:text-[#164B9B] group-hover:translate-x-1 transition-transform py-1 cursor-pointer"
                 >
                   <span>{feat.actionLabel}</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
-              </div>
+              </motion.div>
             );
           })}
         </div>
-
       </div>
     </section>
   );

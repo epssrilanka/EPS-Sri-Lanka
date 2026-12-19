@@ -59,6 +59,7 @@ import {
   Loader2,
   Lock,
   LogIn,
+  Mail,
   Megaphone,
   MessageSquare,
   Package,
@@ -111,6 +112,7 @@ import { AdminLegalPoliciesEditor } from './AdminLegalPoliciesEditor';
 import { PayHereAnalyticsAndControlPanel } from './PayHereAnalyticsAndControlPanel';
 import { AdminPublisherSection } from './AdminPublisherSection';
 import { AdminLecturerSection } from './AdminLecturerSection';
+import { AdminEmailSection } from './AdminEmailSection';
 const PaymentSlipPreviewModal = lazyWithRetry(
   () => import('./PaymentSlipPreviewModal').then((m) => ({ default: m.PaymentSlipPreviewModal })),
   'PaymentSlipPreviewModal'
@@ -133,6 +135,7 @@ export type AdminTab =
   | 'support'
   | 'tickets'
   | 'reviews'
+  | 'email'
   | 'ads'
   | 'legal';
 
@@ -235,6 +238,11 @@ export const AdminPanel: React.FC = () => {
     switchUserRole,
     currentUser,
     supportTickets,
+    ensureQuestionsLoaded,
+    ensureDictionaryLoaded,
+    ensureExamLoaded,
+    ensureAdminSectionLoaded,
+    fetchOrderSlip,
   } = useApp();
 
   // Hierarchical Navigation States
@@ -253,6 +261,55 @@ export const AdminPanel: React.FC = () => {
     },
   });
 
+  // Egress-safe on-demand loading: fetch each admin tab's data only when opened
+  useEffect(() => {
+    if (currentUser?.role !== 'admin') return;
+    if (activeTab === 'orders') {
+      void ensureAdminSectionLoaded('orders');
+    } else if (activeTab === 'payhere_reports') {
+      void ensureAdminSectionLoaded('orders');
+      void ensureAdminSectionLoaded('payhere');
+    } else if (activeTab === 'students') {
+      void ensureAdminSectionLoaded('students');
+    } else if (activeTab === 'tickets') {
+      void ensureAdminSectionLoaded('tickets');
+    } else if (activeTab === 'reviews') {
+      void ensureAdminSectionLoaded('reviews');
+    } else if (activeTab === 'lecturers') {
+      void ensureAdminSectionLoaded('lecturers');
+    } else if (activeTab === 'questions') {
+      void ensureQuestionsLoaded();
+    } else if (activeTab === 'exams') {
+      void ensureQuestionsLoaded();
+    } else if (activeTab === 'dictionary') {
+      void ensureDictionaryLoaded();
+    } else if (activeTab === 'email') {
+      void ensureAdminSectionLoaded('students');
+      void ensureAdminSectionLoaded('lecturers');
+    }
+  }, [
+    activeTab,
+    currentUser?.role,
+    ensureAdminSectionLoaded,
+    ensureQuestionsLoaded,
+    ensureDictionaryLoaded,
+  ]);
+
+  const handleOpenOrderSlip = async (ord: PaymentOrder) => {
+    void markPaymentSlipViewed(ord.id);
+    const rawUrl = ord.slipUrl || '';
+    if (ord.hasInlineSlip || rawUrl.startsWith('inline-slip://')) {
+      const loaded = await fetchOrderSlip(ord.id);
+      if (loaded) {
+        setSelectedSlip(loaded);
+      }
+      return;
+    }
+    if (rawUrl) {
+      setSelectedSlip(rawUrl);
+    }
+  };
+
   const handleSelectMainCategory = (cat: AdminMainCategory) => {
     setMainCategory(cat);
     if (cat === 'finance') {
@@ -264,7 +321,7 @@ export const AdminPanel: React.FC = () => {
         setActiveTab('questions');
       }
     } else if (cat === 'students') {
-      if (!['students', 'support', 'tickets', 'reviews'].includes(activeTab)) {
+      if (!['students', 'support', 'tickets', 'reviews', 'email'].includes(activeTab)) {
         setActiveTab('students');
       }
     } else if (cat === 'marketing') {
@@ -280,7 +337,7 @@ export const AdminPanel: React.FC = () => {
       setMainCategory('finance');
     } else if (['questions', 'exams', 'dictionary', 'resources', 'videos'].includes(tab)) {
       setMainCategory('curriculum');
-    } else if (['students', 'support', 'tickets', 'reviews'].includes(tab)) {
+    } else if (['students', 'support', 'tickets', 'reviews', 'email'].includes(tab)) {
       setMainCategory('students');
     } else if (['ads', 'legal'].includes(tab)) {
       setMainCategory('marketing');
@@ -539,6 +596,13 @@ export const AdminPanel: React.FC = () => {
     setExamQuestionsList(Array.isArray(ex.questions) ? [...ex.questions] : []);
     resetInExamQuestionForm();
     setExamModalOpen(true);
+    if (ex.examMode !== 'omr' && (!Array.isArray(ex.questions) || ex.questions.length === 0)) {
+      void ensureExamLoaded(ex.id).then((full) => {
+        if (full && Array.isArray(full.questions) && full.questions.length > 0) {
+          setExamQuestionsList([...full.questions]);
+        }
+      });
+    }
   };
 
   const handleStartEditExamQuestion = (index: number) => {
@@ -2800,6 +2864,19 @@ export const AdminPanel: React.FC = () => {
                   <Star className="w-4 h-4 text-amber-500" />
                   <span>රේටින් & ඇගයීම් ({reviews.length})</span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectSubTab('email')}
+                  className={`px-3.5 py-2 rounded-xl transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
+                    activeTab === 'email'
+                      ? 'bg-[#092B63] text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  <Mail className="w-4 h-4 text-sky-500" />
+                  <span>ඊමේල් යැවීම (Email Center)</span>
+                </button>
               </>
             )}
 
@@ -3031,8 +3108,7 @@ export const AdminPanel: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => {
-                                void markPaymentSlipViewed(ord.id);
-                                setSelectedSlip(ord.slipUrl!);
+                                void handleOpenOrderSlip(ord);
                               }}
                               className="flex items-center gap-1.5 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 px-3 py-2 rounded-xl border border-blue-200 transition-colors cursor-pointer"
                             >
@@ -3522,8 +3598,7 @@ export const AdminPanel: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            void markPaymentSlipViewed(ord.id);
-                            setSelectedSlip(ord.slipUrl!);
+                            void handleOpenOrderSlip(ord);
                           }}
                           className="flex items-center gap-1 px-2.5 py-1 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
                         >
@@ -3628,8 +3703,7 @@ export const AdminPanel: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => {
-                              void markPaymentSlipViewed(ord.id);
-                              setSelectedSlip(ord.slipUrl!);
+                              void handleOpenOrderSlip(ord);
                             }}
                             className="flex items-center gap-1 px-2.5 py-1 bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
                           >
@@ -4052,7 +4126,7 @@ export const AdminPanel: React.FC = () => {
                         {ex.description && <p className="text-slate-500 text-[11px]">{ex.description}</p>}
                         <div className="text-[11px] text-slate-500 font-semibold">
                           කාලය: {ex.durationMinutes} මිනිත්තු · මුළු ලකුණු: {ex.totalMarks} · ප්‍රශ්න:{' '}
-                          {isOmr ? ex.omrTotalQuestions || 40 : ex.questions.length}
+                          {isOmr ? ex.omrTotalQuestions || 40 : (ex.questionCount || ex.questions.length)}
                         </div>
                       </div>
 
@@ -7648,6 +7722,9 @@ NOTIFY pgrst, 'reload schema';`}
 
         {/* TAB 9: LIVE LEGAL POLICIES EDITOR (TERMS / PRIVACY / REFUND) */}
         {activeTab === 'legal' && <AdminLegalPoliciesEditor />}
+
+        {/* TAB 10: CLOUDFLARE EMAIL CENTER */}
+        {activeTab === 'email' && <AdminEmailSection />}
         </ErrorBoundary>
 
       </div>

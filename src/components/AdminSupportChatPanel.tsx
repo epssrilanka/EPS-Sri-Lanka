@@ -227,8 +227,10 @@ export function useAdminSupportChat(options: {
   useEffect(() => {
     if (!enabled || isConnected) return;
     const poll = setInterval(() => {
-      void fetchAdminBootstrap();
-    }, 3500);
+      if (document.visibilityState === 'visible') {
+        void fetchAdminBootstrap();
+      }
+    }, 12000);
     return () => clearInterval(poll);
   }, [enabled, isConnected, fetchAdminBootstrap]);
 

@@ -93,6 +93,10 @@ export const StudentDashboard: React.FC = () => {
     menuLanguage,
     setMenuLanguage,
     logout,
+    questionsCount,
+    dictionaryCount,
+    ensureMyAttemptsLoaded,
+    ensureMyOrdersLoaded,
   } = useApp();
 
   const isSi = menuLanguage === 'si';
@@ -108,6 +112,14 @@ export const StudentDashboard: React.FC = () => {
   const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [acceptedReviewNotice, setAcceptedReviewNotice] = useState(false);
   const acknowledgedNoticeIdsRef = useRef<Set<string>>(new Set());
+
+  // Lazy-load logged-in student's own exam attempts and orders on dashboard mount
+  useEffect(() => {
+    if (currentUser?.role === 'student') {
+      void ensureMyAttemptsLoaded();
+      void ensureMyOrdersLoaded();
+    }
+  }, [currentUser?.role, currentUser?.id, ensureMyAttemptsLoaded, ensureMyOrdersLoaded]);
 
   // Sync external Header navigation (activeView) with Dashboard Category
   useEffect(() => {
@@ -537,9 +549,9 @@ export const StudentDashboard: React.FC = () => {
       case 'ubt_exam':
         return `${exams.length}`;
       case 'questions':
-        return `${questions.length}`;
+        return `${questionsCount || questions.length}`;
       case 'dictionary':
-        return `${dictionaryWords.length}`;
+        return `${dictionaryCount || dictionaryWords.length}`;
       case 'books':
         return 'PDF';
       case 'videos':
@@ -1332,7 +1344,7 @@ export const StudentDashboard: React.FC = () => {
                           <FileQuestion className="w-5 h-5" />
                         </div>
                         <span className="text-xs font-bold text-emerald-700 tabular-nums">
-                          ප්‍රශ්න {questions.length}+
+                          ප්‍රශ්න {questionsCount || questions.length}+
                         </span>
                       </div>
                       <div>
@@ -1354,7 +1366,7 @@ export const StudentDashboard: React.FC = () => {
                           <Search className="w-5 h-5" />
                         </div>
                         <span className="text-xs font-bold text-amber-700 tabular-nums">
-                          වචන {dictionaryWords.length}+
+                          වචන {dictionaryCount || dictionaryWords.length}+
                         </span>
                       </div>
                       <div>
@@ -2023,7 +2035,7 @@ export const StudentDashboard: React.FC = () => {
                         title: 'දෛනික ඩික්ෂනරි සෙවුම්',
                         metric: packageUsageSummary.dictionary,
                         accentText: 'text-amber-700',
-                        footerExtra: `වචන බැංකුව: ${dictionaryWords.length}+`,
+                        footerExtra: `වචන බැංකුව: ${dictionaryCount || dictionaryWords.length}+`,
                       },
                       {
                         key: 'audio',

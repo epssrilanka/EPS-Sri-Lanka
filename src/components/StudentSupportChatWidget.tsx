@@ -228,8 +228,10 @@ export const StudentSupportChatWidget: React.FC = () => {
   useEffect(() => {
     if (!isEligiblePaidStudent || !currentUser?.id || !isOpen || isConnected) return;
     const poll = setInterval(() => {
-      void fetchStudentSnapshot();
-    }, 3000);
+      if (document.visibilityState === 'visible') {
+        void fetchStudentSnapshot();
+      }
+    }, 10000);
     return () => clearInterval(poll);
   }, [isEligiblePaidStudent, currentUser?.id, isOpen, isConnected, fetchStudentSnapshot]);
 

@@ -95,6 +95,7 @@ export const UBTExamSimulator: React.FC = () => {
     setActiveModal,
     setSelectedCheckoutPackage,
     setNotification,
+    ensureExamLoaded,
   } = useApp();
 
   const paidPackagePrices = packages
@@ -110,6 +111,22 @@ export const UBTExamSimulator: React.FC = () => {
   // Selected Exam
   const exam = exams.find((e) => e.id === activeExamId);
   const isOmrExam = exam?.examMode === 'omr';
+  const [isLoadingExamDetail, setIsLoadingExamDetail] = useState(false);
+
+  useEffect(() => {
+    if (!exam || exam.examMode === 'omr' || exam.questions.length > 0) {
+      setIsLoadingExamDetail(false);
+      return;
+    }
+    let cancelled = false;
+    setIsLoadingExamDetail(true);
+    void ensureExamLoaded(exam.id).finally(() => {
+      if (!cancelled) setIsLoadingExamDetail(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [exam?.id, exam?.examMode, exam?.questions.length, ensureExamLoaded]);
 
   // Exam taking state
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
@@ -762,7 +779,7 @@ export const UBTExamSimulator: React.FC = () => {
     const renderExamCard = (ex: UBTExam, isCompletedSection = false) => {
       const isOmr = ex.examMode === 'omr';
       const allowed = hasExamAccess(ex);
-      const qCount = isOmr ? ex.omrTotalQuestions || 40 : ex.questions.length;
+      const qCount = isOmr ? ex.omrTotalQuestions || 40 : (ex.questionCount || ex.questions.length);
       const attemptInfo = latestAttemptMap.get(ex.id);
 
       return (
@@ -1045,6 +1062,32 @@ export const UBTExamSimulator: React.FC = () => {
         durationSeconds={300}
         onComplete={handleCompleteColorBlindness}
       />
+    );
+  }
+
+  // Wait for lazy-loaded UBT exam questions before rendering the exam workspace
+  if (!isOmrExam && exam.questions.length === 0) {
+    return (
+      <section className="py-20 bg-slate-50 min-h-[60vh] flex items-center justify-center px-4">
+        <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-10 max-w-md w-full text-center space-y-4 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-center mx-auto">
+            <div className="w-6 h-6 border-2 border-[#092B63] border-t-transparent rounded-full animate-spin" />
+          </div>
+          <h3 className="text-lg font-extrabold text-slate-900">
+            {isLoadingExamDetail ? 'විභාග ප්‍රශ්න පූරණය වෙමින් පවතී...' : 'ප්‍රශ්න පත්‍රය සූදානම් කරමින් පවතී...'}
+          </h3>
+          <p className="text-xs text-slate-500">
+            දත්ත ඉතිරි කරගැනීම සඳහා මෙම ප්‍රශ්න පත්‍රය අවශ්‍ය වූ විට පමණක් පූරණය කෙරේ. කරුණාකර තත්පර කිහිපයක් රැඳී සිටින්න.
+          </p>
+          <button
+            type="button"
+            onClick={() => setActiveExamId(null)}
+            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-colors cursor-pointer"
+          >
+            ← ආපසු විභාග ලැයිස්තුවට
+          </button>
+        </div>
+      </section>
     );
   }
 

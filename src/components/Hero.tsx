@@ -32,12 +32,16 @@ export const Hero: React.FC = () => {
       {/* Auto-Scheduled Seasonal Theme: 4K Animated Winter Sky + Flying Santa Photo (through Dec 31) -> New Year 2027 (Jan 1-5) -> Normal */}
       <SeasonalSkyBackdrop phase={heroLoginSeason} variant="hero" />
 
-      {/* Subtle background glow */}
+      {/* Subtle background glow (radial gradient, zero GPU blur filter) */}
       {!isSeasonal && (
-        <>
-          <div className="absolute top-0 right-0 w-[550px] max-w-[90vw] h-[550px] bg-gradient-to-br from-blue-50/70 via-indigo-50/40 to-transparent rounded-full blur-3xl -z-10 pointer-events-none" />
-          <div className="absolute -bottom-10 left-10 w-[400px] max-w-[85vw] h-[400px] bg-gradient-to-tr from-amber-50/60 to-transparent rounded-full blur-3xl -z-10 pointer-events-none" />
-        </>
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 -z-10 pointer-events-none"
+          style={{
+            backgroundImage:
+              'radial-gradient(520px circle at 88% 8%, rgba(219, 234, 254, 0.55), transparent 65%), radial-gradient(380px circle at 12% 95%, rgba(254, 243, 199, 0.5), transparent 65%)',
+          }}
+        />
       )}
 
       <div className="relative z-10 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
@@ -50,7 +54,7 @@ export const Hero: React.FC = () => {
             <div
               className={`inline-flex items-center gap-2 px-3 sm:px-3.5 py-1.5 rounded-full text-[11px] sm:text-xs font-bold shadow-2xs max-w-full border ${
                 isSeasonal
-                  ? 'bg-white/15 border-amber-300/40 text-amber-200 backdrop-blur-xs'
+                  ? 'bg-white/15 border-amber-300/40 text-amber-200'
                   : 'bg-amber-50 border-amber-200/80 text-amber-900'
               }`}
             >
@@ -83,7 +87,7 @@ export const Hero: React.FC = () => {
                   setSelectedCheckoutPackage('premium');
                   setActiveModal('checkout');
                 }}
-                className={`w-full sm:w-auto px-6 py-3.5 rounded-xl text-sm font-black shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 group cursor-pointer ${
+                className={`w-full sm:w-auto px-6 py-3.5 rounded-xl text-sm font-black shadow-md hover:shadow-lg transition-colors flex items-center justify-center gap-2 group cursor-pointer ${
                   isSeasonal
                     ? 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                     : 'bg-[#092B63] hover:bg-[#164B9B] text-white'
@@ -96,9 +100,9 @@ export const Hero: React.FC = () => {
               <button
                 type="button"
                 onClick={handleStartFreeExam}
-                className={`w-full sm:w-auto px-6 py-3.5 rounded-xl text-sm font-bold border transition-all flex items-center justify-center gap-2 cursor-pointer ${
+                className={`w-full sm:w-auto px-6 py-3.5 rounded-xl text-sm font-bold border transition-colors flex items-center justify-center gap-2 cursor-pointer ${
                   isSeasonal
-                    ? 'bg-white/15 hover:bg-white/25 text-white border-white/30 backdrop-blur-xs'
+                    ? 'bg-white/15 hover:bg-white/25 text-white border-white/30'
                     : 'bg-white text-[#092B63] border-slate-300 hover:border-[#092B63] hover:bg-slate-50'
                 }`}
               >

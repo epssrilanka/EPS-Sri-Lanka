@@ -61,6 +61,7 @@ export const LecturerPortalPage: React.FC = () => {
     markLecturerNotificationsRead,
     legalPolicies,
     refreshData,
+    ensureAdminSectionLoaded,
   } = useApp();
 
   const [authTab, setAuthTab] = useState<'login' | 'register'>(() =>
@@ -105,6 +106,12 @@ export const LecturerPortalPage: React.FC = () => {
       setAuthTab('login');
     }
   }, [activeView]);
+
+  useEffect(() => {
+    if (isLecturerLoggedIn) {
+      void ensureAdminSectionLoaded('lecturers');
+    }
+  }, [isLecturerLoggedIn, loggedInLecturerId, ensureAdminSectionLoaded]);
 
   const dashboard = useMemo(
     () => (isLecturerLoggedIn ? fetchLecturerDashboard() : null),

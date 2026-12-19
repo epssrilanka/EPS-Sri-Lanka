@@ -1592,6 +1592,11 @@ async function createApp() {
     GATEWAY_SESSION_SECRET: process.env.GATEWAY_SESSION_SECRET || runtimeFallbackGwSecret || undefined,
     ADMIN_PAYMENT_SECRET: process.env.ADMIN_PAYMENT_SECRET,
     PAYHERE_MERCHANT_SECRET: process.env.PAYHERE_MERCHANT_SECRET,
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_EMAIL_API_TOKEN: process.env.CLOUDFLARE_EMAIL_API_TOKEN,
+    CLOUDFLARE_EMAIL_FROM: process.env.CLOUDFLARE_EMAIL_FROM,
+    CLOUDFLARE_EMAIL_FROM_NAME: process.env.CLOUDFLARE_EMAIL_FROM_NAME,
+    CLOUDFLARE_EMAIL_REPLY_TO: process.env.CLOUDFLARE_EMAIL_REPLY_TO,
   });
 
   app.get('/api/bootstrap', async (req, res) => {
@@ -3376,7 +3381,7 @@ async function createApp() {
       }
     }, 1200);
 
-    // Server-side 3-day payment slip auto-deletion sweep (boot + every 5 minutes)
+    // Server-side 3-day payment slip auto-deletion sweep (boot + every 30 minutes; omits slip_url from scan to save egress)
     const sweepExpiredPaymentSlips = async () => {
       try {
         const { sbUrl, sbKey } = getSupabaseConfig(buildGatewayEnv());
@@ -3387,14 +3392,13 @@ async function createApp() {
           'Content-Type': 'application/json',
         };
         const res = await fetch(
-          `${sbUrl}/rest/v1/payment_orders?select=id,status,slip_url,slip_storage_path,reviewed_at,approved_at,slip_delete_at&slip_url=not.is.null`,
+          `${sbUrl}/rest/v1/payment_orders?select=id,status,slip_storage_path,reviewed_at,approved_at,slip_delete_at&slip_url=not.is.null`,
           { headers }
         );
         if (!res.ok) return;
         const rows = (await res.json()) as Array<{
           id: string;
           status?: string | null;
-          slip_url?: string | null;
           slip_storage_path?: string | null;
           reviewed_at?: string | null;
           approved_at?: string | null;
@@ -3403,7 +3407,6 @@ async function createApp() {
         const nowMs = Date.now();
         const THREE_DAYS_MS = 3 * 86400000;
         const expired = rows.filter((row) => {
-          if (!row.slip_url) return false;
           const delMs = row.slip_delete_at ? new Date(row.slip_delete_at).getTime() : NaN;
           if (!Number.isNaN(delMs) && delMs <= nowMs) return true;
           const revMs = row.reviewed_at ? new Date(row.reviewed_at).getTime() : NaN;
@@ -3422,19 +3425,34 @@ async function createApp() {
 
         if (expired.length === 0) return;
 
-        const storagePaths = Array.from(
-          new Set(
-            expired
-              .map((row) => {
-                if (row.slip_storage_path) return row.slip_storage_path;
-                const match = (row.slip_url || '').match(
-                  /\/storage\/v1\/object\/public\/payment-slips\/(.+)$/
-                );
-                return match?.[1] ? decodeURIComponent(match[1].split('?')[0]) : null;
-              })
-              .filter((p): p is string => Boolean(p))
-          )
-        );
+        const storagePathSet = new Set<string>();
+        const missingPathIds: string[] = [];
+        for (const row of expired) {
+          if (row.slip_storage_path) {
+            storagePathSet.add(row.slip_storage_path);
+          } else {
+            missingPathIds.push(row.id);
+          }
+        }
+        if (missingPathIds.length > 0) {
+          const idList = missingPathIds.map((id) => encodeURIComponent(id)).join(',');
+          const slipRes = await fetch(
+            `${sbUrl}/rest/v1/payment_orders?select=id,slip_url&id=in.(${idList})`,
+            { headers }
+          ).catch(() => null);
+          if (slipRes?.ok) {
+            const slipRows = (await slipRes.json()) as Array<{ id: string; slip_url?: string | null }>;
+            for (const sr of slipRows) {
+              const match = (sr.slip_url || '').match(
+                /\/storage\/v1\/object\/public\/payment-slips\/(.+)$/
+              );
+              if (match?.[1]) {
+                storagePathSet.add(decodeURIComponent(match[1].split('?')[0]));
+              }
+            }
+          }
+        }
+        const storagePaths = Array.from(storagePathSet);
         if (storagePaths.length > 0) {
           await fetch(`${sbUrl}/storage/v1/object/payment-slips`, {
             method: 'DELETE',
@@ -3456,10 +3474,10 @@ async function createApp() {
 
     setTimeout(() => {
       void sweepExpiredPaymentSlips();
-    }, 2500);
+    }, 10000);
     setInterval(() => {
       void sweepExpiredPaymentSlips();
-    }, 5 * 60 * 1000);
+    }, 30 * 60 * 1000);
   });
 }
 

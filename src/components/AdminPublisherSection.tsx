@@ -274,8 +274,10 @@ export const AdminPublisherSection: React.FC = () => {
     };
     void refreshChatUnread();
     const timer = window.setInterval(() => {
-      void refreshChatUnread();
-    }, 15000);
+      if (document.visibilityState === 'visible') {
+        void refreshChatUnread();
+      }
+    }, 45000);
     const onFocus = () => {
       void refreshChatUnread();
     };

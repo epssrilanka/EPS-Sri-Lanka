@@ -1,4 +1,5 @@
 import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import {
   PackageTier,
@@ -797,83 +798,129 @@ export const FreeResourcesSection: React.FC = () => {
   }
 
   return (
-    <section className="py-16 bg-white border-b border-slate-200" id="resources">
+    <section className="py-16 bg-white border-b border-slate-200 overflow-x-clip" id="resources">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
         <div>
           <div className="text-center max-w-3xl mx-auto mb-8 space-y-2">
-            <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-lg border border-blue-200">
+            <motion.div
+              initial={{ opacity: 0, x: -24 }}
+              whileInView={{ opacity: 1, x: 0 }}
+              viewport={{ once: true, amount: 0.05 }}
+              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-widest text-[#092B63] bg-blue-50 px-3 py-1 rounded-lg border border-blue-200"
+            >
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
               <span>
                 {isStudentView
                   ? `${studentTier.toUpperCase()} පැකේජ අධ්‍යයන සම්පත්`
                   : 'සියලුම EPS-TOPIK පොත් සහ ශබ්ද පට'}
               </span>
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-extrabold text-[#092B63]">
+            </motion.div>
+            <motion.h2
+              initial={{ opacity: 0, x: 24 }}
+              whileInView={{ opacity: 1, x: 0 }}
+              viewport={{ once: true, amount: 0.05 }}
+              transition={{ duration: 0.28, delay: 0.03, ease: [0.22, 1, 0.36, 1] }}
+              className="text-2xl sm:text-3xl font-extrabold text-[#092B63]"
+            >
               EPS-TOPIK PDF පොත් සහ අදාළ ශබ්ද පට (Books & Audio)
-            </h2>
-            <p className="text-slate-600 text-sm">
+            </motion.h2>
+            <motion.p
+              initial={{ opacity: 0, y: 10 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 0.05 }}
+              transition={{ duration: 0.26, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+              className="text-slate-600 text-sm"
+            >
               {isHomepagePreview
                 ? 'ප්‍රධාන EPS-TOPIK පොත් වර්ග 3 ක් පහතින් දැක්වේ. සියලුම PDF පොත්, ශ්‍රව්‍ය ගොනු සහ පාඩම් බැලීමට See More ක්ලික් කරන්න.'
                 : 'සියලුම පෙළපොත්, ව්‍යාකරණ, ප්‍රශ්න පත්‍ර සහ ශ්‍රවණ ගොනු කාණ්ඩ අනුව පහතින් සොයාගෙන කියවීමට සහ සවන් දීමට හැකිය.'}
               {!canDownloadPdfBooks &&
                 ' (PDF බාගත කිරීමට Silver, Gold හෝ Premium පැකේජයක්ද, ශබ්ද පට බාගත කිරීමට Premium පැකේජයක්ද අවශ්‍ය වේ.)'}
-            </p>
+            </motion.p>
           </div>
 
           {isHomepagePreview ? (
-            /* HOMEPAGE COMPACT VIEW: 3 Main Book Categories with Thumbnails + See More Button */
+            /* HOMEPAGE COMPACT VIEW: 3 Main Book Categories Emerging Like Opening Book Pages + See More Button */
             <div className="max-w-6xl mx-auto space-y-8">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {homepageFeaturedCategories.map((catItem) => (
-                  <button
-                    key={catItem.category}
-                    type="button"
-                    onClick={() => handleOpenBooksLibrary(catItem.category)}
-                    className="text-left bg-white rounded-2xl border border-slate-200 hover:border-[#092B63]/40 shadow-sm hover:shadow-lg transition-all p-4 sm:p-5 flex flex-col justify-between gap-4 group cursor-pointer"
-                  >
-                    <div className="space-y-4">
-                      {renderCategoryThumbnail(catItem.variant)}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-6" style={{ perspective: '1000px' }}>
+                {homepageFeaturedCategories.map((catItem, catIdx) => {
+                  const bookInitial =
+                    catIdx === 0
+                      ? { opacity: 0, rotateY: 16, x: 24, scale: 0.95 }
+                      : catIdx === 1
+                      ? { opacity: 0, y: 18, scale: 0.94 }
+                      : { opacity: 0, rotateY: -16, x: -24, scale: 0.95 };
 
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#092B63]">
-                          <span className="uppercase tracking-wider">{catItem.englishSubtitle}</span>
-                          <span className="tabular-nums text-slate-600">
-                            PDF {catItem.items.length}ක්
-                            {catItem.audioCount > 0 ? ` · Audio ${catItem.audioCount}` : ''}
-                          </span>
-                        </div>
-                        <h3 className="text-base sm:text-lg font-black text-slate-900 group-hover:text-[#092B63] transition-colors leading-snug">
-                          {catItem.sinhalaTitle}
-                        </h3>
-                        <p className="text-xs text-slate-600 leading-relaxed">
-                          {catItem.description}
-                        </p>
-                      </div>
+                  return (
+                    <motion.div
+                      key={catItem.category}
+                      initial={bookInitial}
+                      whileInView={{ opacity: 1, rotateY: 0, x: 0, y: 0, scale: 1 }}
+                      viewport={{ once: true, amount: 0.05 }}
+                      transition={{
+                        duration: 0.34,
+                        delay: catIdx * 0.045,
+                        ease: [0.22, 1, 0.36, 1],
+                      }}
+                      style={{ transformOrigin: catIdx === 0 ? 'right center' : catIdx === 2 ? 'left center' : 'center bottom' }}
+                      className="flex flex-col"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleOpenBooksLibrary(catItem.category)}
+                        className="w-full h-full text-left bg-white rounded-2xl border border-slate-200 hover:border-[#092B63]/45 p-4 sm:p-5 flex flex-col justify-between gap-4 group cursor-pointer book-spread-card"
+                      >
+                        <div className="space-y-4">
+                          {renderCategoryThumbnail(catItem.variant)}
 
-                      {/* Sample included book titles */}
-                      <div className="pt-2 border-t border-slate-100 space-y-1.5">
-                        {catItem.items.slice(0, 2).map((book) => (
-                          <div
-                            key={book.id}
-                            className="flex items-center gap-2 text-xs font-semibold text-slate-700 truncate"
-                          >
-                            <BookOpen className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
-                            <span className="truncate">{book.title}</span>
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#092B63]">
+                              <span className="uppercase tracking-wider">{catItem.englishSubtitle}</span>
+                              <span className="tabular-nums text-slate-600">
+                                PDF {catItem.items.length}ක්
+                                {catItem.audioCount > 0 ? ` · Audio ${catItem.audioCount}` : ''}
+                              </span>
+                            </div>
+                            <h3 className="text-base sm:text-lg font-black text-slate-900 group-hover:text-[#092B63] transition-colors leading-snug">
+                              {catItem.sinhalaTitle}
+                            </h3>
+                            <p className="text-xs text-slate-600 leading-relaxed">
+                              {catItem.description}
+                            </p>
                           </div>
-                        ))}
-                      </div>
-                    </div>
 
-                    <div className="pt-2 flex items-center justify-between text-xs font-extrabold text-[#092B63] group-hover:text-[#164B9B]">
-                      <span>මෙම කාණ්ඩයේ පොත් බලන්න</span>
-                      <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
-                    </div>
-                  </button>
-                ))}
+                          {/* Sample included book titles */}
+                          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                            {catItem.items.slice(0, 2).map((book) => (
+                              <div
+                                key={book.id}
+                                className="flex items-center gap-2 text-xs font-semibold text-slate-700 truncate"
+                              >
+                                <BookOpen className="w-3.5 h-3.5 text-[#092B63] shrink-0" />
+                                <span className="truncate">{book.title}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="pt-2 flex items-center justify-between text-xs font-extrabold text-[#092B63] group-hover:text-[#164B9B]">
+                          <span>මෙම කාණ්ඩයේ පොත් බලන්න</span>
+                          <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+                        </div>
+                      </button>
+                    </motion.div>
+                  );
+                })}
               </div>
 
-              <div className="flex justify-center">
+              <motion.div
+                initial={{ opacity: 0, y: 12 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.05 }}
+                transition={{ duration: 0.26, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+                className="flex justify-center"
+              >
                 <button
                   type="button"
                   onClick={() => handleOpenBooksLibrary('ALL')}
@@ -885,7 +932,7 @@ export const FreeResourcesSection: React.FC = () => {
                   </span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
-              </div>
+              </motion.div>
             </div>
           ) : (
             <>

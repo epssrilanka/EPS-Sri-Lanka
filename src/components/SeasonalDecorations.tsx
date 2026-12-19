@@ -346,7 +346,7 @@ export const GlobalPageSnowfallCanvas: React.FC<{ phase: SeasonalThemePhase }> =
       gctx.fill();
     });
 
-    const flakeCount = width < 640 ? 38 : width < 1024 ? 56 : 78;
+    const flakeCount = width < 640 ? 22 : width < 1024 ? 32 : 44;
     interface Flake {
       x: number;
       y: number;
@@ -359,21 +359,28 @@ export const GlobalPageSnowfallCanvas: React.FC<{ phase: SeasonalThemePhase }> =
       blurEdge: boolean;
     }
 
+    const sharpSprite = createOffscreenSprite(10, (gctx, half) => {
+      gctx.fillStyle = '#ffffff';
+      gctx.beginPath();
+      gctx.arc(half, half, half * 0.75, 0, Math.PI * 2);
+      gctx.fill();
+    });
+
     const flakes: Flake[] = Array.from({ length: flakeCount }, (_, idx) => {
       const layer = idx % 3;
       const r =
         layer === 0
-          ? 1.1 + Math.random() * 1.0
+          ? 1.2 + Math.random() * 0.9
           : layer === 1
-          ? 2.0 + Math.random() * 1.4
-          : 3.4 + Math.random() * 2.2;
+          ? 2.0 + Math.random() * 1.2
+          : 3.2 + Math.random() * 1.8;
       return {
         x: Math.random() * width,
         y: Math.random() * height,
         r,
         speedY: layer === 0 ? 0.65 + Math.random() * 0.55 : layer === 1 ? 1.15 + Math.random() * 0.85 : 1.55 + Math.random() * 0.95,
         driftPhase: Math.random() * Math.PI * 2,
-        driftAmp: layer === 0 ? 0.25 : layer === 1 ? 0.55 : 0.8,
+        driftAmp: layer === 0 ? 0.25 : layer === 1 ? 0.5 : 0.75,
         driftFreq: 0.008 + Math.random() * 0.012,
         alpha: layer === 0 ? 0.45 + Math.random() * 0.25 : layer === 1 ? 0.72 + Math.random() * 0.2 : 0.68 + Math.random() * 0.22,
         blurEdge: layer === 2,
@@ -382,7 +389,7 @@ export const GlobalPageSnowfallCanvas: React.FC<{ phase: SeasonalThemePhase }> =
 
     const drawFrame = (t: number, dtScale: number) => {
       ctx.clearRect(0, 0, width, height);
-      const windGust = Math.sin(t * 0.00035) * 0.35;
+      const windGust = Math.sin(t * 0.00035) * 0.32;
 
       for (const f of flakes) {
         if (!prefersReduced) {
@@ -396,17 +403,9 @@ export const GlobalPageSnowfallCanvas: React.FC<{ phase: SeasonalThemePhase }> =
           if (f.x < -12) f.x = width + 10;
         }
 
-        if (f.blurEdge) {
-          ctx.globalAlpha = f.alpha;
-          const d = f.r * 2;
-          ctx.drawImage(softSprite, f.x - f.r, f.y - f.r, d, d);
-        } else {
-          ctx.globalAlpha = f.alpha;
-          ctx.fillStyle = '#ffffff';
-          ctx.beginPath();
-          ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
-          ctx.fill();
-        }
+        ctx.globalAlpha = f.alpha;
+        const d = f.r * 2;
+        ctx.drawImage(f.blurEdge ? softSprite : sharpSprite, f.x - f.r, f.y - f.r, d, d);
       }
       ctx.globalAlpha = 1;
     };
@@ -414,24 +413,43 @@ export const GlobalPageSnowfallCanvas: React.FC<{ phase: SeasonalThemePhase }> =
     let rafId = 0;
     let lastTick = performance.now();
 
-    if (prefersReduced) {
-      drawFrame(0, 0);
-    } else {
+    const startLoop = () => {
+      if (prefersReduced || rafId) return;
+      lastTick = performance.now();
       const loop = (now: number) => {
-        if (!document.hidden && now - lastTick >= 28) {
+        if (document.hidden) {
+          rafId = 0;
+          return;
+        }
+        if (now - lastTick >= 42) {
           const dtScale = Math.min(2.2, (now - lastTick) / 16.67);
           lastTick = now;
           drawFrame(now, dtScale);
         }
         rafId = requestAnimationFrame(loop);
       };
-      drawFrame(lastTick, 0);
       rafId = requestAnimationFrame(loop);
+    };
+
+    const onVisibility = () => {
+      if (document.hidden && rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      } else if (!document.hidden && !prefersReduced) {
+        startLoop();
+      }
+    };
+
+    drawFrame(lastTick, 0);
+    if (!prefersReduced && !document.hidden) {
+      startLoop();
     }
 
+    document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('resize', resize, { passive: true });
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('resize', resize);
     };
   }, [phase]);
@@ -448,7 +466,7 @@ export const GlobalPageSnowfallCanvas: React.FC<{ phase: SeasonalThemePhase }> =
 };
 
 /**
- * Instant-Rendering Animated Winter Sky Backdrop with offscreen sprite caching and viewport gating.
+ * Instant-Rendering Animated Winter Sky Backdrop with offscreen base caching and true viewport pause.
  */
 export const WinterVideoCanvasBackdrop: React.FC<{
   phase: SeasonalThemePhase;
@@ -470,12 +488,69 @@ export const WinterVideoCanvasBackdrop: React.FC<{
     let w = canvas.parentElement?.clientWidth || 1280;
     let h = canvas.parentElement?.clientHeight || 620;
 
+    // Cache static sky gradient + horizon hill on an offscreen canvas so each frame skips gradient allocations
+    const baseCanvas = document.createElement('canvas');
+    const buildStaticSky = () => {
+      baseCanvas.width = w;
+      baseCanvas.height = h;
+      const bctx = baseCanvas.getContext('2d');
+      if (!bctx) return;
+      const bgGrad = bctx.createLinearGradient(0, 0, 0, h);
+      if (phase === 'christmas') {
+        bgGrad.addColorStop(0, '#04122B');
+        bgGrad.addColorStop(0.5, '#09275B');
+        bgGrad.addColorStop(1, '#0E397D');
+      } else {
+        bgGrad.addColorStop(0, '#071B44');
+        bgGrad.addColorStop(0.55, '#0D2E6E');
+        bgGrad.addColorStop(1, '#1E1B4B');
+      }
+      bctx.fillStyle = bgGrad;
+      bctx.fillRect(0, 0, w, h);
+
+      const auroraGrad = bctx.createLinearGradient(0, 0, w, h * 0.45);
+      if (phase === 'christmas') {
+        auroraGrad.addColorStop(0, 'rgba(16, 185, 129, 0.08)');
+        auroraGrad.addColorStop(0.5, 'rgba(56, 189, 248, 0.16)');
+        auroraGrad.addColorStop(1, 'rgba(251, 191, 36, 0.10)');
+      } else {
+        auroraGrad.addColorStop(0, 'rgba(251, 191, 36, 0.14)');
+        auroraGrad.addColorStop(0.5, 'rgba(244, 63, 94, 0.14)');
+        auroraGrad.addColorStop(1, 'rgba(59, 130, 246, 0.18)');
+      }
+      bctx.fillStyle = auroraGrad;
+      bctx.beginPath();
+      bctx.moveTo(0, h * 0.28);
+      for (let x = 0; x <= w; x += 96) {
+        const waveY = h * 0.24 + Math.sin(x * 0.004) * 26;
+        bctx.lineTo(x, waveY);
+      }
+      bctx.lineTo(w, 0);
+      bctx.lineTo(0, 0);
+      bctx.closePath();
+      bctx.fill();
+
+      if (variant !== 'packages') {
+        bctx.fillStyle = 'rgba(241, 245, 249, 0.14)';
+        bctx.beginPath();
+        bctx.moveTo(0, h);
+        for (let x = 0; x <= w; x += 96) {
+          const hill = h - 22 - Math.sin(x * 0.0045) * 14;
+          bctx.lineTo(x, hill);
+        }
+        bctx.lineTo(w, h);
+        bctx.closePath();
+        bctx.fill();
+      }
+    };
+
     const resize = () => {
       if (!canvas.parentElement) return;
       w = canvas.parentElement.clientWidth || 1280;
       h = canvas.parentElement.clientHeight || 620;
       canvas.width = w;
       canvas.height = h;
+      buildStaticSky();
     };
     resize();
 
@@ -496,71 +571,39 @@ export const WinterVideoCanvasBackdrop: React.FC<{
       })
     );
 
-    const stars = Array.from({ length: 48 }, () => ({
+    const starSprite = createOffscreenSprite(8, (gctx, half) => {
+      gctx.fillStyle = '#ffffff';
+      gctx.beginPath();
+      gctx.arc(half, half, half * 0.7, 0, Math.PI * 2);
+      gctx.fill();
+    });
+
+    const stars = Array.from({ length: 34 }, () => ({
       x: Math.random(),
       y: Math.random() * 0.72,
-      r: 0.7 + Math.random() * 1.3,
+      r: 0.9 + Math.random() * 1.2,
       speed: 0.0018 + Math.random() * 0.003,
       phase: Math.random() * Math.PI * 2,
     }));
 
-    const bokeh = Array.from({ length: 16 }, (_, idx) => ({
+    const bokeh = Array.from({ length: 12 }, (_, idx) => ({
       x: Math.random(),
       y: Math.random(),
-      r: 22 + Math.random() * 40,
+      r: 24 + Math.random() * 38,
       vx: (Math.random() - 0.5) * 0.00024,
       vy: -0.00018 - Math.random() * 0.00018,
       spriteIdx: idx % bokehSprites.length,
     }));
 
     const draw = (now: number, stepMotion: boolean) => {
-      const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-      if (phase === 'christmas') {
-        bgGrad.addColorStop(0, '#04122B');
-        bgGrad.addColorStop(0.5, '#09275B');
-        bgGrad.addColorStop(1, '#0E397D');
-      } else {
-        bgGrad.addColorStop(0, '#071B44');
-        bgGrad.addColorStop(0.55, '#0D2E6E');
-        bgGrad.addColorStop(1, '#1E1B4B');
-      }
-      ctx.fillStyle = bgGrad;
-      ctx.fillRect(0, 0, w, h);
-
-      ctx.save();
-      const auroraGrad = ctx.createLinearGradient(0, 0, w, h * 0.55);
-      if (phase === 'christmas') {
-        auroraGrad.addColorStop(0, 'rgba(16, 185, 129, 0.08)');
-        auroraGrad.addColorStop(0.5, 'rgba(56, 189, 248, 0.18)');
-        auroraGrad.addColorStop(1, 'rgba(251, 191, 36, 0.10)');
-      } else {
-        auroraGrad.addColorStop(0, 'rgba(251, 191, 36, 0.14)');
-        auroraGrad.addColorStop(0.5, 'rgba(244, 63, 94, 0.14)');
-        auroraGrad.addColorStop(1, 'rgba(59, 130, 246, 0.18)');
-      }
-      ctx.fillStyle = auroraGrad;
-      ctx.beginPath();
-      ctx.moveTo(0, h * 0.28);
-      for (let x = 0; x <= w; x += 64) {
-        const waveY =
-          h * 0.24 +
-          Math.sin(x * 0.004 + now * 0.00055) * 28 +
-          Math.cos(x * 0.0025 - now * 0.00035) * 18;
-        ctx.lineTo(x, waveY);
-      }
-      ctx.lineTo(w, 0);
-      ctx.lineTo(0, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
+      ctx.drawImage(baseCanvas, 0, 0);
 
       for (const s of stars) {
-        const tw = 0.35 + 0.65 * Math.abs(Math.sin(now * s.speed + s.phase));
-        ctx.fillStyle = `rgba(255, 255, 255, ${tw})`;
-        ctx.beginPath();
-        ctx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.globalAlpha = 0.35 + 0.65 * Math.abs(Math.sin(now * s.speed + s.phase));
+        const d = s.r * 2;
+        ctx.drawImage(starSprite, s.x * w - s.r, s.y * h - s.r, d, d);
       }
+      ctx.globalAlpha = 1;
 
       for (const b of bokeh) {
         if (stepMotion && !prefersReduced) {
@@ -570,22 +613,7 @@ export const WinterVideoCanvasBackdrop: React.FC<{
           if (b.x > 1.1) b.x = -0.1;
           if (b.x < -0.1) b.x = 1.1;
         }
-        const bx = b.x * w;
-        const by = b.y * h;
-        ctx.drawImage(bokehSprites[b.spriteIdx], bx - b.r, by - b.r, b.r * 2, b.r * 2);
-      }
-
-      if (variant !== 'packages') {
-        ctx.fillStyle = 'rgba(241, 245, 249, 0.14)';
-        ctx.beginPath();
-        ctx.moveTo(0, h);
-        for (let x = 0; x <= w; x += 64) {
-          const hill = h - 22 - Math.sin(x * 0.0045) * 14;
-          ctx.lineTo(x, hill);
-        }
-        ctx.lineTo(w, h);
-        ctx.closePath();
-        ctx.fill();
+        ctx.drawImage(bokehSprites[b.spriteIdx], b.x * w - b.r, b.y * h - b.r, b.r * 2, b.r * 2);
       }
     };
 
@@ -593,11 +621,33 @@ export const WinterVideoCanvasBackdrop: React.FC<{
     let lastDraw = 0;
     let isInViewport = true;
 
+    const startLoop = () => {
+      if (prefersReduced || rafId || !isInViewport || document.hidden) return;
+      const loop = (now: number) => {
+        if (!isInViewport || document.hidden) {
+          rafId = 0;
+          return;
+        }
+        if (now - lastDraw >= 44) {
+          lastDraw = now;
+          draw(now, true);
+        }
+        rafId = requestAnimationFrame(loop);
+      };
+      rafId = requestAnimationFrame(loop);
+    };
+
     const io =
       typeof IntersectionObserver !== 'undefined'
         ? new IntersectionObserver(
             (entries) => {
               isInViewport = entries[0]?.isIntersecting ?? true;
+              if (isInViewport) {
+                startLoop();
+              } else if (rafId) {
+                cancelAnimationFrame(rafId);
+                rafId = 0;
+              }
             },
             { threshold: 0.01 }
           )
@@ -605,17 +655,7 @@ export const WinterVideoCanvasBackdrop: React.FC<{
     if (io) io.observe(canvas);
 
     draw(performance.now(), false);
-
-    if (!prefersReduced) {
-      const loop = (now: number) => {
-        if (isInViewport && !document.hidden && now - lastDraw >= 34) {
-          lastDraw = now;
-          draw(now, true);
-        }
-        rafId = requestAnimationFrame(loop);
-      };
-      rafId = requestAnimationFrame(loop);
-    }
+    startLoop();
 
     const observer = new ResizeObserver(resize);
     if (canvas.parentElement) observer.observe(canvas.parentElement);

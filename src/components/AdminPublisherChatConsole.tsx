@@ -108,8 +108,10 @@ export const AdminPublisherChatConsole: React.FC<AdminPublisherChatConsoleProps>
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void loadChats(selectedId);
-    }, 10000);
+      if (document.visibilityState === 'visible') {
+        void loadChats(selectedId);
+      }
+    }, 25000);
 
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {

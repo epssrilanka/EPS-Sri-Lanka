@@ -235,6 +235,7 @@ export interface UBTExam {
   packageTier: 'free' | 'silver' | 'gold' | 'premium' | 'all';
   isFreeOnHomepage: boolean;
   questions: Question[];
+  questionCount?: number;
   category: 'Full Mock' | 'Reading Special' | 'Listening Special' | 'Past Paper Model' | 'OMR Paper';
   examMode?: 'ubt' | 'omr';
   sortOrder?: number;
@@ -272,6 +273,7 @@ export interface PaymentOrder {
   paymentMethod: 'bank' | 'qr' | 'payhere';
   transactionId: string;
   slipUrl?: string;
+  hasInlineSlip?: boolean;
   slipStoragePath?: string;
   status: 'pending' | 'approved' | 'rejected';
   submittedAt: string;

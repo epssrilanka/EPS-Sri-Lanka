@@ -438,7 +438,11 @@ export function savePersistedLecturer(session: PersistedLecturerSession): void {
 }
 
 export function clearPersistedLecturer(): void {
-  clearEnvelope(LECTURER_SESSION_KEY);
+  void clearEnvelope(LECTURER_SESSION_KEY);
+}
+
+export async function clearPersistedLecturerAsync(): Promise<void> {
+  await clearEnvelope(LECTURER_SESSION_KEY);
 }
 
 // ---------- Signed Gateway Token 72h Helpers (LocalStorage + SessionStorage + Cookie + IndexedDB) ----------
