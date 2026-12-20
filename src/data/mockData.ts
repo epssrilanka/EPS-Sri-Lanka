@@ -290,7 +290,7 @@ export const LEGACY_INITIAL_QUESTIONS: Question[] = [
     chapter: 7,
     questionKorean: '다음 그림을 보고 맞는 단어나 문장을 고르십시오.',
     questionSinhala: 'පහත රූපය බලා නිවැරදි වචනය හෝ වාක්‍යය තෝරන්න.',
-    imageUrl: 'https://images.unsplash.com/photo-1581092160607-ee22621dd758?w=500&auto=format&fit=crop&q=80',
+    imageUrl: '/assets/pdf-curriculum/safety_helmet.png',
     options: [
       { id: 1, text: '안전모입니다.' },
       { id: 2, text: '보안경입니다.' },
@@ -313,6 +313,7 @@ export const LEGACY_INITIAL_QUESTIONS: Question[] = [
     chapter: 12,
     questionKorean: '다음 표지판이 의미하는 것은 무엇입니까?',
     questionSinhala: 'පහත සංඥා පුවරුවෙන් අදහස් කරන්නේ කුමක්ද? [출입금지]',
+    imageUrl: '/assets/pdf-curriculum/sign_no_entry.png',
     options: [
       { id: 1, text: '여기에 들어올 수 없습니다.' },
       { id: 2, text: '여기에 주차할 수 없습니다.' },
@@ -380,7 +381,6 @@ export const LEGACY_INITIAL_QUESTIONS: Question[] = [
     questionKorean: '질문을 듣고 알맞은 대답을 고르십시오.',
     audioScriptKorean: '지금 몇 시예요?',
     questionSinhala: 'ප්‍රශ්නය අසා නිවැරදි පිළිතුර තෝරන්න.\n"දැන් වේලාව කීයද?"',
-    audioUrl: 'mock_audio_time_15.mp3',
     options: [
       { id: 1, text: '오후 두 시예요.' },
       { id: 2, text: '오늘 월요일이에요.' },
@@ -404,7 +404,6 @@ export const LEGACY_INITIAL_QUESTIONS: Question[] = [
     questionKorean: '남자가 무엇을 하고 있는지 고르십시오.',
     audioScriptKorean: '철사를 니퍼로 자르고 있습니다.',
     questionSinhala: 'පිරිමි පුද්ගලයා කරමින් සිටින්නේ කුමක්දැයි තෝරන්න.\n"කම්බි නියන ආධාරයෙන් කපමින් සිටියි."',
-    audioUrl: 'mock_audio_tool_36.mp3',
     options: [
       { id: 1, text: '못을 박고 있습니다.' },
       { id: 2, text: '철사를 자르고 있습니다.' },
@@ -494,7 +493,6 @@ export const LEGACY_INITIAL_QUESTIONS: Question[] = [
     questionKorean: '여자는 어디에 가려고 합니까?',
     audioScriptKorean: '통장을 만들고 돈을 고향으로 송금하고 싶어요.',
     questionSinhala: 'කාන්තාව යාමට බලාපොරොත්තු වන්නේ කොහේද?\n"බැංකු පොතක් සාදා ගමට මුදල් ප්‍රේෂණය කිරීමට අවශ්‍යයි."',
-    audioUrl: 'mock_audio_bank_28.mp3',
     options: [
       { id: 1, text: '은행' },
       { id: 2, text: '우체국' },

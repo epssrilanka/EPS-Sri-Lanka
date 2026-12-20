@@ -4534,7 +4534,7 @@ export const PDF4_READING_PICTURE_VOCAB_QUESTIONS: Question[] = [
     "chapter": 16,
     "questionKorean": "다음 그림을 보고 맞는 단어나 문장을 고르십시오.",
     "questionSinhala": "[රූප හා වචන · PDF 읽기 Q157] රූපය බලා නිවැරදි කොරියානු වචනය හෝ වාක්‍යය තෝරන්න.",
-    "imageUrl": "/assets/eps-reading/r_157.webp",
+    "imageUrl": "/assets/eps-reading/r_157_fixed.svg",
     "options": [
       {
         "id": 1,
@@ -4592,7 +4592,7 @@ export const PDF4_READING_PICTURE_VOCAB_QUESTIONS: Question[] = [
     "chapter": 16,
     "questionKorean": "다음 그림을 보고 맞는 단어나 문장을 고르십시오.",
     "questionSinhala": "[රූප හා වචන · PDF 읽기 Q159] රූපය බලා නිවැරදි කොරියානු වචනය හෝ වාක්‍යය තෝරන්න.",
-    "imageUrl": "/assets/eps-reading/r_159.webp",
+    "imageUrl": "/assets/eps-reading/r_159_fixed.svg",
     "options": [
       {
         "id": 1,

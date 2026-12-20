@@ -358,6 +358,7 @@ export const PDF5_READING_SIGNS_COMPREHENSION_QUESTIONS: Question[] = [
     "chapter": 22,
     "questionKorean": "이 표지는 무슨 뜻입니까?",
     "questionSinhala": "[පුවරු හා දැන්වීම් · PDF 읽기 Q493] පුවරුව, සලකුණ හෝ දැන්වීම බලා නිවැරදි පිළිතුර තෝරන්න.",
+    "imageUrl": "/assets/pdf-curriculum/p2_sign_ppe.png",
     "options": [
       {
         "id": 1,

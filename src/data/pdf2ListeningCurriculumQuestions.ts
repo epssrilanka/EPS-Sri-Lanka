@@ -576,7 +576,7 @@ export const PDF2_CURRICULUM_QUESTIONS: Question[] = [
     id: 'q_pdf_142',
     type: 'reading',
     chapter: 7,
-    questionKorean: '다음 두 그림이 나타내는 직업이 순서대로 바르게 연결된 것은 무엇입니까? (간호사 vs 경찰관)',
+    questionKorean: '다음 그림이 나타내는 직업은 무엇입니까?',
     questionSinhala: 'පහත රූප සටහනේ සිටින නිලධාරියාගේ රැකියාව කුමක්ද?',
     imageUrl: '/assets/pdf-curriculum/p2_job_police.png',
     options: [

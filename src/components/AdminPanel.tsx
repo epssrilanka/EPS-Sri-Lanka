@@ -1882,6 +1882,7 @@ export const AdminPanel: React.FC = () => {
   const [copiedAdminCred, setCopiedAdminCred] = useState<string | null>(null);
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
   const [studentSearchQuery, setStudentSearchQuery] = useState('');
+  const [questionSearchQuery, setQuestionSearchQuery] = useState('');
   const [studentActivationFilter, setStudentActivationFilter] = useState<
     'all' | 'pending' | 'active' | 'whatsapp_unsent' | 'whatsapp_sent'
   >('all');
@@ -3939,70 +3940,144 @@ export const AdminPanel: React.FC = () => {
               </div>
             </div>
 
-            <div className="space-y-3">
-              {questions.map((q, idx) => {
-                const hasAnyImage =
-                  Boolean(q.imageUrl) ||
-                  (Array.isArray(q.options) && q.options.some((opt) => Boolean(opt.imageUrl)));
-                const correctOpt = q.options?.[q.correctAnswer - 1];
-                const correctText =
-                  correctOpt?.text ||
-                  (correctOpt?.imageUrl ? '(පින්තූර විකල්පය / Option Photo)' : '');
+            {(() => {
+              const normalizedQSearch = questionSearchQuery.trim().toLowerCase();
+              const matchedQuestions = questions
+                .map((q, origIdx) => ({ q, origIdx }))
+                .filter(({ q }) => {
+                  if (!normalizedQSearch) return true;
+                  const optionTexts = Array.isArray(q.options)
+                    ? q.options.map((opt) => opt.text || '').join(' ')
+                    : '';
+                  const haystack = [
+                    q.id,
+                    q.questionKorean,
+                    q.questionSinhala || '',
+                    q.explanationSinhala || '',
+                    q.sourceExamTitle || '',
+                    `chapter ${q.chapter}`,
+                    q.type,
+                    q.difficulty,
+                    optionTexts,
+                  ]
+                    .join(' ')
+                    .toLowerCase();
+                  return haystack.includes(normalizedQSearch);
+                });
 
-                return (
-                  <div
-                    key={q.id}
-                    className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-4 hover:border-slate-300 transition-colors text-xs"
-                  >
-                    <div className="space-y-1.5 flex-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-black bg-slate-100 px-2 py-0.5 rounded text-slate-800">
-                          #{idx + 1}
-                        </span>
-                        <span className="font-bold text-blue-900 uppercase">
-                          {q.type} · Chapter {q.chapter}
-                        </span>
-                        <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-600 capitalize">
-                          {q.difficulty}
-                        </span>
-                        {hasAnyImage && (
-                          <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-bold">
-                            📷 Image Linked
-                          </span>
-                        )}
-                      </div>
-                      <div className="font-bold text-slate-900 text-sm whitespace-pre-line">
-                        {q.questionKorean}
-                      </div>
-                      {q.questionSinhala && (
-                        <div className="text-slate-600">{q.questionSinhala}</div>
+              return (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={questionSearchQuery}
+                        onChange={(e) => setQuestionSearchQuery(e.target.value)}
+                        placeholder="ප්‍රශ්නය සොයන්න (Korean / සිංහල / Option / ID / Chapter)..."
+                        className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:border-[#092B63] focus:outline-none text-xs sm:text-sm text-slate-900 transition-colors"
+                      />
+                      {questionSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setQuestionSearchQuery('')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/70 transition-colors cursor-pointer"
+                          title="Clear search"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       )}
-                      <div className="text-emerald-700 font-semibold text-[11px]">
-                        නිවැරදි පිළිතුර: විකල්ප {q.correctAnswer}
-                        {correctText ? ` - ${correctText}` : ''}
-                      </div>
                     </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        onClick={() => handleOpenEditQuestion(q)}
-                        className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
-                        title="Edit Question"
-                      >
-                        <Edit className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => deleteQuestion(q.id)}
-                        className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
-                        title="Delete Question"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                    <div className="text-xs font-bold text-slate-600 shrink-0 px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-center">
+                      {matchedQuestions.length} / {questions.length} ප්‍රශ්න
                     </div>
                   </div>
-                );
-              })}
-            </div>
+
+                  {matchedQuestions.length === 0 ? (
+                    <div className="p-8 rounded-2xl border border-dashed border-slate-300 bg-slate-50 text-center space-y-2">
+                      <p className="text-sm font-bold text-slate-700">
+                        "{questionSearchQuery}" සඳහා ගැළපෙන ප්‍රශ්න හමු නොවීය.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setQuestionSearchQuery('')}
+                        className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-[#092B63] bg-blue-50 hover:bg-blue-100 border border-blue-200 transition-colors cursor-pointer"
+                      >
+                        සෙවුම මකන්න (Clear Search)
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {matchedQuestions.map(({ q, origIdx }) => {
+                        const hasAnyImage =
+                          Boolean(q.imageUrl) ||
+                          (Array.isArray(q.options) && q.options.some((opt) => Boolean(opt.imageUrl)));
+                        const correctOpt = q.options?.[q.correctAnswer - 1];
+                        const correctText =
+                          correctOpt?.text ||
+                          (correctOpt?.imageUrl ? '(පින්තූර විකල්පය / Option Photo)' : '');
+
+                        return (
+                          <div
+                            key={q.id}
+                            className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-start justify-between gap-4 hover:border-slate-300 transition-colors text-xs"
+                          >
+                            <div className="space-y-1.5 flex-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-black bg-slate-100 px-2 py-0.5 rounded text-slate-800">
+                                  #{origIdx + 1}
+                                </span>
+                                <span className="text-[10px] font-mono bg-slate-100 px-2 py-0.5 rounded text-slate-500">
+                                  {q.id}
+                                </span>
+                                <span className="font-bold text-blue-900 uppercase">
+                                  {q.type} · Chapter {q.chapter}
+                                </span>
+                                <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-600 capitalize">
+                                  {q.difficulty}
+                                </span>
+                                {hasAnyImage && (
+                                  <span className="text-[10px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded font-bold">
+                                    📷 Image Linked
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-bold text-slate-900 text-sm whitespace-pre-line">
+                                {q.questionKorean}
+                              </div>
+                              {q.questionSinhala && (
+                                <div className="text-slate-600">{q.questionSinhala}</div>
+                              )}
+                              <div className="text-emerald-700 font-semibold text-[11px]">
+                                නිවැරදි පිළිතුර: විකල්ප {q.correctAnswer}
+                                {correctText ? ` - ${correctText}` : ''}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                onClick={() => handleOpenEditQuestion(q)}
+                                className="p-2 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded-lg transition-colors"
+                                title="Edit Question"
+                              >
+                                <Edit className="w-4 h-4" />
+                              </button>
+                              <button
+                                onClick={() => deleteQuestion(q.id)}
+                                className="p-2 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                                title="Delete Question"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
         )}
 
@@ -4125,8 +4200,12 @@ export const AdminPanel: React.FC = () => {
                         {ex.sinhalaTitle && <p className="text-slate-600">{ex.sinhalaTitle}</p>}
                         {ex.description && <p className="text-slate-500 text-[11px]">{ex.description}</p>}
                         <div className="text-[11px] text-slate-500 font-semibold">
-                          කාලය: {ex.durationMinutes} මිනිත්තු · මුළු ලකුණු: {ex.totalMarks} · ප්‍රශ්න:{' '}
-                          {isOmr ? ex.omrTotalQuestions || 40 : (ex.questionCount || ex.questions.length)}
+                          කාලය: {ex.durationMinutes} මිනිත්තු · මුළු ලකුණු: {ex.totalMarks}
+                          {isOmr
+                            ? ` · ප්‍රශ්න: ${ex.omrTotalQuestions || 40}`
+                            : (ex.questionCount || ex.questions.length) > 0
+                            ? ` · ප්‍රශ්න: ${ex.questionCount || ex.questions.length}`
+                            : ' · ප්‍රශ්න: විවෘත කළ විට ලෝඩ් වේ'}
                         </div>
                       </div>
 

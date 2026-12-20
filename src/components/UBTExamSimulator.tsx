@@ -120,9 +120,15 @@ export const UBTExamSimulator: React.FC = () => {
     }
     let cancelled = false;
     setIsLoadingExamDetail(true);
-    void ensureExamLoaded(exam.id).finally(() => {
-      if (!cancelled) setIsLoadingExamDetail(false);
-    });
+    void ensureExamLoaded(exam.id)
+      .then((loaded) => {
+        if (!cancelled && loaded && loaded.questions.length > 1) {
+          setHasReachedEnd(false);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingExamDetail(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -854,7 +860,7 @@ export const UBTExamSimulator: React.FC = () => {
 
           <div className="pt-5 sm:pt-6 border-t border-slate-100 flex flex-wrap items-center justify-between mt-4 gap-2.5">
             <span className="text-xs font-bold text-slate-700">
-              ප්‍රශ්න {qCount}ක් · ලකුණු {ex.totalMarks}
+              {qCount > 0 ? `ප්‍රශ්න ${qCount}ක් · ` : ''}ලකුණු {ex.totalMarks}
             </span>
             <button
               type="button"

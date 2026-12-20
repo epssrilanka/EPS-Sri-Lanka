@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 240" width="640" height="240">
+  <rect width="640" height="240" rx="16" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="320" y="34" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="700" fill="#0f172a">나이 비교 (Age Comparison)</text>
+
+  <!-- Suji 33 -->
+  <g transform="translate(55, 58)">
+    <rect width="150" height="154" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+    <circle cx="75" cy="54" r="22" fill="#fde68a" stroke="#1e293b" stroke-width="2.5"/>
+    <path d="M53 54 C53 28, 97 28, 97 54 C97 44, 88 38, 75 38 C62 38, 53 44, 53 54 Z" fill="#1e293b"/>
+    <path d="M47 104 C47 84, 103 84, 103 104" fill="#cbd5e1" stroke="#1e293b" stroke-width="2"/>
+    <rect x="92" y="14" width="48" height="26" rx="13" fill="#092b63"/>
+    <text x="116" y="32" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#ffffff">33살</text>
+    <text x="75" y="128" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="700" fill="#0f172a">수지 씨</text>
+    <text x="75" y="147" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#475569">33세</text>
+  </g>
+
+  <!-- Lin 35 -->
+  <g transform="translate(245, 58)">
+    <rect width="150" height="154" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+    <circle cx="75" cy="54" r="22" fill="#fde68a" stroke="#1e293b" stroke-width="2.5"/>
+    <path d="M51 60 C51 28, 99 28, 99 60 C95 44, 86 38, 75 38 C64 38, 55 44, 51 60 Z" fill="#334155"/>
+    <path d="M47 104 C47 84, 103 84, 103 104" fill="#93c5fd" stroke="#1e293b" stroke-width="2"/>
+    <rect x="92" y="14" width="48" height="26" rx="13" fill="#092b63"/>
+    <text x="116" y="32" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#ffffff">35살</text>
+    <text x="75" y="128" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="700" fill="#0f172a">린 씨</text>
+    <text x="75" y="147" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#475569">35세</text>
+  </g>
+
+  <!-- Ria 28 -->
+  <g transform="translate(435, 58)">
+    <rect width="150" height="154" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+    <circle cx="75" cy="54" r="22" fill="#fde68a" stroke="#1e293b" stroke-width="2.5"/>
+    <path d="M52 56 C52 28, 98 28, 98 56 C94 45, 86 40, 75 40 C64 40, 56 45, 52 56 Z" fill="#475569"/>
+    <path d="M47 104 C47 84, 103 84, 103 104" fill="#bbf7d0" stroke="#1e293b" stroke-width="2"/>
+    <rect x="92" y="14" width="48" height="26" rx="13" fill="#092b63"/>
+    <text x="116" y="32" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#ffffff">28살</text>
+    <text x="75" y="128" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="700" fill="#0f172a">리아 씨</text>
+    <text x="75" y="147" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#475569">28세</text>
+  </g>
+</svg>

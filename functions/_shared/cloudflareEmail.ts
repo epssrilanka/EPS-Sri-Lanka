@@ -34,6 +34,7 @@ interface ResolvedCloudflareEmailConfig extends CloudflareEmailConfigStatus {
 
 export const DEFAULT_FROM_EMAIL = 'no-reply@epssrilanka.lk';
 export const DEFAULT_FROM_NAME = 'EPS Sri Lanka';
+export const DEFAULT_REPLY_TO_EMAIL = 'reply@epssrilanka.lk';
 
 const BARE_EMAIL_RE = /^[^\s@<>(),;:"'\\]+@[^\s@<>(),;:"'\\]+\.[^\s@<>(),;:"'\\]{2,}$/;
 const CF_HEX_ID_RE = /^[a-f0-9]{32}$/i;
@@ -198,7 +199,7 @@ export function resolveCloudflareEmailConfig(
   const fromEmail = isValidBareEmail(rawFrom) ? rawFrom : DEFAULT_FROM_EMAIL;
   const fromName = sanitizeHeaderText(readEnv(env, 'CLOUDFLARE_EMAIL_FROM_NAME'), 80) || DEFAULT_FROM_NAME;
   const rawReplyTo = sanitizeBareEmail(readEnv(env, 'CLOUDFLARE_EMAIL_REPLY_TO'));
-  const replyTo = isValidBareEmail(rawReplyTo) ? rawReplyTo : '';
+  const replyTo = isValidBareEmail(rawReplyTo) ? rawReplyTo : DEFAULT_REPLY_TO_EMAIL;
 
   const missingVars: string[] = [];
   if (!accountId) missingVars.push('CLOUDFLARE_ACCOUNT_ID');
@@ -249,9 +250,12 @@ export function buildBrandedEmailHtml(params: {
     ? escapeHtml(sanitizeHeaderText(params.recipientName, 100))
     : '';
   const safeFromEmail = escapeHtml(params.fromEmail);
-  const safeReplyHint = params.replyTo
-    ? `<p style="margin:8px 0 0;font-size:12px;color:#64748b;">පිළිතුරු සඳහා / Reply to: <a href="mailto:${escapeHtml(params.replyTo)}" style="color:#092B63;text-decoration:none;font-weight:600;">${escapeHtml(params.replyTo)}</a></p>`
-    : '';
+  const effectiveReply = (params.replyTo && params.replyTo.trim()) || DEFAULT_REPLY_TO_EMAIL;
+  const safeReplyTo = escapeHtml(effectiveReply);
+  const safeReplyHint = `<div style="margin:12px 0 0;padding:10px 12px;border-radius:10px;background-color:#eff6ff;border:1px solid #bfdbfe;font-size:12px;line-height:1.6;color:#1e3a8a;">
+    <strong>වැදගත් / Important:</strong> මෙම ඊමේල් ලිපිනයට (${safeFromEmail}) කෙළින්ම පිළිතුරු නොයවන්න.<br />
+    පිළිතුරු යැවීම සඳහා / To reply, email: <a href="mailto:${safeReplyTo}" style="color:#092B63;text-decoration:underline;font-weight:700;">${safeReplyTo}</a>
+  </div>`;
 
   return `<!DOCTYPE html>
 <html lang="si">
@@ -569,6 +573,12 @@ function translateCloudflareEmailError(status: number, bodyText: string): string
   return detail || `Cloudflare Email API HTTP ${status}`;
 }
 
+export interface EmailAttachmentInput {
+  filename: string;
+  content: string;
+  type: string;
+}
+
 export async function sendCloudflareEmail(
   env: CloudflareEmailEnv,
   params: {
@@ -577,6 +587,7 @@ export async function sendCloudflareEmail(
     subject: string;
     message: string;
     replyTo?: string;
+    attachments?: EmailAttachmentInput[];
   }
 ): Promise<SendCloudflareEmailResult> {
   const cfg = resolveCloudflareEmailConfig(env);
@@ -620,22 +631,26 @@ export async function sendCloudflareEmail(
   const effectiveReplyTo = overrideReplyTo
     ? isValidBareEmail(overrideReplyTo)
       ? overrideReplyTo
-      : ''
-    : cfg.replyTo;
+      : DEFAULT_REPLY_TO_EMAIL
+    : cfg.replyTo || DEFAULT_REPLY_TO_EMAIL;
 
   if (overrideReplyTo && !isValidBareEmail(overrideReplyTo)) {
     return { ok: false, error: 'Invalid Reply-To email address.' };
   }
 
-  const personalizedText = applyNamePlaceholder(rawMessage, params.recipientName);
+  const personalizedTextBase = applyNamePlaceholder(rawMessage, params.recipientName);
   const personalizedSubject = applyNamePlaceholder(subject, params.recipientName);
+  const replyFooterText = `\n\n---\nවැදගත් / Important: මෙම ඊමේල් ලිපිනයට (${cfg.fromEmail}) කෙළින්ම පිළිතුරු නොයවන්න.\nපිළිතුරු යැවීම සඳහා / To reply, please email: ${effectiveReplyTo}`;
+  const personalizedText = personalizedTextBase.includes(effectiveReplyTo)
+    ? personalizedTextBase
+    : `${personalizedTextBase}${replyFooterText}`;
 
   const html = buildBrandedEmailHtml({
     subject: personalizedSubject,
-    messageText: personalizedText,
+    messageText: personalizedTextBase,
     recipientName: params.recipientName,
     fromEmail: cfg.fromEmail,
-    replyTo: effectiveReplyTo || undefined,
+    replyTo: effectiveReplyTo,
   });
 
   const payload: Record<string, unknown> = {
@@ -646,10 +661,31 @@ export async function sendCloudflareEmail(
     subject: personalizedSubject,
     text: personalizedText,
     html,
+    reply_to: effectiveReplyTo,
   };
 
-  if (effectiveReplyTo) {
-    payload.reply_to = effectiveReplyTo;
+  if (Array.isArray(params.attachments) && params.attachments.length > 0) {
+    const validAttachments = params.attachments
+      .filter(
+        (att) =>
+          att &&
+          typeof att.filename === 'string' &&
+          att.filename.trim() &&
+          typeof att.content === 'string' &&
+          att.content.trim() &&
+          typeof att.type === 'string' &&
+          att.type.trim()
+      )
+      .slice(0, 2)
+      .map((att) => ({
+        content: att.content.trim(),
+        disposition: 'attachment' as const,
+        filename: att.filename.replace(/[\r\n"\\/]+/g, '_').trim().slice(0, 120),
+        type: att.type.trim(),
+      }));
+    if (validAttachments.length > 0) {
+      payload.attachments = validAttachments;
+    }
   }
 
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(

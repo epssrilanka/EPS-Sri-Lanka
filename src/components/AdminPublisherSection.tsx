@@ -31,6 +31,7 @@ import {
   EyeOff,
   FileText,
   Loader2,
+  Mail,
   MessageCircle,
   Plus,
   RefreshCw,
@@ -45,6 +46,13 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import {
+  PUBLISHER_OUTREACH_EMAIL_SUBJECT,
+  PUBLISHER_PROPOSAL_PDF_PATH,
+  PUBLISHER_PROPOSAL_PDF_URL,
+  buildPublisherOutreachEmailBody,
+  buildPublisherOutreachWhatsAppMessage,
+} from '../data/publisherOutreachTemplates';
 
 type AdminPubSubTab = 'creators' | 'pending' | 'withdrawals' | 'paid' | 'chat' | 'policies';
 
@@ -159,6 +167,11 @@ export const AdminPublisherSection: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [copiedRegisterLink, setCopiedRegisterLink] = useState(false);
+  const [outreachOpen, setOutreachOpen] = useState(false);
+  const [outreachName, setOutreachName] = useState('');
+  const [outreachPlatform, setOutreachPlatform] = useState('YouTube / Facebook / TikTok');
+  const [outreachWhatsapp, setOutreachWhatsapp] = useState('');
+  const [copiedOutreachKey, setCopiedOutreachKey] = useState<'email' | 'wa' | 'pdf' | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
 
   // Pending Creator Approval Modal State
@@ -795,6 +808,167 @@ export const AdminPublisherSection: React.FC = () => {
             {copiedRegisterLink ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
             <span>{copiedRegisterLink ? 'පිටපත් විය!' : 'Register Link Copy කරන්න'}</span>
           </button>
+        </div>
+
+        {/* Publisher Partner Outreach Templates (Email + WhatsApp + Proposal PDF) */}
+        <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3.5 space-y-3 text-xs">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+            <div>
+              <div className="font-extrabold text-[#092B63] flex items-center gap-1.5">
+                <Mail className="w-4 h-4 text-[#092B63]" />
+                <span>Publisher Partner Outreach Templates &amp; Proposal PDF</span>
+              </div>
+              <div className="text-[11px] text-slate-600 mt-0.5">
+                YouTubers, TikTokers සහ Facebook Page Admins වෙත යැවීමට ඊමේල් / WhatsApp ආරාධනා සහ නිල Proposal PDF එක.
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const fullEmail = `Subject: ${PUBLISHER_OUTREACH_EMAIL_SUBJECT}\n\n${buildPublisherOutreachEmailBody({
+                    creatorName: outreachName,
+                    platform: outreachPlatform,
+                  })}`;
+                  void navigator.clipboard.writeText(fullEmail).catch(() => {});
+                  setCopiedOutreachKey('email');
+                  setNotification('Publisher Invite Email Template (PDF Link සමග) පිටපත් කරන ලදී!');
+                  window.setTimeout(() => setCopiedOutreachKey(null), 2000);
+                }}
+                className="px-3 py-2 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedOutreachKey === 'email' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-300" />
+                ) : (
+                  <Mail className="w-3.5 h-3.5 text-amber-300" />
+                )}
+                <span>{copiedOutreachKey === 'email' ? 'Email Copy විය!' : 'Email Template Copy'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const waText = buildPublisherOutreachWhatsAppMessage({
+                    creatorName: outreachName,
+                  });
+                  void navigator.clipboard.writeText(waText).catch(() => {});
+                  setCopiedOutreachKey('wa');
+                  setNotification('Publisher WhatsApp Invite Template (PDF Link සමග) පිටපත් කරන ලදී!');
+                  window.setTimeout(() => setCopiedOutreachKey(null), 2000);
+                }}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedOutreachKey === 'wa' ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <MessageCircle className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedOutreachKey === 'wa' ? 'WhatsApp Copy විය!' : 'WhatsApp Template Copy'}</span>
+              </button>
+
+              <a
+                href={PUBLISHER_PROPOSAL_PDF_PATH}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-[#092B63] border border-indigo-200 font-bold inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5 text-rose-600" />
+                <span>Proposal PDF</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard.writeText(PUBLISHER_PROPOSAL_PDF_URL).catch(() => {});
+                  setCopiedOutreachKey('pdf');
+                  setNotification('Proposal PDF Link එක පිටපත් කරන ලදී!');
+                  window.setTimeout(() => setCopiedOutreachKey(null), 2000);
+                }}
+                className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedOutreachKey === 'pdf' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedOutreachKey === 'pdf' ? 'PDF Link Copy විය!' : 'PDF Link'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setOutreachOpen((v) => !v)}
+                className="px-3 py-2 rounded-xl bg-indigo-100 hover:bg-indigo-200 text-indigo-900 font-bold cursor-pointer"
+              >
+                {outreachOpen ? 'සඟවන්න' : 'නම දමා යවන්න'}
+              </button>
+            </div>
+          </div>
+
+          {outreachOpen && (
+            <div className="pt-3 border-t border-indigo-200/80 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  value={outreachName}
+                  onChange={(e) => setOutreachName(e.target.value)}
+                  placeholder="Creator / Page නම (උදා: Kasun Tech)"
+                  className="px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#092B63]"
+                />
+                <input
+                  type="text"
+                  value={outreachPlatform}
+                  onChange={(e) => setOutreachPlatform(e.target.value)}
+                  placeholder="Platform (YouTube / Facebook / TikTok)"
+                  className="px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#092B63]"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={outreachWhatsapp}
+                    onChange={(e) => setOutreachWhatsapp(e.target.value)}
+                    placeholder="WhatsApp අංකය (0771234567)"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-indigo-200 bg-white text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#092B63]"
+                  />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      const waText = buildPublisherOutreachWhatsAppMessage({
+                        creatorName: outreachName,
+                      });
+                      const cleanPhone = outreachWhatsapp.trim();
+                      if (cleanPhone) {
+                        openWhatsAppBusinessDirect(cleanPhone, waText, e);
+                      } else {
+                        openSafeExternalLink(
+                          `https://wa.me/?text=${encodeURIComponent(waText)}`
+                        );
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold shrink-0 cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>යවන්න</span>
+                  </button>
+                </div>
+              </div>
+              <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>
+                  Proposal PDF Link:{' '}
+                  <a
+                    href={PUBLISHER_PROPOSAL_PDF_PATH}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-[#092B63] underline"
+                  >
+                    {PUBLISHER_PROPOSAL_PDF_URL}
+                  </a>
+                </span>
+                <span className="text-slate-400">•</span>
+                <span>Email PDF Attachment සමග යැවීමට Admin → Email Center හි &ldquo;Publisher Invite Email + PDF&rdquo; බොත්තම භාවිතා කරන්න.</span>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Summary Strip */}

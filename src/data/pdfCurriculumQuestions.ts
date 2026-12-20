@@ -101,6 +101,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 1,
     questionKorean: '우유',
+    audioScriptKorean: '우유',
     questionSinhala: '[ශ්‍රවණය] 1 වන අදියර: ශබ්දය අසා 1차 ස්වර වලින් සෑදුණු නිවැරදි වචනය සහ සිංහල තේරුම තෝරන්න.',
     options: [
       { id: 1, text: '오이 (oi — පිපිඤ්ඤා / cucumber)' },
@@ -266,6 +267,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 2,
     questionKorean: '와요, 위에, 의외',
+    audioScriptKorean: '와요, 위에, 의외',
     questionSinhala: '[ශ්‍රවණය] 2차 ස්වර වචන වන "와요", "위에", "의외" හි සිංහල තේරුම් පිළිවෙළින් තෝරන්න.',
     options: [
       { id: 1, text: 'එනවා (come) : උඩ (on) : අනපේක්ෂිත (unexpected)' },
@@ -334,6 +336,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 3,
     questionKorean: '가, 나, 다, 라, 마, 바, 사',
+    audioScriptKorean: '가, 나, 다, 라, 마, 바, 사',
     questionSinhala: '[ශ්‍රවණය] මූලික ව්‍යංජන + "ㅏ" ස්වරය එක්ව සෑදෙන අක්ෂර ශබ්දය අසා, "ㅁ + ㅏ" අක්ෂරයට අදාළ ශබ්දය තෝරන්න.',
     options: [
       { id: 1, text: '가 [ka/ga]' },
@@ -416,6 +419,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 4,
     questionKorean: '방, 빵',
+    audioScriptKorean: '방, 빵',
     questionSinhala: '[ශ්‍රවණය] "방" සහ "빵" යන වචන දෙකෙහි තේරුම් පිළිවෙළින් කුමක්ද?',
     options: [
       { id: 1, text: '방 = පාන් (bread), 빵 = කාමරය (room)' },
@@ -562,6 +566,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 5,
     questionKorean: '반, 밤, 방',
+    audioScriptKorean: '반, 밤, 방',
     questionSinhala: '[ශ්‍රවණය] "반 : 밤 : 방" යන 받침 වෙනස් වන වචන තුනෙහි තේරුම් නිවැරදිව දැක්වෙන පිළිතුර තෝරන්න.',
     options: [
       { id: 1, text: 'මල : හිස : දුර' },
@@ -958,7 +963,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     id: 'q_pdf_056',
     type: 'reading',
     chapter: 6,
-    questionKorean: '다음 두 그림이 나타내는 산업안전 보호구는 순서대로 무엇입니까? (안경 / 안전장갑)',
+    questionKorean: '다음 그림이 나타내는 산업안전 보호구는 무엇입니까?',
     questionSinhala: 'පහත රූපයෙන් දැක්වෙන ඇස් ආරක්ෂණ උපකරණය කුමක්ද?',
     imageUrl: '/assets/pdf-curriculum/safety_goggles.png',
     options: [
@@ -1112,6 +1117,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 8,
     questionKorean: '이것이 휴대폰입니다.',
+    audioScriptKorean: '이것이 휴대폰입니다.',
     questionSinhala: '[ශ්‍රවණය] ශ්‍රවණ වාක්‍යයේ නිවැරදි සිංහල අර්ථය තෝරන්න.',
     options: [
       { id: 1, text: 'මෙය පන්ති කාමරයයි.' },
@@ -1261,6 +1267,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 10,
     questionKorean: '이것이 복사기입니까?',
+    audioScriptKorean: '이것이 복사기입니까?',
     questionSinhala: '[ශ්‍රවණය] ප්‍රශ්නයට සවන් දී නිවැරදි සිංහල අර්ථය තෝරන්න.',
     options: [
       { id: 1, text: 'කවුද වැඩ කරන්නේ?' },
@@ -1312,6 +1319,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 11,
     questionKorean: '전화를 겁니다.',
+    audioScriptKorean: '전화를 겁니다.',
     questionSinhala: '[ශ්‍රවණය] ශබ්දයට සවන් දී "전화를 겁니다" යන්නෙහි නිවැරදි තේරුම තෝරන්න.',
     options: [
       { id: 1, text: 'මම බස් රථයක ගමන් කරමි.' },
@@ -1481,6 +1489,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 14,
     questionKorean: '시간이 없습니다. 공부 못 합니다.',
+    audioScriptKorean: '시간이 없습니다. 공부 못 합니다.',
     questionSinhala: '[ශ්‍රවණය] ශ්‍රවණ වාක්‍යයේ නිවැරදි සිංහල තේරුම තෝරන්න.',
     options: [
       { id: 1, text: 'වේලාව නැත. පාඩම් කිරීමට නොහැක (I don’t have time. So I cannot study).' },
@@ -1547,6 +1556,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 15,
     questionKorean: '삼월, 사월, 오월은 봄입니다.',
+    audioScriptKorean: '삼월, 사월, 오월은 봄입니다.',
     questionSinhala: '[ශ්‍රවණය] ශ්‍රවණ වාක්‍යය අනුව වසන්ත සෘතුව (봄) අයත් වන මාස මොනවාද?',
     options: [
       { id: 1, text: 'ජනවාරි, පෙබරවාරි, මාර්තු' },
@@ -1629,6 +1639,7 @@ const BASE_PDF_CURRICULUM_QUESTIONS: Question[] = [
     type: 'listening',
     chapter: 16,
     questionKorean: '저는 오전 여섯 시 삼십 분에 일어납니다.',
+    audioScriptKorean: '저는 오전 여섯 시 삼십 분에 일어납니다.',
     questionSinhala: '[ශ්‍රවණය] පුද්ගලයා අවදි වන්නේ කීයටද? (시 සඳහා 순수 한국어 ද, 분 සඳහා 한자어 ද භාවිතා වන බව සලකන්න.)',
     options: [
       { id: 1, text: 'පෙරවරු 6:30 (6:30 a.m.)' },

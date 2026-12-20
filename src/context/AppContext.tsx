@@ -3462,6 +3462,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
+        const normalizeLegalSupportEmail = (doc: LegalPolicyDocument): LegalPolicyDocument => ({
+          ...doc,
+          sections: (doc.sections || []).map((sec) => ({
+            ...sec,
+            paragraphs: sec.paragraphs?.map((p) =>
+              p.replace(/epssrilanka\.help@gmail\.com/gi, 'support@epssrilanka.lk')
+            ),
+            bullets: sec.bullets?.map((b) =>
+              b.replace(/epssrilanka\.help@gmail\.com/gi, 'support@epssrilanka.lk')
+            ),
+            highlights: sec.highlights?.map((h) => ({
+              ...h,
+              value: h.value.replace(/epssrilanka\.help@gmail\.com/gi, 'support@epssrilanka.lk'),
+            })),
+            subsections: sec.subsections?.map((sub) => ({
+              ...sub,
+              paragraphs: sub.paragraphs?.map((p) =>
+                p.replace(/epssrilanka\.help@gmail\.com/gi, 'support@epssrilanka.lk')
+              ),
+              bullets: sub.bullets?.map((b) =>
+                b.replace(/epssrilanka\.help@gmail\.com/gi, 'support@epssrilanka.lk')
+              ),
+            })),
+          })),
+        });
         const sanitizePublisherPrivacyDoc = (doc: LegalPolicyDocument): LegalPolicyDocument => ({
           ...doc,
           sections: (doc.sections || []).map((sec) => ({
@@ -3473,6 +3498,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 .replace(/Supabase/gi, 'our secure cloud database')
             ),
           })),
+        });
+        ALL_LEGAL_POLICY_KEYS.forEach((k) => {
+          if (nextLegal[k]?.en && nextLegal[k]?.si) {
+            nextLegal[k] = {
+              ...nextLegal[k],
+              en: normalizeLegalSupportEmail(nextLegal[k].en),
+              si: normalizeLegalSupportEmail(nextLegal[k].si),
+            };
+          }
         });
         nextLegal.publisher_privacy = {
           ...nextLegal.publisher_privacy,
@@ -4005,8 +4039,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 existingSigs.add(sig);
               }
             }
-            const currRes = mergeCurriculumQuestionsIntoBank(withInitial, PDF_CURRICULUM_QUESTIONS, dismissed);
-            const mergedResult = mergeUbtQuestionsIntoBank(currRes.merged, examsRef.current, dismissed);
+            const builtInById = new Map<string, UBTExam>(COMPLEX_UBT_EXAMS.map((ex) => [ex.id, ex]));
+            const hydratedExams = examsRef.current.map((ex) => {
+              if (ex.examMode === 'omr' || ex.category === 'OMR Paper') return ex;
+              if (Array.isArray(ex.questions) && ex.questions.length > 0) return ex;
+              return builtInById.get(ex.id) || ex;
+            });
+            const currRes = mergeCurriculumQuestionsIntoBank(withInitial, INITIAL_QUESTIONS, dismissed);
+            const mergedResult = mergeUbtQuestionsIntoBank(currRes.merged, hydratedExams, dismissed);
             hasHydratedQuestionsFromDbRef.current = true;
             questionsLoadedRef.current = true;
             setQuestionsCount(mergedResult.merged.length);
@@ -6335,14 +6375,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dismissedUbtKeysRef.current.clear();
       }
       const dismissed = forceRestoreDismissed ? new Set<string>() : getDismissedUbtKeys();
+      const builtInById = new Map<string, UBTExam>(COMPLEX_UBT_EXAMS.map((ex) => [ex.id, ex]));
+      const examsForSync = examsRef.current.map((ex) => {
+        if (ex.examMode === 'omr' || ex.category === 'OMR Paper') return ex;
+        if (Array.isArray(ex.questions) && ex.questions.length > 0) return ex;
+        return builtInById.get(ex.id) || ex;
+      });
       const currRes = mergeCurriculumQuestionsIntoBank(
         questionsRef.current,
-        PDF_CURRICULUM_QUESTIONS,
+        INITIAL_QUESTIONS,
         dismissed
       );
-      const syncRes = mergeUbtQuestionsIntoBank(currRes.merged, examsRef.current, dismissed);
+      const syncRes = mergeUbtQuestionsIntoBank(currRes.merged, examsForSync, dismissed);
       if (currRes.changed || syncRes.changed) {
         setQuestions(syncRes.merged);
+        setQuestionsCount(syncRes.merged.length);
         const toPersist = [
           ...currRes.addedOrUpdated,
           ...syncRes.newlyAdded,
@@ -6357,8 +6404,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (forceRestoreDismissed) {
         setNotification(
           syncedTotal > 0
-            ? `ප්‍රශ්න ${syncedTotal}ක් ප්‍රශ්න බැංකුවට සාර්ථකව Sync කළා!`
-            : 'සියලුම විෂය මාලා සහ UBT ප්‍රශ්න දැනටමත් ප්‍රශ්න බැංකුවේ ඇත.'
+            ? `නිවැරදි කළ ප්‍රශ්න ${syncedTotal}ක් ප්‍රශ්න බැංකුව හා Database එකට සාර්ථකව Sync කළා!`
+            : 'සියලුම විෂය මාලා සහ UBT ප්‍රශ්න දැනටමත් Database එකේ යාවත්කාලීනව ඇත.'
         );
       }
       return syncedTotal;

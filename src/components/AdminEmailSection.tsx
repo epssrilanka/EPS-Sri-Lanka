@@ -1,16 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Eye,
+  FileText,
   GraduationCap,
   HelpCircle,
   History,
   Loader2,
   Mail,
+  MessageCircle,
+  Paperclip,
   Plus,
   RefreshCw,
   Search,
@@ -24,6 +29,16 @@ import {
   XCircle,
 } from 'lucide-react';
 import { callGateway } from '../utils/gatewayClient';
+import {
+  DEFAULT_EMAIL_REPLY_TO,
+  PUBLISHER_OUTREACH_EMAIL_SUBJECT,
+  PUBLISHER_PROPOSAL_PDF_FILENAME,
+  PUBLISHER_PROPOSAL_PDF_PATH,
+  PUBLISHER_PROPOSAL_PDF_URL,
+  buildPublisherOutreachEmailBody,
+  buildPublisherOutreachWhatsAppMessage,
+  fetchProposalPdfAsBase64,
+} from '../data/publisherOutreachTemplates';
 
 interface EmailConfigStatus {
   configured: boolean;
@@ -232,6 +247,8 @@ export const AdminEmailSection: React.FC = () => {
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [replyTo, setReplyTo] = useState('');
+  const [attachProposalPdf, setAttachProposalPdf] = useState(false);
+  const [copiedOutreach, setCopiedOutreach] = useState<'wa' | 'pdf' | null>(null);
   const [showPreview, setShowPreview] = useState(false);
   const [confirmingSend, setConfirmingSend] = useState(false);
 
@@ -676,6 +693,30 @@ export const AdminEmailSection: React.FC = () => {
 
     setSendProgress({ total, processed: 0, sent: 0, failed: 0 });
 
+    let emailAttachments: Array<{ filename: string; content: string; type: string }> | undefined;
+    if (attachProposalPdf) {
+      try {
+        const pdfBase64 = await fetchProposalPdfAsBase64();
+        emailAttachments = [
+          {
+            filename: PUBLISHER_PROPOSAL_PDF_FILENAME,
+            content: pdfBase64,
+            type: 'application/pdf',
+          },
+        ];
+      } catch (err) {
+        setIsSending(false);
+        setSendNotice({
+          type: 'err',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Proposal PDF ගොනුව ඇමිණීමට නොහැකි විය. නැවත උත්සාහ කරන්න.',
+        });
+        return;
+      }
+    }
+
     for (let i = 0; i < total; i += BATCH_SIZE) {
       if (cancelSendRef.current) break;
       const chunk = selectedList.slice(i, i + BATCH_SIZE);
@@ -692,9 +733,10 @@ export const AdminEmailSection: React.FC = () => {
             recipients: chunk,
             subject: subject.trim(),
             message: message.trim(),
-            replyTo: replyTo.trim().toLowerCase() || undefined,
+            replyTo: replyTo.trim().toLowerCase() || DEFAULT_EMAIL_REPLY_TO,
             audienceSummary: audienceSummaryLabel,
             campaignId,
+            attachments: emailAttachments,
           }
         );
 
@@ -1053,7 +1095,7 @@ export const AdminEmailSection: React.FC = () => {
               </div>
               <p className="text-slate-600 leading-relaxed">
                 From Name: <code className="bg-slate-100 px-1 rounded">EPS Sri Lanka</code> • Reply-To: සිසුන් පිළිතුරු
-                එවිය යුතු ඊමේල් ලිපිනය (උදා: <code className="bg-slate-100 px-1 rounded">epssrilanka.help@gmail.com</code>).
+                එවිය යුතු ඊමේල් ලිපිනය (උදා: <code className="bg-slate-100 px-1 rounded">{DEFAULT_EMAIL_REPLY_TO}</code>).
               </p>
             </div>
           </div>
@@ -1453,21 +1495,103 @@ export const AdminEmailSection: React.FC = () => {
             </div>
 
             {/* Quick Templates */}
-            <div className="flex flex-wrap gap-1.5">
-              {QUICK_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.label}
-                  type="button"
-                  onClick={() => {
-                    setSubject(tpl.subject);
-                    setMessage(tpl.message);
-                    setShowPreview(false);
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-bold cursor-pointer"
-                >
-                  + {tpl.label}
-                </button>
-              ))}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    onClick={() => {
+                      setSubject(tpl.subject);
+                      setMessage(tpl.message);
+                      setShowPreview(false);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-bold cursor-pointer"
+                  >
+                    + {tpl.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Publisher Partner Outreach Templates & Proposal PDF */}
+              <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-black text-[#092B63] flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                    <span>Publisher Partner Outreach Templates (Email + WhatsApp + Proposal PDF)</span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubject(PUBLISHER_OUTREACH_EMAIL_SUBJECT);
+                      setMessage(buildPublisherOutreachEmailBody());
+                      setReplyTo(DEFAULT_EMAIL_REPLY_TO);
+                      setAttachProposalPdf(true);
+                      setShowPreview(false);
+                      setSendNotice({
+                        type: 'ok',
+                        text: 'Publisher Invite Email Template + Proposal PDF ඇමුණුම සකසන ලදී! [Content Creator Name / Page Name] සහ [YouTube / Facebook / TikTok] අවශ්‍ය පරිදි වෙනස් කර යවන්න.',
+                      });
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-[#092B63] hover:bg-[#164B9B] text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Publisher Invite Email + PDF</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard
+                        .writeText(buildPublisherOutreachWhatsAppMessage())
+                        .catch(() => {});
+                      setCopiedOutreach('wa');
+                      window.setTimeout(() => setCopiedOutreach(null), 2000);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedOutreach === 'wa' ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <MessageCircle className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {copiedOutreach === 'wa' ? 'WhatsApp Copy විය!' : 'WhatsApp Invite Copy'}
+                    </span>
+                  </button>
+
+                  <a
+                    href={PUBLISHER_PROPOSAL_PDF_PATH}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-[#092B63] border border-indigo-200 text-[11px] font-bold flex items-center gap-1.5"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-rose-600" />
+                    <span>Proposal PDF</span>
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard
+                        .writeText(PUBLISHER_PROPOSAL_PDF_URL)
+                        .catch(() => {});
+                      setCopiedOutreach('pdf');
+                      window.setTimeout(() => setCopiedOutreach(null), 2000);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedOutreach === 'pdf' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedOutreach === 'pdf' ? 'PDF Link Copy විය!' : 'PDF Link Copy'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             {showPreview ? (
@@ -1485,23 +1609,60 @@ export const AdminEmailSection: React.FC = () => {
                   <div className="p-5 text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
                     {(message || 'ඔබගේ පණිවිඩය මෙහි පෙන්වයි...').replace(/\{\{\s*name\s*\}\}/gi, 'Kasun')}
                   </div>
-                  <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-500">
-                    මෙම ඊමේල් පණිවිඩය <strong className="text-[#092B63]">EPS Sri Lanka</strong> ({config.fromEmail})
-                    මගින් යවන ලදී.
+                  {attachProposalPdf && (
+                    <div className="mx-5 mb-4 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-900 flex items-center gap-2">
+                      <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                      <span>Attached PDF: {PUBLISHER_PROPOSAL_PDF_FILENAME}</span>
+                    </div>
+                  )}
+                  <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-600 space-y-2">
+                    <div>
+                      මෙම ඊමේල් පණිවිඩය <strong className="text-[#092B63]">EPS Sri Lanka</strong> ({config.fromEmail})
+                      මගින් යවන ලදී.
+                    </div>
+                    <div className="px-3 py-2 rounded-lg bg-blue-50 border border-blue-200 text-blue-950">
+                      <strong>වැදගත් / Important:</strong> මෙම ඊමේල් ලිපිනයට ({config.fromEmail}) කෙළින්ම පිළිතුරු නොයවන්න.
+                      <br />
+                      පිළිතුරු යැවීම සඳහා / To reply, email:{' '}
+                      <strong className="underline">
+                        {replyTo.trim() || config.replyTo || DEFAULT_EMAIL_REPLY_TO}
+                      </strong>
+                    </div>
                   </div>
                 </div>
               </div>
             ) : (
               <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={attachProposalPdf}
+                      onChange={(e) => setAttachProposalPdf(e.target.checked)}
+                      className="w-4 h-4 rounded accent-[#092B63]"
+                    />
+                    <Paperclip className="w-3.5 h-3.5 text-[#092B63]" />
+                    <span>Publisher Proposal PDF අමුණන්න (Attach PDF)</span>
+                  </label>
+                  <a
+                    href={PUBLISHER_PROPOSAL_PDF_PATH}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-bold text-[#092B63] hover:underline"
+                  >
+                    PDF බලන්න
+                  </a>
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Reply-To ඊමේල් ලිපිනය (විකල්පයි)
+                    Reply-To ඊමේල් ලිපිනය (විකල්පයි — Default: {DEFAULT_EMAIL_REPLY_TO})
                   </label>
                   <input
                     type="email"
                     value={replyTo}
                     onChange={(e) => setReplyTo(e.target.value)}
-                    placeholder={config.replyTo || 'උදා: epssrilanka.help@gmail.com'}
+                    placeholder={config.replyTo || DEFAULT_EMAIL_REPLY_TO}
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs sm:text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#092B63]"
                   />
                 </div>

@@ -419,7 +419,7 @@ export async function downloadPayHereReceiptPdf(data: PayHereReceiptData): Promi
   ctx.fillStyle = '#64748B';
   ctx.font = `600 17px ${fontStack}`;
   ctx.fillText(
-    'Email: epssrilanka.help@gmail.com · System-verified PayHere transaction receipt (no signature required)',
+    'Email: support@epssrilanka.lk · System-verified PayHere transaction receipt (no signature required)',
     W / 2,
     footerY + 90
   );

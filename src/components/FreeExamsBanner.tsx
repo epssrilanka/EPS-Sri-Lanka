@@ -87,8 +87,12 @@ export const FreeExamsBanner: React.FC = () => {
                 </h3>
                 <p className="text-xs text-slate-600 leading-relaxed">{ex.description}</p>
                 <div className="text-[11px] text-slate-600 font-medium tabular-nums">
-                  ප්‍රශ්න {ex.examMode === 'omr' ? (ex.omrTotalQuestions || 40) : (ex.questionCount || ex.questions.length)}ක් ·{' '}
-                  {ex.examMode === 'omr' ? 'PDF Paper + OMR Answer Sheet' : 'කියවීම සහ ඇසීම ඇතුළත් වේ'} · මුළු ලකුණු {ex.totalMarks}
+                  {ex.examMode === 'omr'
+                    ? `ප්‍රශ්න ${ex.omrTotalQuestions || 40}ක් · PDF Paper + OMR Answer Sheet`
+                    : (ex.questionCount || ex.questions.length) > 0
+                    ? `ප්‍රශ්න ${ex.questionCount || ex.questions.length}ක් · කියවීම සහ ඇසීම ඇතුළත් වේ`
+                    : 'කියවීම සහ ඇසීම ඇතුළත් වේ'}{' '}
+                  · මුළු ලකුණු {ex.totalMarks}
                 </div>
               </div>
 

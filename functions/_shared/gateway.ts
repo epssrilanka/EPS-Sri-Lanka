@@ -1823,10 +1823,14 @@ let publicCatalogCache: TimedCacheEntry<PublicCatalogSnapshot> | null = null;
 let examsFullCache: TimedCacheEntry<Record<string, unknown>[]> | null = null;
 let questionsCache: TimedCacheEntry<Record<string, unknown>[]> | null = null;
 let dictionaryCache: TimedCacheEntry<Record<string, unknown>[]> | null = null;
+const singleExamCache = new Map<string, TimedCacheEntry<Record<string, unknown>>>();
 
 function invalidateGatewayCaches(scope: 'all' | 'catalog' | 'exams' | 'questions' | 'dictionary' = 'all') {
   if (scope === 'all' || scope === 'catalog') publicCatalogCache = null;
-  if (scope === 'all' || scope === 'exams') examsFullCache = null;
+  if (scope === 'all' || scope === 'exams') {
+    examsFullCache = null;
+    singleExamCache.clear();
+  }
   if (scope === 'all' || scope === 'questions') questionsCache = null;
   if (scope === 'all' || scope === 'dictionary') dictionaryCache = null;
 }
@@ -1854,6 +1858,12 @@ async function sbRestCount(env: GatewayEnv, table: string): Promise<number> {
 
 function stripHeavyExamRow(row: Record<string, unknown>): Record<string, unknown> {
   const rawQs = Array.isArray(row.questions) ? row.questions : [];
+  const isOmr =
+    String(row.category || '') === 'OMR Paper' ||
+    rawQs.some((q) => q && typeof q === 'object' && (q as Record<string, unknown>).__omrMeta === true);
+  if (isOmr) {
+    return row;
+  }
   const { questions: _omitted, ...header } = row;
   return {
     ...header,
@@ -1873,6 +1883,7 @@ async function getCachedPublicCatalog(env: GatewayEnv): Promise<PublicCatalogSna
     resourceTableRes,
     videoTableRes,
     examsMetaRes,
+    omrExamsRes,
     dictCatsRes,
     bannersRes,
     popupsRes,
@@ -1894,10 +1905,15 @@ async function getCachedPublicCatalog(env: GatewayEnv): Promise<PublicCatalogSna
     sbRest<Record<string, unknown>[]>(env, 'package_configs?select=*'),
     sbRest<Record<string, unknown>[]>(env, 'study_resources?select=*&order=created_at.desc'),
     sbRest<Record<string, unknown>[]>(env, 'video_packages?select=*&order=created_at.desc'),
-    // Lightweight exam headers only — exclude giant embedded `questions` JSON arrays!
+    // Lightweight exam headers using ONLY real ubt_exams columns (excludes heavy `questions` JSON arrays)
     sbRest<Record<string, unknown>[]>(
       env,
-      'ubt_exams?select=id,title,sinhala_title,description,duration_minutes,total_marks,package_tier,is_free_on_homepage,category,exam_mode,sort_order,omr_pdf_url,omr_total_questions,omr_answer_key,omr_allowed_tiers'
+      'ubt_exams?select=id,title,sinhala_title,description,duration_minutes,total_marks,package_tier,is_free_on_homepage,category'
+    ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] })),
+    // Lightweight OMR metadata rows only (each holds just a tiny __omrMeta object in `questions`)
+    sbRest<Record<string, unknown>[]>(
+      env,
+      `ubt_exams?select=id,title,sinhala_title,description,duration_minutes,total_marks,package_tier,is_free_on_homepage,category,questions&category=eq.${encodeURIComponent('OMR Paper')}`
     ).catch(() => ({ ok: false, data: [] as Record<string, unknown>[] })),
     sbRest<Record<string, unknown>[]>(env, 'dictionary_categories?select=name'),
     sbRest<Record<string, unknown>[]>(env, 'banner_ads?select=*&order=sort_order.asc'),
@@ -1979,8 +1995,32 @@ async function getCachedPublicCatalog(env: GatewayEnv): Promise<PublicCatalogSna
     } catch {}
   }
 
-  const examRowsRaw =
-    examsMetaRes.ok && Array.isArray(examsMetaRes.data) ? examsMetaRes.data : [];
+  let examRowsRaw: Record<string, unknown>[] = [];
+  if (examsMetaRes.ok && Array.isArray(examsMetaRes.data)) {
+    const omrById = new Map<string, Record<string, unknown>>();
+    if (omrExamsRes.ok && Array.isArray(omrExamsRes.data)) {
+      for (const omrRow of omrExamsRes.data) {
+        const oid = String(omrRow?.id || '').trim();
+        if (oid) omrById.set(oid, omrRow);
+      }
+    }
+    const seenExamIds = new Set<string>();
+    for (const row of examsMetaRes.data) {
+      const rid = String(row?.id || '').trim();
+      if (!rid || seenExamIds.has(rid)) continue;
+      seenExamIds.add(rid);
+      examRowsRaw.push(omrById.get(rid) || row);
+    }
+    for (const [oid, omrRow] of omrById.entries()) {
+      if (!seenExamIds.has(oid)) {
+        seenExamIds.add(oid);
+        examRowsRaw.push(omrRow);
+      }
+    }
+  } else {
+    // Safety fallback: never silently drop remote Supabase exams if header select fails
+    examRowsRaw = await getCachedExamsFull(env);
+  }
   const examHeaders = sortExamRowsSimpleToComplex(examRowsRaw).map(stripHeavyExamRow);
 
   const publicLecturers = Array.isArray(lecturersRes.data)
@@ -7365,6 +7405,23 @@ export async function handleGatewayAction(
       let sentCount = 0;
       let failedCount = invalidResults.length;
 
+      // Validate optional PDF attachments (e.g. Publisher Proposal PDF)
+      const ALLOWED_ATTACHMENT_TYPES = new Set(['application/pdf']);
+      const MAX_ATTACHMENT_BASE64_LEN = 6_000_000; // ~4.5 MB raw
+      const rawAttachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+      const sanitizedAttachments: Array<{ filename: string; content: string; type: string }> = [];
+      for (const att of rawAttachments.slice(0, 2)) {
+        const obj = (att && typeof att === 'object' ? att : {}) as Record<string, unknown>;
+        const filename = sanitizeHeaderText(obj.filename || '', 120).replace(/["\\/]+/g, '_');
+        const type = typeof obj.type === 'string' ? obj.type.trim().toLowerCase() : '';
+        const content = typeof obj.content === 'string' ? obj.content.replace(/\s+/g, '') : '';
+        if (!filename || !ALLOWED_ATTACHMENT_TYPES.has(type) || !content) continue;
+        if (content.length > MAX_ATTACHMENT_BASE64_LEN || !/^[A-Za-z0-9+/=]+$/.test(content)) {
+          return { status: 400, body: { ok: false, error: 'Invalid or oversized PDF attachment.' } };
+        }
+        sanitizedAttachments.push({ filename, content, type });
+      }
+
       // Send sequentially in small batches to avoid bursting Cloudflare API rate limits
       for (const r of uniqueRecipients) {
         const sendRes = await sendCloudflareEmail(env, {
@@ -7373,6 +7430,7 @@ export async function handleGatewayAction(
           subject,
           message,
           replyTo: replyToRaw || undefined,
+          attachments: sanitizedAttachments.length > 0 ? sanitizedAttachments : undefined,
         });
         if (sendRes.ok) {
           sentCount++;
@@ -7531,11 +7589,31 @@ export async function handleGatewayAction(
       if (!examId) {
         return { status: 400, body: { ok: false, error: 'Missing examId' } };
       }
-      const allExams = await getCachedExamsFull(env);
-      const match = allExams.find((ex) => String(ex.id || '') === examId) || null;
+      const now = Date.now();
+      const cachedSingle = singleExamCache.get(examId);
+      if (cachedSingle && cachedSingle.expiresAt > now) {
+        return { status: 200, body: { ok: true, exam: cachedSingle.value } };
+      }
+      if (examsFullCache && examsFullCache.expiresAt > now) {
+        const cachedMatch = examsFullCache.value.find((ex) => String(ex.id || '') === examId) || null;
+        if (cachedMatch) {
+          singleExamCache.set(examId, { value: cachedMatch, expiresAt: examsFullCache.expiresAt });
+          return { status: 200, body: { ok: true, exam: cachedMatch } };
+        }
+      }
+      // Fetch ONLY the single requested exam row to minimize egress
+      const singleRes = await sbRest<Record<string, unknown>[]>(
+        env,
+        `ubt_exams?select=*&id=eq.${encodeURIComponent(examId)}&limit=1`
+      );
+      const match =
+        singleRes.ok && Array.isArray(singleRes.data) && singleRes.data[0]
+          ? singleRes.data[0]
+          : null;
       if (!match) {
         return { status: 404, body: { ok: false, error: 'Exam not found' } };
       }
+      singleExamCache.set(examId, { value: match, expiresAt: now + HEAVY_DATA_TTL_MS });
       return { status: 200, body: { ok: true, exam: match } };
     }
 

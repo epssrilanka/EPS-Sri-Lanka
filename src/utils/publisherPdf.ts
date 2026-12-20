@@ -221,7 +221,7 @@ export async function downloadPublisherPaySheetPdf(
         y + 48
       );
       ctx.fillText(
-        'Email: epssrilanka.help@gmail.com   ·   WhatsApp: +94 71 959 1100',
+        'Email: support@epssrilanka.lk   ·   WhatsApp: +94 71 959 1100',
         innerX + innerW,
         y + 68
       );
